@@ -248,6 +248,8 @@ function findPlace(id: string): void {
     if (!card) {
       /* left out by the reader's own choice of which places to show: every kind is shown again, once */
       if (!chips) { chips = true; u.main.querySelectorAll<HTMLButtonElement>('.sto-chip[aria-pressed="false"]:not([disabled])').forEach((b) => { b.click(); }); }
+      /* or among those of a large record that are not read yet: the page reads on until it has it (stories.ts) */
+      list.dispatchEvent(new CustomEvent('sto-find', { detail: id }));
       return;
     }
     stop();

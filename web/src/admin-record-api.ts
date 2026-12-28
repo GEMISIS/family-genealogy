@@ -387,7 +387,8 @@ export const recordApi = {
   editPartnership: (id: string, body: PartnershipInput): Promise<AdminPartnership> => api<{ partnership: AdminPartnership }>('PATCH', '/api/admin/partnerships/' + enc(id), body).then((j) => j.partnership),
   /** As for a link: the partnership and its citations, which come back with it when the removal is undone. */
   removePartnership: (id: string, reason: string): Promise<unknown> => api<unknown>('DELETE', '/api/admin/partnerships/' + enc(id) + qs({ reason })),
-  unsourced: (): Promise<UnsourcedLinks> => api<UnsourcedLinks>('GET', '/api/admin/links/unsourced'),
+  /** `limit` rows of each list from `offset`, or of the one `list` named; the totals are of all of them. */
+  unsourced: (page: { limit: number; offset?: number; list?: 'parentLinks' | 'partnerships' }): Promise<UnsourcedLinks> => api<UnsourcedLinks>('GET', '/api/admin/links/unsourced' + qs(page)),
 
   // --- citations on links and partnerships
   cite: (source: number, target: CitationTarget, note?: string): Promise<LinkCitation> => api<{ citation: LinkCitation }>('POST', '/api/admin/citations', note ? { source, ...target, note } : { source, ...target }).then((j) => j.citation),

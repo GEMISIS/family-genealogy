@@ -405,6 +405,11 @@ export const journeysApi = {
   page(ask: JourneyQuestion): Promise<JourneyListing> {
     return api<Record<string, unknown>>('GET', '/api/journeys' + qs({ family: ask.family, leads: ask.leads, q: ask.q, offset: ask.offset, limit: ask.limit })).then(listingFrom);
   },
+  /** A search of the journeys (online only): every word somewhere in one's words or years, those of `first` first. */
+  find(q: string, first: readonly string[], limit: number): Promise<{ total: number; journeys: JourneyBrief[] }> {
+    const who = first.filter((id) => /^[A-Za-z0-9_-]{1,80}$/.test(id)).slice(0, 100).join(',');
+    return api<Record<string, unknown>>('GET', '/api/journeys' + qs({ q, first: who, match: 'words', cast: '0', limit })).then((j) => { const r = listingFrom(j); return { total: r.total, journeys: r.journeys }; });
+  },
   /** The journeys of these ids that are in the record, in brief. `came`: the same as an answer already gave them, by id. */
   named(named: readonly string[], came?: Record<string, unknown>): Promise<JourneyBrief[]> {
     /* (anything else is the id of nothing) */

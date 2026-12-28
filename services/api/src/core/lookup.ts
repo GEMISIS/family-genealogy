@@ -12,6 +12,8 @@ import type { KnownPlace } from '../../../../web/src/place-known.ts';
 import { NEAR_KM, nearPlaces, placedNames } from '../../../../web/src/place-near.ts';
 import type { PlaceUse, PlacedName } from '../../../../web/src/place-near.ts';
 import { placesConcerning } from '../../../../web/src/visit-rank.ts';
+import { ELSEWHERE, EVERY_KIND, NEAR, inPageOrder, isShown } from '../../../../web/src/visit-list.ts';
+import type { Section, Shown } from '../../../../web/src/visit-list.ts';
 import { listJourneys } from './journeys';
 import type { JourneyBrief } from './journeys';
 import type { Viewer } from './relative';
@@ -19,7 +21,7 @@ import { otherNames } from './snapshot';
 import type { Snapshot } from './snapshot';
 import { ancestryOf, firstThatFit, pageWithCast, personViews } from './viewer';
 import type { PersonView } from './viewer';
-import type { VisitEntry } from './types';
+import type { VisitData, VisitEntry } from './types';
 
 // ---------------------------------------------------------------------------------------------
 // who is already in the record by a name
@@ -158,13 +160,21 @@ export interface JourneyPage {
   /** The list by decade, in its order: [the decade, or null for those without a year; how many]. */
   decades: [number | null, number][];
   journeys: JourneyBrief[];
-  /** Everyone who travelled on those sent. */
+  /** Everyone who travelled on those sent; nobody when the asker wants none (a picker shows no names). */
   cast: PersonView[];
 }
 
 const haystacks = new WeakMap<Snapshot, Map<string, string>>();
 
-export function journeyPage(snap: Snapshot, journeys: readonly JourneyBrief[], ask: { family: boolean; leads: boolean; q: string; offset: number; limit: number }, as: string | null, me: Viewer | null): JourneyPage {
+/* the words asked for, each to be found somewhere (a picker: "halden 1923") */
+const wordsOf = (q: string): string[] => foldSearch(q).split(/\s+/).filter(Boolean);
+/* a journey's years as its line says them (web/src/journey.ts `journeyWhen`): searched with its words by a picker */
+const yearsOf = (j: JourneyBrief): string => {
+  const a = j.depart.year ?? j.arrive.year, b = j.arrive.year;
+  return a === null ? 'date not known' : b !== null && b > a ? `${a}–${b}` : String(a);
+};
+
+export function journeyPage(snap: Snapshot, journeys: readonly JourneyBrief[], ask: { family: boolean; leads: boolean; q: string; offset: number; limit: number; words?: boolean; first?: readonly string[]; bare?: boolean }, as: string | null, me: Viewer | null): JourneyPage {
   const family = as ? familyOf(snap, as, ask.leads) : null;
   const theirs = (j: JourneyBrief): boolean => !family || j.people.some((id) => family.has(id));
   const inFamily = journeys.filter(theirs).length;
@@ -175,14 +185,20 @@ export function journeyPage(snap: Snapshot, journeys: readonly JourneyBrief[], a
     const i = snap.index.pos.get(id);
     return i === undefined ? undefined : snap.index.light[i].name;
   };
-  const q = foldSearch(ask.q.trim());
-  const list = journeys.filter((j) => {
+  const q = foldSearch(ask.q.trim()), words = ask.words ? wordsOf(ask.q) : [];
+  const found = journeys.filter((j) => {
     if (!everyone && !theirs(j)) return false;
     if (!q) return true;
     let text = hay.get(j.id);
     if (text === undefined) hay.set(j.id, (text = journeyHaystack(j, nameOf)));
-    return text.includes(q);
+    if (!ask.words) return text.includes(q);
+    const whole = `${text} | ${yearsOf(j)}`;
+    return words.every((w) => whole.includes(w));
   });
+  // `first`: those most of these people travelled on come first, the rest as they stood (the sort is stable)
+  const first = new Set(ask.first ?? []);
+  const shared = (j: JourneyBrief): number => j.people.filter((id) => first.has(id)).length;
+  const list = first.size ? [...found].sort((a, b) => shared(b) - shared(a)) : found;
   const decades: [number | null, number][] = [];
   for (const j of list) {
     const year = j.depart.year ?? j.arrive.year;
@@ -191,7 +207,7 @@ export function journeyPage(snap: Snapshot, journeys: readonly JourneyBrief[], a
     if (last && last[0] === decade) last[1]++;
     else decades.push([decade, 1]);
   }
-  const page = pageWithCast(snap, list.slice(ask.offset, ask.offset + ask.limit), (j) => j.people, me);
+  const page = pageWithCast(snap, list.slice(ask.offset, ask.offset + ask.limit), (j) => (ask.bare ? [] : j.people), me);
   return { total: list.length, offset: ask.offset, all: journeys.length, inFamily, everyone, decades, journeys: page.rows, cast: page.cast };
 }
 
@@ -216,3 +232,139 @@ export function visitsAsked(snap: Snapshot, named: readonly string[], people: bo
   const page = pageWithCast(snap, list, (e) => e.people.map((p) => p.id), me);
   return { total: list.length, entries: page.rows, cast: page.cast };
 }
+
+// ---------------------------------------------------------------------------------------------
+// the places to visit, a page at a time: the page's list, and the search of the story editor
+// ---------------------------------------------------------------------------------------------
+
+export const VISIT_DEFAULT_LIMIT = 24;
+export const VISIT_MAX_LIMIT = 200;
+export const GROUNDS_DEFAULT_LIMIT = 40;
+/** Burial grounds come with the page's first answer while they name no more than this many people (web/src/stories.ts). */
+export const GRAVES_AT_ONCE = 400;
+
+export interface VisitAsk {
+  /** words that each have to be in the place's title, keeper, town, region or country */
+  q: string;
+  /** one region (the ids of `regions`) */
+  rg: string;
+  /** places and burial grounds that concern this person */
+  person: string;
+  /** the kinds shown ("Names an ancestor", …); all of them when not asked */
+  shown: Shown;
+  /** those concerning most of these people come first, the rest in the record's order */
+  first: readonly string[];
+  offset: number;
+  limit: number;
+  /** no `cast`: a picker shows no names (`cast=0`) */
+  bare?: boolean;
+}
+
+type Ground = VisitData['graves'][number];
+
+/* the places and the burial grounds that answer the words, the region and the person asked for */
+function visitMatching(snap: Snapshot, ask: VisitAsk): { entries: VisitEntry[]; graves: Ground[] } {
+  const words = wordsOf(ask.q);
+  const has = (...text: (string | undefined)[]): boolean => {
+    if (!words.length) return true;
+    const hay = foldSearch(text.filter(Boolean).join(' | '));
+    return words.every((w) => hay.includes(w));
+  };
+  const at = (rg: string, people: readonly { id: string }[]): boolean => (!ask.rg || rg === ask.rg) && (!ask.person || people.some((p) => p.id === ask.person));
+  return {
+    entries: (snap.visit?.entries ?? []).filter((e) => at(e.rg, e.people) && has(e.title, e.institution, e.town, e.region, e.country)),
+    graves: (snap.visit?.graves ?? []).filter((g) => at(g.rg, g.people) && has(g.place)),
+  };
+}
+const flat = (sections: Section<VisitEntry, Ground>[]): VisitEntry[] => sections.flatMap((s) => s.entries);
+const peopleIn = (grounds: readonly Ground[]): number => grounds.reduce((n, g) => n + g.people.length, 0);
+
+/** `GET /api/visit` with a page asked for: the places in the record's order (or `first`'s), and whom they concern. */
+export function visitSearch(snap: Snapshot, ask: VisitAsk, me: Viewer | null): VisitPage & { offset: number } {
+  const found = visitMatching(snap, ask).entries.filter((e) => isShown(e, ask.shown));
+  const first = new Set(ask.first);
+  const shared = (e: VisitEntry): number => e.people.filter((p) => first.has(p.id)).length;
+  const list = first.size ? [...found].sort((a, b) => shared(b) - shared(a)) : found;
+  const page = pageWithCast(snap, list.slice(ask.offset, ask.offset + ask.limit), (e) => (ask.bare ? [] : e.people.map((p) => p.id)), me);
+  return { total: list.length, offset: ask.offset, entries: page.rows, cast: page.cast };
+}
+
+export interface VisitListing extends VisitPage {
+  offset: number;
+  /** How many places the record has, and how many of each kind (the page's three choices). */
+  all: number;
+  counts: { names: number; unit: number; context: number };
+  regions: VisitData['regions'];
+  unplaced: number;
+  /** People in all the burial grounds that answer (whichever kinds are shown). */
+  buried: number;
+  /** The page's sections in order, each with how many places and burial grounds it has (web/src/visit-list.ts). */
+  sections: { key: string; places: number; grounds: number; buried: number }[];
+  /** By place: the chapters it belongs to (the rule of web/src/stories-api.ts `placesOfStory`). */
+  stories: Record<string, { slug: string; title: string }[]>;
+  /** Every burial ground that answers, with the first page, while they are small enough to come with it. */
+  graves?: Ground[];
+}
+
+const placeStories = new WeakMap<Snapshot, Map<string, { slug: string; title: string }[]>>();
+/* which chapters each place belongs to: those its cards name, else (a chapter with no place card) the few that concern its people the most */
+function storiesOfPlaces(snap: Snapshot): Map<string, { slug: string; title: string }[]> {
+  let had = placeStories.get(snap);
+  if (had) return had;
+  placeStories.set(snap, (had = new Map()));
+  const entries = snap.visit?.entries ?? [];
+  for (const s of snap.storyList) {
+    const told = snap.storyTold.get(s.slug);
+    if (!told) continue;
+    const mine = told.cards.length ? told.cards.flatMap((id) => snap.visitById.get(id) ?? []) : placesConcerning(entries, new Set(told.about)).map((x) => x.entry);
+    for (const e of mine) {
+      const list = had.get(e.id);
+      if (list) list.push({ slug: s.slug, title: s.title });
+      else had.set(e.id, [{ slug: s.slug, title: s.title }]);
+    }
+  }
+  return had;
+}
+
+/** `GET /api/visit?order=page`: one page of "Places to visit", in the page's order, with what its headings and choices count. */
+export function visitListing(snap: Snapshot, ask: VisitAsk, me: Viewer | null): VisitListing {
+  const found = visitMatching(snap, ask), regions = snap.visit?.regions ?? [];
+  const sections = inPageOrder<VisitEntry, Ground>({ regions, entries: found.entries, graves: found.graves }, ask.shown);
+  const list = flat(sections);
+  const page = pageWithCast(snap, list.slice(ask.offset, ask.offset + ask.limit), (e) => e.people.map((p) => p.id), me);
+  const count = (rel: string): number => found.entries.filter((e) => e.relevance === rel).length;
+  const inStories = storiesOfPlaces(snap);
+  const out: VisitListing = {
+    total: list.length,
+    offset: ask.offset,
+    entries: page.rows,
+    cast: page.cast,
+    all: found.entries.length,
+    counts: { names: count('names'), unit: count('unit'), context: count('context') },
+    regions,
+    unplaced: snap.visit?.unplaced ?? 0,
+    buried: peopleIn(found.graves),
+    sections: sections.map((s) => ({ key: s.key, places: s.entries.length, grounds: s.grounds.length, buried: peopleIn(s.grounds) })),
+    stories: Object.fromEntries(page.rows.flatMap((e) => (inStories.has(e.id) ? [[e.id, inStories.get(e.id)!]] : []))),
+  };
+  if (!ask.offset && out.buried <= GRAVES_AT_ONCE) {
+    // their people are named with them, so that each link carries the name
+    const graves = pageWithCast(snap, found.graves, (g) => g.people.map((p) => p.id), me);
+    if (graves.rows.length === found.graves.length) {
+      out.graves = graves.rows;
+      const had = new Set(out.cast.map((p) => p.id));
+      out.cast = [...out.cast, ...graves.cast.filter((p) => !had.has(p.id))];
+    }
+  }
+  return out;
+}
+
+/** The burial grounds of one section of the page, a page at a time (`GET /api/visit?graves=`): their people by the ids and names the record of places has. */
+export function visitGrounds(snap: Snapshot, ask: VisitAsk, section: string): { total: number; offset: number; graves: Ground[] } {
+  const found = visitMatching(snap, ask);
+  const list = inPageOrder<VisitEntry, Ground>({ regions: snap.visit?.regions ?? [], entries: found.entries, graves: found.graves }, EVERY_KIND).find((s) => s.key === section)?.grounds ?? [];
+  return { total: list.length, offset: ask.offset, graves: pageWithCast(snap, list.slice(ask.offset, ask.offset + ask.limit), () => [], null).rows };
+}
+
+/** Whether a word can name a section of the page: a region's id, or one of the two that are not a region. */
+export const isSection = (s: string): boolean => s === NEAR || s === ELSEWHERE || /^[A-Za-z0-9_.-]{1,60}$/.test(s);

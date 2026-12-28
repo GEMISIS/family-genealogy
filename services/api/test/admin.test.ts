@@ -127,6 +127,21 @@ describe('parent links and partnerships', () => {
     expect((await member.get('/api/people/nil')).body.person.spouses).toEqual([]);
   });
 
+  it('gives the report of unsourced links a page at a time, of both lists or of one', async () => {
+    const { admin } = await world();
+    const all = (await admin.get('/api/admin/links/unsourced')).body;
+    expect(all.parentLinks.length).toBeGreaterThan(5);
+    const pages = [];
+    for (let offset = 0; offset < all.parentLinks.length; offset += 4) pages.push((await admin.get(`/api/admin/links/unsourced?limit=4&offset=${offset}`)).body);
+    expect(pages.flatMap((p) => p.parentLinks)).toEqual(all.parentLinks);
+    expect(pages.flatMap((p) => p.partnerships)).toEqual(all.partnerships);
+    for (const p of pages) expect(p.totals).toEqual(all.totals);
+    const one = (await admin.get('/api/admin/links/unsourced?list=partnerships&limit=2&offset=1')).body;
+    expect([one.parentLinks, one.partnerships, one.totals]).toEqual([[], all.partnerships.slice(1, 3), all.totals]);
+    expect((await admin.get('/api/admin/links/unsourced?limit=5000')).body.parentLinks.length).toBe(Math.min(200, all.parentLinks.length));
+    expect((await admin.get('/api/admin/links/unsourced?list=people')).status).toBe(400);
+  });
+
   it('reports the links nothing is cited for, and a citation on a link takes it off the report', async () => {
     const { admin, member } = await world();
     const before = (await admin.get('/api/admin/links/unsourced')).body;

@@ -428,10 +428,116 @@ describe('places to visit and journeys by id', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// the places to visit and the journeys, a page at a time
+// ---------------------------------------------------------------------------------------------
+
+describe('places to visit a page at a time', () => {
+  const placeOf = (id: string, rg: string, relevance: string, people: string[], more: Record<string, unknown> = {}) => ({ id, title: `Place ${id}`, institution: 'Hillside Society', town: 'Harwell', region: rg === 'DE' ? 'Bavaria' : 'Ohio', country: rg === 'DE' ? 'Germany' : 'United States', rg, kind: 'marker', relevance, people: people.map((p) => ({ id: p, name: p })), what: '', catalogue: '', url: '', visit_note: '', ...more });
+  const regions = [{ id: 'US-OH', label: 'Ohio', country: 'United States', places: 0, graves: 0, near: 1 }, { id: 'US-PA', label: 'Pennsylvania', country: 'United States', places: 0, graves: 0 }, { id: 'DE', label: 'Germany', country: 'Germany', places: 0, graves: 0 }];
+  const entries = [
+    placeOf('a', 'DE', 'context', ['gus'], { title: 'The mill at Dunmère' }),
+    placeOf('b', 'US-OH', 'context', ['ned']),
+    placeOf('c', 'US-PA', 'unit', ['gus', 'abe']),
+    placeOf('d', 'US-OH', 'names', ['abe']),
+    placeOf('e', 'US-PA', 'context', ['val'], { near_home: 1 }),
+    placeOf('f', 'XX', 'names', []),
+    ...Array.from({ length: 8 }, (_, i) => placeOf(`g${i}`, 'US-PA', 'names', ['ned'])),
+  ];
+  const grounds = (n: number, each: number, rg: string) => Array.from({ length: n }, (_, i) => ({ place: `Ground ${rg} ${i}`, rg, people: Array.from({ length: each }, () => ({ id: 'ned', name: 'Ned Alder' })) }));
+  const visitOf = (graves: unknown[]) => ({ visit: { built: '2026-01-01', updated: '2026-01-01', regions, entries, graves, unplaced: 2 } }) as unknown as Partial<RawData>;
+  const PAGE_ORDER = ['d', 'b', 'e', 'c', 'g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'a', 'f'];
+
+  it('answers without the new words as it did', async () => {
+    const { c } = await world(visitOf(grounds(2, 1, 'US-PA')));
+    const whole = (await c.get('/api/visit')).body;
+    expect(Object.keys(whole).sort()).toEqual(['entries', 'graves', 'regions', 'unplaced']);
+    expect((await c.get('/api/visit?rev=1')).body).toEqual(whole);
+  });
+
+  it('pages in the order of the page, with what its headings and choices count, and whom each page concerns', async () => {
+    const { c } = await world(visitOf(grounds(2, 3, 'US-PA')));
+    const pages = [];
+    for (let offset = 0; offset < 14; offset += 5) pages.push((await c.get(`/api/visit?order=page&limit=5&offset=${offset}`)).body);
+    expect(pages.flatMap((p) => idsOf(p.entries))).toEqual(PAGE_ORDER);
+    expect(pages[0]).toMatchObject({ total: 14, all: 14, counts: { names: 10, unit: 1, context: 3 }, unplaced: 2, buried: 6, rev: expect.any(Number), as: 'bea' });
+    expect(pages[0].sections).toEqual([{ key: '~near', places: 3, grounds: 0, buried: 0 }, { key: 'US-PA', places: 9, grounds: 2, buried: 6 }, { key: 'DE', places: 1, grounds: 0, buried: 0 }, { key: '~else', places: 1, grounds: 0, buried: 0 }]);
+    expect(idsOf(pages[0].cast).sort()).toEqual(['abe', 'gus', 'ned', 'val']);
+    // few enough burial grounds come with the first page, and only with it
+    expect(pages.map((p) => p.graves?.length)).toEqual([2, undefined, undefined]);
+    const rel = (await c.get('/api/visit?order=page&rel=unit,context&limit=50')).body;
+    expect(idsOf(rel.entries)).toEqual(['b', 'e', 'c', 'a']);
+    expect(rel.counts).toEqual(pages[0].counts);
+    expect([rel.total, rel.all, rel.sections.map((s: { key: string; grounds: number }) => [s.key, s.grounds])]).toEqual([4, 14, [['~near', 0], ['US-PA', 0], ['DE', 0]]]);
+  });
+
+  it('pages the burial grounds of a section, which do not come with the first answer when they name many', async () => {
+    const { c } = await world(visitOf([...grounds(50, 9, 'US-PA'), ...grounds(1, 1, 'US-OH')]));
+    const first = (await c.get('/api/visit?order=page')).body;
+    expect([first.graves, first.buried]).toEqual([undefined, 451]);
+    const one = (await c.get('/api/visit?graves=US-PA')).body;
+    expect([one.total, one.graves.length, one.graves[0].place]).toEqual([50, 40, 'Ground US-PA 0']);
+    expect((await c.get('/api/visit?graves=US-PA&offset=40')).body.graves.map((g: { place: string }) => g.place)).toEqual(Array.from({ length: 10 }, (_, i) => `Ground US-PA ${40 + i}`));
+    expect((await c.get('/api/visit?graves=~near')).body.total).toBe(1);
+    expect((await c.get('/api/visit?graves=DE')).body).toMatchObject({ total: 0, graves: [] });
+  });
+
+  it('searches by words, region and person, with these people’s places first', async () => {
+    const { c } = await world(visitOf(grounds(1, 1, 'US-PA')));
+    const found = async (query: string) => idsOf((await c.get(`/api/visit?${query}`)).body.entries);
+    // every word, anywhere in the title, keeper, town, region or country; accents aside
+    expect(await found('q=dunmere%20germany')).toEqual(['a']);
+    expect(await found('q=hillside%20ohio&rg=US-OH')).toEqual(['b', 'd']);
+    expect(await found('q=nothing')).toEqual([]);
+    expect(await found('person=abe')).toEqual(['c', 'd']);
+    expect((await c.get('/api/visit?first=abe,gus&limit=4')).body).toMatchObject({ total: 14, offset: 0 });
+    expect(await found('first=abe,gus&limit=4')).toEqual(['c', 'a', 'd', 'b']);
+    // a picker names nobody, and asks for nobody
+    expect((await c.get('/api/visit?first=abe&cast=0')).body.cast).toEqual([]);
+    expect((await c.get('/api/journeys?match=words&cast=0')).body).toMatchObject({ total: 10, cast: [] });
+    expect(await found('limit=3&offset=12')).toEqual(['g6', 'g7']);
+    const tag = (await c.get('/api/visit?limit=4')).headers.etag;
+    expect(tag).toContain(`k${VIEW_SHAPE}-`);
+    expect((await c.send('GET', '/api/visit?limit=4', undefined, { headers: { 'if-none-match': tag as string } })).status).toBe(304);
+  });
+
+  it('says which stories each place belongs to, by the story page’s rule', async () => {
+    const { admin, c } = await world(visitOf([]));
+    const current = (await c.get('/api/stories/the-alders')).body;
+    const stories = async () => (await c.get('/api/visit?order=page&limit=50')).body.stories as Record<string, { slug: string }[]>;
+    // no place card: the six that concern its people the most
+    expect((await admin.put('/api/stories/the-alders', { version: current.version, markdown: 'With [Gus](person:gus) and [Abe](person:abe).\n', people: ['gus'] })).status).toBe(200);
+    expect(Object.keys(await stories()).sort()).toEqual(['a', 'c', 'd']);
+    const next = (await c.get('/api/stories/the-alders')).body;
+    expect((await admin.put('/api/stories/the-alders', { version: next.version, markdown: 'With [Gus](person:gus).\n\n::place g3\n' })).status).toBe(200);
+    expect(await stories()).toEqual({ g3: [{ slug: 'the-alders', title: next.title }] });
+  });
+
+  it('refuses what it cannot read', async () => {
+    const { c } = await world(visitOf([]));
+    for (const url of ['/api/visit?order=name', '/api/visit?rel=all', '/api/visit?limit=5&q=' + 'x'.repeat(201), '/api/visit?rg=%3Cb%3E', '/api/visit?first=a%20b', '/api/visit?graves=%3Cb%3E']) expect((await c.get(url)).status, url.slice(0, 40)).toBe(400);
+    expect((await c.get('/api/visit?person=nobody')).status).toBe(404);
+  });
+});
+
+describe('journeys as the story editor searches them', () => {
+  it('finds every word in the words or the years, with these people’s journeys first', async () => {
+    const { c } = await world();
+    const found = async (query: string) => idsOf((await c.get(`/api/journeys?${query}`)).body.journeys);
+    expect(await found('match=words&q=marlow%201885')).toEqual(['crossing']);
+    expect(await found('match=words&q=york%20leeds%201946')).toEqual(['ned-moves']);
+    // without match=words the whole text is looked for, as the list of journeys does
+    expect(await found('q=marlow%201885')).toEqual([]);
+    expect((await found('first=otto,kit,ivy&limit=2')).sort()).toEqual(['ivy-marries', 'otto-undated']);
+    expect(await found('first=otto,kit,ivy&limit=2')).toEqual(['otto-undated', 'ivy-marries']);
+    expect((await c.get('/api/journeys?match=all')).status).toBe(400);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // every new answer
 // ---------------------------------------------------------------------------------------------
 
-const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/journeys?family=1', '/api/journeys?ids=nil-walks', '/api/visit?people=gus'];
+const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/journeys?family=1', '/api/journeys?ids=nil-walks', '/api/visit?people=gus', '/api/visit?order=page', '/api/visit?limit=5&q=a', '/api/visit?graves=~near', '/api/journeys?match=words&q=a'];
 
 describe('every new answer', () => {
   it('is closed to the signed-out and to an account whose identity is not settled', async () => {

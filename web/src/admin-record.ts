@@ -26,7 +26,7 @@ import type { DateControl } from './datefield.ts';
 import { placeField, placesReady, placeWire } from './placefield.ts';
 import type { PlaceControl } from './placefield.ts';
 import { LINK_GRADES, LINK_KINDS, recordApi } from './admin-record-api.ts';
-import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, CopyFailure, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, MissingCopy, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput } from './admin-record-api.ts';
+import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, CopyFailure, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, MissingCopy, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput, UnsourcedParentLink, UnsourcedPartnership } from './admin-record-api.ts';
 
 const esc = u.esc, field = u.field, val = u.val;
 type Options = readonly (readonly [string, string])[];
@@ -1113,22 +1113,44 @@ function drawSource(seq: number, s: HeldSource, files: SourceFile[], hidden: Hid
 /* ====================================================================================================
    Unsourced links
    ==================================================================================================== */
+/* rows of each list read at a time */
+const UNSOURCED = 100;
 function adminUnsourced(seq: number): void {
   u.show('<div class="wrap">' + head('admin-unsourced') + '<section class="panel" aria-labelledby="au-h"><h2 id="au-h" class="h3">Links without a source</h2>' +
     '<p class="note">Every parent link and every partnership should say which source it rests on. This report lists the ones nothing is cited for yet, so they can be worked through: open either person, find the link, and use “Cite a source”. A link graded Rejected and a step relation are not asked for a source, and are not counted.</p>' +
     '<div id="au-body"></div></section></div>');
-  u.whileLoading(u.el('au-body'), 'Reading the links…', recordApi.unsourced(), { shape: 'rows', count: 6 }).then((r) => {
+  u.whileLoading(u.el('au-body'), 'Reading the links…', recordApi.unsourced({ limit: UNSOURCED }), { shape: 'rows', count: 6 }).then((r) => {
     if (!A.current(seq)) return;
     const t = r.totals, who = (id: string, name: string): string => '<a href="#admin-person-' + esc(id) + '">' + esc(name) + '</a>';
     const total = (label: string, open: number, all: number): string => '<div class="ar-total"><b>' + open + ' <span class="note">of ' + all + '</span></b><span>' + label + '</span><span class="note">' + (all ? (open ? Math.round(100 * (all - open) / all) + '% have a source' : 'every one has a source') : 'none on record') + '</span></div>';
     const cite = (id: string, a: string, b: string): string => '<a class="btn quiet small" href="#admin-person-' + esc(id) + '">Cite a source<span class="sr"> for ' + esc(a) + ' and ' + esc(b) + '</span></a>';
+    const child = (l: UnsourcedParentLink): string => '<li><div class="ar-row-h"><span class="ar-pair">' + who(l.childId, l.childName) + ' <span aria-hidden="true">→</span><span class="sr"> is the child of </span> ' + who(l.parentId, l.parentName) + '</span><span class="ar-tag">' + esc(KIND_WORD[l.kind] || l.kind) + '</span>' + (l.possible ? '<span class="ar-tag warn">Possible</span>' : '') + gradePill(l.grade) + cite(l.childId, l.childName, l.parentName) + '</div></li>';
+    const partner = (x: UnsourcedPartnership): string => '<li><div class="ar-row-h"><span class="ar-pair">' + who(x.a, x.aName) + ' <span aria-hidden="true">↔</span><span class="sr"> and </span> ' + who(x.b, x.bName) + '</span>' + gradePill(x.grade) + cite(x.a, x.aName, x.bName) + '</div></li>';
+    const part = <T,>(id: string, title: string, all: number, rows: T[], draw: (row: T) => string, none: string): string => '<h3 class="h3">' + title + ' (' + all + ')</h3>' +
+      (rows.length ? '<ul class="ar-list ar-pairs" id="' + id + '">' + rows.map(draw).join('') + '</ul><div id="' + id + '-more"></div>' : '<p class="note">' + none + '</p>');
     u.el('au-body').innerHTML = '<div class="ar-totals">' + total('parent links without a source', t.unsourcedParentLinks, t.parentLinks) + total('partnerships without a source', t.unsourcedPartnerships, t.partnerships) + '</div>' +
-      '<h3 class="h3">Child and parent (' + r.parentLinks.length + ')</h3>' + (r.parentLinks.length ? '<ul class="ar-list ar-pairs">' +
-        r.parentLinks.map((l) => '<li><div class="ar-row-h"><span class="ar-pair">' + who(l.childId, l.childName) + ' <span aria-hidden="true">→</span><span class="sr"> is the child of </span> ' + who(l.parentId, l.parentName) + '</span><span class="ar-tag">' + esc(KIND_WORD[l.kind] || l.kind) + '</span>' + (l.possible ? '<span class="ar-tag warn">Possible</span>' : '') + gradePill(l.grade) + cite(l.childId, l.childName, l.parentName) + '</div></li>').join('') + '</ul>' +
-        (t.unsourcedParentLinks > r.parentLinks.length ? '<p class="note">The first ' + r.parentLinks.length + ' of ' + t.unsourcedParentLinks + ' are listed.</p>' : '') : '<p class="note">Every parent link has a source.</p>') +
-      '<h3 class="h3">Partners (' + r.partnerships.length + ')</h3>' + (r.partnerships.length ? '<ul class="ar-list ar-pairs">' +
-        r.partnerships.map((x) => '<li><div class="ar-row-h"><span class="ar-pair">' + who(x.a, x.aName) + ' <span aria-hidden="true">↔</span><span class="sr"> and </span> ' + who(x.b, x.bName) + '</span>' + gradePill(x.grade) + cite(x.a, x.aName, x.bName) + '</div></li>').join('') + '</ul>' +
-        (t.unsourcedPartnerships > r.partnerships.length ? '<p class="note">The first ' + r.partnerships.length + ' of ' + t.unsourcedPartnerships + ' are listed.</p>' : '') : '<p class="note">Every partnership has a source.</p>');
+      part('au-children', 'Child and parent', t.unsourcedParentLinks, r.parentLinks, child, 'Every parent link has a source.') +
+      part('au-partners', 'Partners', t.unsourcedPartnerships, r.partnerships, partner, 'Every partnership has a source.');
+    /* "Show more" under a list: the next rows go in under what is there, and the focus to the first of them */
+    const more = <T,>(id: string, list: 'parentLinks' | 'partnerships', all: number, had: number, draw: (row: T) => string, failed?: string): void => {
+      const foot = u.$(id + '-more');
+      if (!foot) return;
+      foot.innerHTML = all > had ? '<p>' + (failed ? '<span class="note" role="alert">' + esc(failed) + '</span><br>' : '') + '<button type="button" class="btn quiet small">Show more (' + (all - had) + ' left)</button></p>' : '';
+      const b = foot.querySelector('button');
+      if (b) b.addEventListener('click', () => {
+        u.busy(b, true, 'Reading more…');
+        recordApi.unsourced({ limit: UNSOURCED, offset: had, list }).then((next) => {
+          if (!A.current(seq) || !foot.isConnected) return;
+          const rows = next[list] as unknown as T[], box = u.el(id);
+          box.insertAdjacentHTML('beforeend', rows.map(draw).join(''));
+          /* (fewer than were counted: links were sourced meanwhile, and there are no more) */
+          more(id, list, rows.length ? next.totals[list === 'parentLinks' ? 'unsourcedParentLinks' : 'unsourcedPartnerships'] : had, had + rows.length, draw);
+          const first = box.children[had]; const link = first && first.querySelector('a'); if (link) link.focus();
+        }, (e: StoreError) => { if (A.current(seq) && foot.isConnected && e.code !== 'signin') more(id, list, all, had, draw, e.message); });
+      });
+    };
+    more('au-children', 'parentLinks', t.unsourcedParentLinks, r.parentLinks.length, child);
+    more('au-partners', 'partnerships', t.unsourcedPartnerships, r.partnerships.length, partner);
   }, (e: StoreError) => { if (A.current(seq)) u.el('au-body').innerHTML = '<p class="field-err" role="alert">The report could not be loaded: ' + esc(e.message) + '</p>'; });
   u.title('Admin · unsourced links');
 }

@@ -23,7 +23,7 @@ import { held } from './people-cache.ts';
 import { placesConcerning } from './visit-rank.ts';
 import type { DraftSource } from './story-sources.ts';
 import type { Run } from './md.ts';
-import type { Media, Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
+import type { Media, Source, Story, StoreError, Suggestion, VisitData, VisitEntry } from './types.ts';
 
 declare module './types.ts' {
   /** What `GET /api/stories` adds to each chapter of the list (the read-only build has neither). */
@@ -583,6 +583,46 @@ function placesOf(doc: StoryDoc): Promise<StoryPlace[]> {
     .then((entries) => (entries ? placesOfStory(doc, { entries }) : whole()), () => []);
 }
 
+/* ---------- the places to visit a page at a time (online; services/api/src/core/lookup.ts) ---------- */
+
+/** What "Places to visit" lays out: a page of places in the page's order, and what its headings and choices count. */
+export interface PlaceListing {
+  total: number;
+  offset: number;
+  entries: VisitEntry[];
+  all: number;
+  counts: { names: number; unit: number; context: number };
+  regions: VisitData['regions'];
+  unplaced: number;
+  /** people in all the burial grounds */
+  buried: number;
+  sections: { key: string; places: number; grounds: number; buried: number }[];
+  stories: Record<string, { slug: string; title: string }[]>;
+  /** every burial ground, with the first page, while there are few enough */
+  graves?: VisitData['graves'];
+}
+
+/** A page of the places to visit, in the page's order (`rel`: the kinds shown, when not all); null when the record has none to show. */
+function placeListing(o: { offset: number; limit: number; rel?: string }): Promise<PlaceListing | null> {
+  return api<PlaceListing>('GET', '/api/visit?order=page&limit=' + o.limit + '&offset=' + o.offset + (o.rel === undefined ? '' : '&rel=' + o.rel) + '&rev=' + (held.rev() || ''))
+    .then((r) => r, (e: StoreError) => { if (e.status === 404) return null; throw e; });
+}
+/** The burial grounds of one section of the page, from `offset`. */
+function placeGrounds(section: string, offset: number): Promise<{ total: number; graves: VisitData['graves'] }> {
+  return api<{ total: number; graves: VisitData['graves'] }>('GET', '/api/visit?graves=' + encodeURIComponent(section) + '&offset=' + offset + '&rev=' + (held.rev() || ''));
+}
+/** A search of the places to visit: those concerning `first` (the story's people) come first. A record with none answers so. */
+function findPlaces(q: string, first: readonly string[], limit: number): Promise<{ total: number; entries: VisitEntry[] }> {
+  /* (what the gateway takes of an address) */
+  const who = first.filter((id) => ID.test(id)).slice(0, 100).join(',');
+  return api<{ total: number; entries: VisitEntry[] }>('GET', '/api/visit?cast=0&limit=' + limit + (q ? '&q=' + encodeURIComponent(q) : '') + (who ? '&first=' + who : '') + '&rev=' + (held.rev() || ''))
+    .then((r) => r, (e: StoreError) => { if (e.status === 404) return { total: 0, entries: [] }; throw e; });
+}
+/** The places of these ids that are in the record (the cards of a text being written). */
+function placesById(ids: readonly string[]): Promise<VisitEntry[]> {
+  return placesAsked('ids', ids).then((e) => e || visit().then((d) => (d ? d.entries.filter((x) => ids.includes(x.id)) : [])), (e: StoreError) => { if (e.status === 404) return []; throw e; });
+}
+
 /** The source records behind some numbers: one request for each (`GET /api/sources/{n}`); the read-only build
     has every source in memory. A number the record does not have is left out. A published chapter needs
     none of this (it arrives with its sources); a draft, a journey and the change log do. */
@@ -619,4 +659,4 @@ export function draftOf(s: { kind?: string; proposed?: Record<string, unknown> }
   return isRecord(story) && (typeof story.markdown === 'string' || Array.isArray(story.body)) ? story : null;
 }
 
-export const storiesApi = { story, fresh, all, visit, placesOf, sources, save };
+export const storiesApi = { story, fresh, all, visit, placesOf, placeListing, placeGrounds, findPlaces, placesById, sources, save };
