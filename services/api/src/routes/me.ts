@@ -12,8 +12,9 @@ import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
 import { AccessError, recordAdminRight, recordConnection, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
+import { allowToday } from '../core/rate';
 import { FORGET_COPIES, clearSessionCookies } from '../core/session';
-import { isWaiting } from '../core/waiting';
+import { WAITING_LIMITS, isWaiting } from '../core/waiting';
 import { GrantEndedError, TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
@@ -164,6 +165,8 @@ export const meRoutes: Route[] = [
       return error(400, 'invalid_input', 'researchConsent must be true or false.');
     }
 
+    // each one asks the identity provider: whoever nobody has vouched for has the day's allowance of what they add
+    if (user.waiting && !(await allowToday(deps.kv, user.sub, 'waiting-change', WAITING_LIMITS.changesPerDay, deps.now()))) return error(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
     const done = await saveAccount(deps, user, names, body.researchConsent as boolean | undefined);
     if (!done.ok) return done.res;
     return json(200, { user: userView(done.user, done.snap, deps.config.emailCodes === true) });

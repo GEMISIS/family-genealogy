@@ -10,6 +10,9 @@ import type { Snapshot } from './snapshot';
 import { briefById } from './snapshot';
 import type { SessionUser } from './types';
 
+/** Whoever sent something with an account that has been removed: nothing says any more who that was. */
+export const GONE_MEMBER = 'A member';
+
 /** The name an account was given by its holder, said to be that ('' when it has none). */
 export function typedName(name: string): string {
   const typed = name.replace(/\s+/g, ' ').trim();

@@ -43,7 +43,7 @@ import { insertRows } from '../db/types';
 import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
 import { ImageError } from '../ports';
 import { writeAudit } from './audit';
-import { personOrTypedName } from './author-name';
+import { GONE_MEMBER, personOrTypedName } from './author-name';
 import { iso } from './profile';
 import type { ProfileEditService } from './profile-changes';
 import { OWN_CHANGES_PER_DAY } from './profile-changes';
@@ -170,14 +170,14 @@ export async function findPictureUpload(deps: { db: Db; blobs: BlobStore }, acco
 /**
  * Re-encoded before anything else happens to it: decoded, upright, all metadata dropped, no larger than it
  * needs to be. The uploaded original is deleted by the same step, and so is anything that turns out not to
- * be a picture.
+ * be a picture. `photosOnly`: a JPEG or a PNG by its first bytes, or it is not opened (somebody nobody has vouched for).
  */
-export async function preparePicture(deps: { db: Db; images: ImageProcessor }, upload: Row, crop: Crop | undefined, refuse: Refuse): Promise<{ imageKey: string; avatarKey: string; width: number; height: number; crop: Crop }> {
+export async function preparePicture(deps: { db: Db; images: ImageProcessor }, upload: Row, crop: Crop | undefined, refuse: Refuse, photosOnly = false): Promise<{ imageKey: string; avatarKey: string; width: number; height: number; crop: Crop }> {
   const name = randomBytes(12).toString('hex');
   const imageKey = `media/${name}.jpg`;
   const avatarKey = `media/${name}a.jpg`;
   try {
-    const result = await deps.images.process({ sourceKey: String(upload.s3_key), imageKey, avatarKey, crop });
+    const result = await deps.images.process({ sourceKey: String(upload.s3_key), imageKey, avatarKey, crop, ...(photosOnly ? { photosOnly } : {}) });
     return { imageKey, avatarKey, width: result.width, height: result.height, crop: result.crop };
   } catch (e) {
     if (!(e instanceof ImageError)) throw e;
@@ -227,9 +227,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     return { text, id: user.waiting ? null : placeIdOf(name), name };
   }
   /** The shared place row for a town, made when it is new (no country, no coordinates: nothing is guessed). */
-  async function ensurePlace(q: Queryable, place: { id: string | null; name: string }): Promise<void> {
+  async function ensurePlace(q: Queryable, place: { id: string | null; name: string }, by: string): Promise<void> {
     if (!place.id || (await q.query('SELECT 1 FROM fh.place WHERE id = $1', [place.id])).length) return;
-    await q.execute('INSERT INTO fh.place (id, name, normalised_name, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)', [place.id, place.name, normalisePlace(place.name), nowIso()]);
+    await q.execute('INSERT INTO fh.place (id, name, normalised_name, created_at, updated_at, updated_by) VALUES ($1, $2, $3, $4, $4, $5)', [place.id, place.name, normalisePlace(place.name), nowIso(), by]);
   }
 
   /** The member's contribution that is waiting, made when this is the first entry since the last decision. */
@@ -317,7 +317,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   }
   const waits = async (user: SessionUser, id: string) => ((await waitingChanges(user)).has(id) ? { waiting: true as const } : {});
   const eventNow = async (user: SessionUser, id: string): Promise<StoryEvent> => ({ ...eventView(await ownEvent(db, user, id)), ...(await waits(user, id)) });
-  const pictureNow = async (user: SessionUser, id: string): Promise<StoryPicture> => ({ ...pictureView(await ownPicture(db, user, id), await peopleOf(db, [id])), ...(await waits(user, id)) });
+  const pictureNow = async (user: SessionUser, id: string): Promise<StoryPicture> => ({ ...pictureView(await ownPicture(db, user, id), (await peopleOf(db, [id])).filter((p) => !user.waiting || p.person_id === me(user))), ...(await waits(user, id)) });
 
   /** One change to what the family sees, by the page's own rules. True: it waits. A refusal of the editor's is one of this service's. */
   async function onPage(run: () => Promise<{ applied: boolean }>): Promise<boolean> {
@@ -467,7 +467,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const pictures = await db.query<Row>("SELECT x.*, c.status AS contribution_status FROM fh.media x JOIN fh.contribution c ON c.id = x.contribution_id WHERE x.origin = 'self' AND x.contributed_by = $1 AND x.hidden_at IS NULL AND c.person_id = $2 ORDER BY x.taken_year NULLS LAST, x.created_at", [user.sub, personId]);
       const hidden = await hiddenFieldsOf(db, personId);
       const { index } = await tree.get();
-      const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => p.person_id === personId || index.pos.has(String(p.person_id)));
+      const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => p.person_id === personId || (!user.waiting && index.pos.has(String(p.person_id))));
       const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 1', [user.sub, personId]))[0];
       const mine = pictures.map((p) => ({ ...pictureView(p, people), ...mark(String(p.id)) }));
       // a new choice of portrait that waits stands before the one the family sees until then
@@ -564,7 +564,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       if (user.waiting) await countToday(user);
       if (Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.media WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_PICTURES) return refuse(429, 'too_many', 'That is a great many pictures. Remove some first.');
 
-      const { imageKey, avatarKey, ...result } = await preparePicture({ db, images: deps.images }, upload, isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, refuse);
+      const { imageKey, avatarKey, ...result } = await preparePicture({ db, images: deps.images }, upload, isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, refuse, user.waiting === true);
       const id = newId(now(), 'self-');
       const profile = body.profile === true;
       const review = pictureReviewFor(user);
@@ -575,7 +575,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         await hold(q, user);
         await full(q);
         made = await contributionFor(q, user, personId);
-        if (place) await ensurePlace(q, place);
+        if (place) await ensurePlace(q, place, user.sub);
         if (profile) await clearPortrait(q, user, personId, review === 'approved');
         const { crop, ...size } = result;
         const at = nowIso();
@@ -624,7 +624,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           const { contribution_status: _status, contribution_person: _person, ...stored } = await ownPicture(q, user, id);
           if (stored.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
           made = await contributionFor(q, user, personId);
-          if (place) await ensurePlace(q, place);
+          if (place) await ensurePlace(q, place, user.sub);
           const inIt = (await peopleOf(q, [id])).sort((a, b) => Number(a.position) - Number(b.position));
           const profile = body.profile !== undefined ? body.profile === true : inIt.some((p) => p.person_id === personId && p.is_profile_picture === true);
           await q.execute('DELETE FROM fh.media_person WHERE media_id = $1', [id]);
@@ -705,7 +705,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     async queue(status) {
       const wanted = status === 'approved' || status === 'declined' ? status : 'pending';
       const snap = await tree.get();
-      const rows = await db.query<Row>(`SELECT c.*, a.email, a.given_name, a.family_name, a.person_id AS linked_to FROM fh.contribution c JOIN fh.account a ON a.id = c.account_id WHERE c.status = $1 AND ${notProvisional('c.person_id')} ORDER BY c.created_at LIMIT 200`, [wanted]);
+      const rows = await db.query<Row>(`SELECT c.*, a.email, a.given_name, a.family_name, a.person_id AS linked_to, a.id AS account FROM fh.contribution c LEFT JOIN fh.account a ON a.id = c.account_id WHERE c.status = $1 AND ${notProvisional('c.person_id')} ORDER BY c.created_at LIMIT 200`, [wanted]);
       const out: Record<string, unknown>[] = [];
       for (const c of rows) {
         const events = await db.query<Row>('SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE contribution_id = $1 ORDER BY year NULLS LAST, position', [c.id]);
@@ -718,7 +718,8 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           note: c.note ?? '',
           created: iso(c.created_at as Date),
           decidedAt: iso(c.decided_at as Date | null),
-          by: { sub: c.account_id, name: personOrTypedName(snap, c.linked_to, `${c.given_name ?? ''} ${c.family_name ?? ''}`), email: c.email },
+          // (an account that was removed: what it sent is still decided here, from a member who has none any more)
+          by: c.account === null ? { sub: c.account_id, name: GONE_MEMBER, email: '', gone: true } : { sub: c.account_id, name: personOrTypedName(snap, c.linked_to, `${c.given_name ?? ''} ${c.family_name ?? ''}`), email: c.email },
           personId: c.person_id,
           personName: i === undefined ? null : snap.index.people[i].name,
           events: events.map(eventView),

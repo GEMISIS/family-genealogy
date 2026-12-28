@@ -16,7 +16,7 @@
  * consent switched on (docs/spec.md, "Research scope and consent"); one query lists them.
  */
 import type { Db, Queryable, Row } from '../db/types';
-import { updateRow } from '../db/types';
+import { isDuplicate, updateRow } from '../db/types';
 import type { ConsentLink } from './tree';
 import type { LinkStatus } from './types';
 import { answerRequests, settleOn, takeBack } from './waiting';
@@ -201,6 +201,9 @@ export class AccountError extends Error {
   }
 }
 
+/** Whether somebody else's account is this person's: what a unique rule that was broken by linking an account may, or may not, have been about. */
+export const isTaken = async (q: Queryable, personId: string, sub: string): Promise<boolean> => (await q.query('SELECT 1 FROM fh.account WHERE person_id = $1 AND id <> $2', [personId, sub])).length > 0;
+
 export interface NewAccount {
   id: string;
   /** null: an unlinked account (made in the user pool without saying who it is). */
@@ -299,8 +302,7 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
       const at = new Date(now()).toISOString();
       try {
         const done = await db.tx(async (q) => {
-          const taken = await q.query('SELECT 1 FROM fh.account WHERE person_id = $1 AND id <> $2', [personId, sub]);
-          if (taken.length) throw new AccountError('person_taken', 'That person already has an account.');
+          if (await isTaken(q, personId, sub)) throw new AccountError('person_taken', 'That person already has an account.');
           // an unlinked account becomes an ordinary one; a disabled or pending one stays as it is
           // The member is asked "Is this you?" about the new person at their next visit, and consent to
           // research (which was about the branch of the person they were) starts switched off again. What an account
@@ -314,6 +316,10 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
           return linked;
         });
         if (!done) throw new AccountError('not_found', 'No such account.');
+      } catch (e) {
+        // (two accounts linked to one person at once: the unique rule lets one through)
+        if (isDuplicate(e) && (await isTaken(db, personId, sub))) throw new AccountError('person_taken', 'That person already has an account.');
+        throw e;
       } finally {
         cache.delete(sub);
       }

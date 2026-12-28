@@ -21,6 +21,8 @@ import { Plan, selectIn } from '../db/sync';
 import { loadPeopleFull } from '../db/tree-store';
 import type { Queryable, Row } from '../db/types';
 import { dropIds, touchesOf, without } from './hidden-changes';
+import type { Entry } from './kept-log';
+import { ENTRY, blankEntries, earlierIds, plainDetail, scrubLog } from './kept-log';
 import { lifespanOf } from './lifespan';
 import type { Person } from './types';
 import { isPlainObject } from './validate';
@@ -32,7 +34,6 @@ export interface RemovalContext {
   nowMs: number;
 }
 const isoOf = (ctx: RemovalContext): string => new Date(ctx.nowMs).toISOString();
-const json = (v: unknown): unknown => (v === null || v === undefined || (isPlainObject(v) && !Object.keys(v).length) ? null : v);
 /** Rows whose JSON column holds this id as a whole text. */
 const holding = (id: string): string => `%${JSON.stringify(id)}%`;
 
@@ -80,25 +81,10 @@ export async function blankedFiles(q: Queryable): Promise<string[]> {
 // the change log
 // ---------------------------------------------------------------------------------------------
 
-type Entry = Row & { id: string; table_name: string; row_id: string; before: unknown; after: unknown; detail: unknown };
-const ENTRY = 'SELECT id, table_name, row_id, before, after, detail FROM fh.change_log';
-
-/** What of an entry's `detail` is content: the citations a link had, what a picture or a record was called. */
-const plainDetail = (v: unknown): unknown => (isPlainObject(v) ? json(Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'citations' && k !== 'caption' && k !== 'label'))) : (v ?? null));
-
-async function blankEntries(q: Queryable, entries: readonly Entry[], ctx: RemovalContext): Promise<void> {
-  for (const e of entries) await q.execute('UPDATE fh.change_log SET before = NULL, after = NULL, detail = $2, updated_at = $3 WHERE id = $1', [e.id, plainDetail(e.detail), isoOf(ctx)]);
-}
-
-/** Blanks what earlier change-log entries kept of some rows that are being removed for good. */
-export async function scrubLog(q: Queryable, table: string, rowIds: readonly string[], ctx: RemovalContext): Promise<void> {
-  if (rowIds.length) await blankEntries(q, (await selectIn<Entry>(q, ENTRY, 'row_id', rowIds, `AND table_name = '${table}'`)).filter((e) => e.before !== null || e.after !== null || isPlainObject(e.detail)), ctx);
-}
-
 /** Blanks the entries of these tables whose row, before or after, passes `about`. `near`: an id each of them holds. */
 async function scrubRows(q: Queryable, tables: readonly string[], near: string, about: (row: Record<string, unknown>) => boolean, ctx: RemovalContext): Promise<void> {
   const entries = await q.query<Entry>(`${ENTRY} WHERE table_name IN (${tables.map((_t, i) => `$${i + 2}`).join(', ')}) AND ((before #>> '{}') LIKE $1 OR (after #>> '{}') LIKE $1)`, [holding(near), ...tables]);
-  await blankEntries(q, entries.filter((e) => [e.before, e.after].some((v) => isPlainObject(v) && about(v))), ctx);
+  await blankEntries(q, entries.filter((e) => [e.before, e.after].some((v) => isPlainObject(v) && about(v))), isoOf(ctx));
 }
 
 /** Changes what earlier entries of some people's records kept (a merge keeps two records in one entry). */
@@ -289,7 +275,7 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
     const rivals = await q.query<Row>("SELECT id, field, value_text, preferred_text FROM fh.alternate_fact WHERE subject_table = 'person' AND subject_id = $1", [personId]);
     const tells = rivals.filter((a) => a.field === key && words.some((said) => [a.value_text, a.preferred_text].some((v) => typeof v === 'string' && v.includes(said)))).map((a) => String(a.id));
     for (const a of tells) await q.execute('DELETE FROM fh.alternate_fact WHERE id = $1', [a]);
-    await scrubLog(q, 'alternate_fact', tells, ctx);
+    await scrubLog(q, 'alternate_fact', tells, isoOf(ctx));
     await blankChanges(q, new Set(), personId, ctx, { also: (r) => r.person_id === personId && touchesOf(r).some((k) => k.startsWith('line:')) && words.some((said) => JSON.stringify(r.proposed).includes(JSON.stringify(said).slice(1, -1))) });
     return {};
   }
@@ -300,7 +286,7 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
   }
   await q.execute('DELETE FROM fh.citation WHERE event_id = $1', [id]);
   await q.execute('DELETE FROM fh.event WHERE id = $1', [id]);
-  await scrubLog(q, 'event', await earlierIds(q, id), ctx);
+  await scrubLog(q, 'event', await earlierIds(q, 'event', id), isoOf(ctx));
   await scrubRows(q, ['citation'], id, (v) => v.event_id === id, ctx);
   await blankChanges(q, new Set([`line:${id}`]), id, ctx);
   const like = e.origin === 'milestone' ? likeOf('milestone', e) : undefined;
@@ -327,18 +313,6 @@ async function wordingsOf(q: Queryable, personId: string, line: Line): Promise<L
     if (!now.some((t) => isLine(t, earlier))) out.push(earlier);
   }
   return out;
-}
-
-/** An entry of My story changed while it waited was sent again under a new id (core/story.ts): the ids it had before, and this one. */
-async function earlierIds(q: Queryable, id: string): Promise<string[]> {
-  const ids = [id];
-  for (let at = 0; at < ids.length; at++) {
-    const made = (await q.query<Row>("SELECT at, account_id FROM fh.change_log WHERE table_name = 'event' AND row_id = $1 AND action = 'create' ORDER BY id LIMIT 1", [ids[at]]))[0];
-    if (!made) continue;
-    // one request takes the old one out and puts the new one in
-    for (const e of await q.query<Row>("SELECT row_id FROM fh.change_log WHERE table_name = 'event' AND action = 'delete' AND at = $1 AND account_id = $2", [made.at, made.account_id])) if (!ids.includes(String(e.row_id))) ids.push(String(e.row_id));
-  }
-  return ids;
 }
 
 /** A record without one line of its timeline or one of its homes. */
@@ -374,10 +348,10 @@ export async function removePerson(q: Queryable, id: string, ctx: RemovalContext
   const counts = await planDeletePerson(q, plan, id);
   await blankChanges(q, new Set([`person:${id}`]), id, ctx, { drop: new Set([id]) });
   await plan.applyIn(q, { actor: ctx.actor, nowMs: ctx.nowMs });
-  for (const table of ['person', 'person-names', 'person-profile']) await scrubLog(q, table, [id], ctx);
+  for (const table of ['person', 'person-names', 'person-profile']) await scrubLog(q, table, [id], isoOf(ctx));
   const ids = new Set([id]);
   for (const e of await q.query<Entry>(`${ENTRY} WHERE (before #>> '{}') LIKE $1 OR (after #>> '{}') LIKE $1 OR (detail #>> '{}') LIKE $1`, [holding(id)])) {
-    if ([e.before, e.after].some((v) => isPlainObject(v) && ABOUT.some((k) => v[k] === id))) await blankEntries(q, [e], ctx);
+    if ([e.before, e.after].some((v) => isPlainObject(v) && ABOUT.some((k) => v[k] === id))) await blankEntries(q, [e], isoOf(ctx));
     else await q.execute('UPDATE fh.change_log SET before = $2, after = $3, detail = $4, updated_at = $5 WHERE id = $1', [e.id, dropIds(e.before, ids) ?? null, dropIds(e.after, ids) ?? null, dropIds(plainDetail(e.detail), ids) ?? null, isoOf(ctx)]);
   }
   return counts;
@@ -385,13 +359,13 @@ export async function removePerson(q: Queryable, id: string, ctx: RemovalContext
 
 /** What is kept of a picture besides its row and its files: its tags' entries, and the changes that brought or described it. */
 export async function forgetPicture(q: Queryable, id: string, ctx: RemovalContext): Promise<void> {
-  await scrubLog(q, 'media', [id], ctx);
+  await scrubLog(q, 'media', [id], isoOf(ctx));
   await scrubRows(q, ['media_person'], id, (v) => v.media_id === id, ctx);
   await q.execute('UPDATE fh.source SET media_id = NULL WHERE media_id = $1', [id]);
   await blankChanges(q, new Set([`media:${id}`]), id, ctx, { drop: new Set([id]) });
 }
 
 export async function forgetJourney(q: Queryable, id: string, ctx: RemovalContext): Promise<void> {
-  await scrubLog(q, 'journey', [id], ctx);
+  await scrubLog(q, 'journey', [id], isoOf(ctx));
   await blankChanges(q, new Set([`journey:${id}`]), id, ctx);
 }
