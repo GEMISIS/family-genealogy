@@ -18,7 +18,7 @@ import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { MONTHS, dateField, dateSureLock, dateValueCheck, dateWire, parseDate } from './datefield.ts';
-import { placeField, placeWire } from './placefield.ts';
+import { placeField, placeWire, placesReady } from './placefield.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
 import { hold } from './hold.ts';
 import { profileApi } from './profile-api.ts';
@@ -160,6 +160,18 @@ export function mountProfileEdit(o: EditOptions): () => void {
     attach: (el, html) => { attach(el, html); }, lockDlg: (btn, words) => { lockDlg(btn, words); }, unlockDlg: () => { unlockDlg(); },
   });
 
+  /* The people the editor draws beside those of the page itself (their portraits and names): the other end of each family
+     link, one that waits included, and who travelled on each journey. Whoever cannot be read is shown by the name the
+     profile gives. */
+  function named(): Promise<void> {
+    const ids: string[] = [], add = (x: unknown): void => { const pid: unknown = x && typeof x === 'object' ? Reflect.get(x, 'id') : null; if (typeof pid === 'string') ids.push(pid); };
+    if (P) {
+      conns().forEach((c) => { add(c.person); });
+      (P.review || []).forEach((x) => { if (x.link) { add(x.person); add(Reflect.get(Object(x.after || x.before), 'person')); } });
+      (P.facts || []).forEach((f) => { const with_: unknown = Reflect.get(Object(f.value), 'travellers'); if (Array.isArray(with_)) with_.forEach(add); });
+    }
+    return A.need(ids).catch(() => undefined);
+  }
   function start(): void {
     if (!P) return;
     if (o.lede) o.lede.textContent = admin() ? 'You are an administrator: changes show straight away.' : own() ? outcomeWords(P.can) : 'You are suggesting changes. ' + approvalWords(P.can, first());
@@ -961,8 +973,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** After a change: the page read again and what changed drawn where it stands; only then does the dialog close, the
-      focus go back to the fact's pencil and the bar say what happened. A link changed the tree (`reindex`): the people
-      index is read again first, so the family panel, the relation line and the Tree page are right without a reload. */
+      focus go back to the fact's pencil and the bar say what happened. A link changed the tree (`reindex`): everyone
+      held counts as out of date first, and is asked for again as the page is, so the family panel, the relation line and
+      the Tree page are right without a reload. */
   function redrawThen(back: string, at: string, words: string, alert?: string, reindex?: boolean): Promise<void> {
     if (!P) return Promise.resolve();
     const show = (): void => {
@@ -976,7 +989,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
       /* a corrected name is in the page's address too (once the dialog's own step is gone from the history) */
       if (reindex) setTimeout(() => { if (alive() && !(D && D.open)) nav.set('edit-' + id); }, 400);
     };
-    return (reindex ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(() => o.redraw(undecorate)).then(show, show);
+    const known = reindex ? (store.invalidate(), A.reloadIndex()) : Promise.resolve(), people = named();
+    return known.then(() => people).then(() => o.redraw(undecorate)).then(show, show);
   }
 
   /* ---------- "Add to this page": everything the caller may add, in the dialog ---------- */
@@ -1457,11 +1471,17 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (saved.length || sent.length) {
         /* part of the save went through: the form stays open for the rest, and the page is drawn again when it closes */
         stalePage = true;
-        settle().then(() => { if (alive()) refused(e, k, f, said()); });
+        settle().then(() => namesOf(e)).then(() => { if (alive()) refused(e, k, f, said()); });
         return;
       }
-      refused(e, k, f);
+      void namesOf(e).then(() => { if (alive()) refused(e, k, f); });
     });
+  }
+  /* the people a refusal names by their ids (whose marriage is open, which parent's age is unusual): the words that
+     answer it say their names */
+  function namesOf(e: StoreError): Promise<void> {
+    const b = (e.body || {}) as { personId?: unknown; parentId?: unknown };
+    return A.need([b.personId, b.parentId].filter((x) => typeof x === 'string')).catch(() => undefined);
   }
   function refused(e: StoreError, k: SectionKey, f: HTMLFormElement, before?: string): void {
     /* the form is given back as it was, except where the page is drawn again in its place */
@@ -1479,8 +1499,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (k === 'conn' && adding) {
       const a = adding;
       if (e.code === 'namesake_exists' && 'newPerson' in a.choice) {
-        const known = (candidateIds(e.body) || []).filter((x) => !!st.P[x]);
-        personDialog({ title: addWords(a.relation, a.kind) + ' of ' + first(), confirm: (n) => (n ? 'Next: ' + n : 'Next'), relative: { relativeId: id, relation: a.relation === 'partner' ? 'spouse' : a.relation, fixed: true }, namesakes: { proposal: a.choice.newPerson, candidates: known }, noNote: true, opener: u.$('pe-save') }).then((c) => {
+        personDialog({ title: addWords(a.relation, a.kind) + ' of ' + first(), confirm: (n) => (n ? 'Next: ' + n : 'Next'), relative: { relativeId: id, relation: a.relation === 'partner' ? 'spouse' : a.relation, fixed: true }, namesakes: { proposal: a.choice.newPerson, candidates: candidateIds(e.body) || [] }, noNote: true, opener: u.$('pe-save') }).then((c) => {
           if (!c || !alive() || !adding) return;
           adding.choice = stripRelative(c);
           if ('allowDuplicate' in c && c.allowDuplicate) adding.allowDuplicate = true;
@@ -1558,7 +1577,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
   ends.push(nav.onChange(() => { end(); }));
   on(window, 'popstate', onPop);
   if (window.visualViewport) { on(window.visualViewport, 'resize', fitKeyboard); on(window.visualViewport, 'scroll', fitKeyboard); }
-  profileApi.get(id).then((p) => { if (!alive()) return; P = p; if (!p.can.edit) { refuseHere(); return; } start(); }, (e: StoreError) => {
+  /* the record's countries as well, so that a form with a place starts at the right one (a form does without them) */
+  const countries = (A.hasEveryone() ? null : placesReady()?.catch(() => undefined)) || Promise.resolve();
+  profileApi.get(id).then((p) => { P = p; return Promise.all([countries, named()]).then(() => p); }).then((p) => { if (!alive()) return; if (!p.can.edit) { refuseHere(); return; } start(); }, (e: StoreError) => {
     if (!alive()) return;
     if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
     if (o.lede) o.lede.textContent = 'The page could not be opened for editing. ' + (e.message || '');

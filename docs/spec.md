@@ -451,7 +451,7 @@ Tree
   and b to a). `tie` draws it (as above, counted from b) and `people` are a, b and everyone in `tie` and `path`. A
   link that holds only through a possible parent has `label: null` with its words in `possible` ("possible
   great-grandfather") and a `tie`; no link at all is `label: null` and `tie: null`.
-- `GET /api/sources?q=&kind=&opened=1&limit=&offset=` → `{total, sources:[… each with citedBy:[{id,name}] (max 8) and citedCount], saved, linkOnly}`
+- `GET /api/sources?q=&kind=&opened=1&limit=&offset=` → `{total, sources:[… each with citedBy:[{id,name,slug}] (max 8; `slug`: the word of their address) and citedCount], saved, linkOnly}`
   (`saved` / `linkOnly` count the whole record, not the search: sources with a copy kept, and sources with a link but no copy).
   Wherever the API returns a source it carries `copy: ["text","file","pdf","wayback"]` (the kinds that can be opened; absent when none).
 - `GET /api/sources/{n}/copy?kind=file|text|pdf|wayback` → `302` to a five-minute presigned link into the archive bucket
@@ -492,10 +492,12 @@ Tree
     {id: name}, cast: [PersonView]}`: who is already in the record by that name (`web/src/person-match.ts`,
     `sameName`: the same first word and last word of the name; case, accents, titles and nicknames aside), whether it
     is their own name or another they go by (the record's "also known as" and the names recorded on their page: a
-    married name, a spelling). Whole names first, and in each half those of that very name before those who also go
+    married name, a spelling), or the name they were born with where only the parts of their name say it (`birthName`:
+    the name at birth where it is known whole, else the first name and the surname at birth). Whole names first, and in each half those of that very name before those who also go
     by it, then the index's order. `whole` are those whose whole name, or whole other name, is the one typed; `also`
     is the other name that matched, for those whose own does not match as well; `cast` the parents of those listed.
-    Other names that are hidden match nobody, here and in the check behind `409 namesake_exists`. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
+    Other names that are hidden match nobody, here and in the check behind `409 namesake_exists`, and a name at birth is
+    hidden with them. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
     left out before the limit. A name of one word matches nobody.
   - `GET /api/places/known?q=&cc=&rg=&limit=` → `{rev, countries: [[cc, n]], places: [{name, cc, rg}]}`: the places
     the record uses (birthplaces, dated homes, the ends and stops of journeys), as the place field reads them
@@ -718,7 +720,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`; most pages of the record do for now. The Tree pages (below), the account page, the sign-in
+    pattern>)`; most pages of the record do for now. Home, People, Sources, "Changes to your page" and the Tree pages
+    (all below), the account page, the sign-in
     pages, the setup before its later steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
   - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
@@ -741,6 +744,27 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       so a change of width asks for nothing. Moved down to an ancestor, the trail back up comes from the line of the
       person whose tree it is, read only as far as that ancestor, and not at all for someone who is not one.
     - The read-only build reads the whole line from its files before the first drawing.
+  - Home (`src/views.ts`) asks for `GET /api/home` and nothing else of the record. The numbers are the answer's. The tree
+    is grown from its people: the confirmed line is walked over them (`confirmedAncestors`), six generations at most, and
+    the Ahnentafel numbers in `line` beyond those are only counted, at the twig they lead to ("12 more confirmed ancestors
+    beyond"). Only where the answer says it is `truncated` are more descendants asked for, a generation at a time. The
+    read-only build answers the same from its files.
+  - People and Sources read their lists a page of 100 at a time (`GET /api/search`, `GET /api/sources`), and the rows are
+    the answer's own. The number of people comes from `meta`. A source's "Files and what it is cited for" asks for the
+    people its links name when it is opened, and so does a source on a person's page.
+  - A person's page (`p-<id>`, and `edit-<id>`, which is the same page in edit mode) asks for `GET /api/people/{id}`, whose
+    `cast` and `tie` hold everyone in its Family part and in the tree of how they are related, and then, only for whoever
+    is not held by then, `/api/people?ids=`: the possible parents of a child, those a link of the record names beside the
+    family (`/links`), those its service entries, its other ties and the records of enslaved people name, the first four who travelled on each journey of the life, and the people a life story links to or has
+    a card of. "Your line" beside a child is `A.descentFrom(child)`, from the child's own `ahn` and `gen`. With leads
+    shown, the Ahnentafel number of someone who is an ancestor only if a lead holds is read from the list the Tree draws
+    (`/ancestors?leads=1`), as far as it is needed. Entering edit mode also asks for the record's countries
+    (`placesReady`), for the other end of each family link, waiting ones included, and for everyone who travelled on the
+    person's journeys; a save asks again before the page is drawn. The short list of journeys stands online only where the
+    life over time could not be read, and then asks for that person's alone (`GET /api/journeys?person=`). The page is still declared whole, because of the
+    blocks other modules draw in it.
+  - "Changes to your page" (`src/approvals.ts`) asks for the member's own children, whom they may answer for, before its first
+    words are drawn, and before the cards are for whose page each change is and the people a changed life story links to.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
@@ -2303,7 +2327,7 @@ section is the detail. `docs/database.md` describes every table and query.
   punctuation and spacing aside) is in the record answers `409 namesake_exists` `{error, message, candidates}`
   (the namesakes first, those of that very name before those who also go by it, who have `also`: the name that
   matched; then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. The names recorded on a
-  person's page (a married name, a spelling) count like the record's own "also known as". Approving links the account and
+  person's page (a married name, a spelling) and the name they were born with count like the record's own "also known as". Approving links the account and
   does **not** settle it: every first link is confirmed by the member, so at their next request `GET /api/setup`
   is `{state: "confirm-identity", settled: false, identity: {mode: "confirm", person}}` and they answer
   "Is this you?" once, also when the administrator made that person for them. (No: the link goes and the

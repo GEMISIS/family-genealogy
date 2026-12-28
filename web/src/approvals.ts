@@ -13,6 +13,7 @@ import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
+import { held } from './people-cache.ts';
 import { profileApi } from './profile-api.ts';
 import { changeCard } from './change-card.ts';
 import { loadMine, openReview } from './review.ts';
@@ -29,8 +30,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^approvals(?:-[a-z]+)?$/);
 const esc = u.esc;
 type Tab = 'waiting' | 'agreed';
 const TABS: readonly (readonly [Tab, string, string, string])[] = [
@@ -42,19 +41,30 @@ const DEF: TabsDef = { key: 'ap', label: 'Suggested changes, by where they stand
 v.approvals = (n, tab) => {
   const want = tabOf(DEF, tab), showing = tabsLive(DEF);
   if (showing) { showing.show(want || 'waiting', 'none'); return true; }
+  /* the member's children, whose pages they may answer for: the page says so in its first words */
+  const kids = childrenHeld();
+  if (!kids) open(n, want);
+  else u.whileLoading(u.main, 'Fetching the suggested changes…', kids).then(() => { if (A.current(n)) open(n, want); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem('Changes to your page', e, () => { A.route(); }); });
+  return false;
+};
+function open(n: number, want: string | null): void {
   u.show('<div class="wrap narrow ap-page pg-wide pg-tabbed"><div class="page-h"><h1>Changes to your page</h1><p>What relatives have suggested for your page' + (hasChildren() ? ', or for your child’s' : '') + '. Nothing changes until you agree. If you turn one down, say why: they are told, in your words.</p></div><div id="ap-flash"></div>' + tabsHtml(DEF) +
     '<div id="ap-list" class="pg-panels">' + TABS.map(([t, , h]) => '<section class="ap-panel"' + panelAttrs(DEF, 'ap-p-' + t) + '><h2 class="h3" id="ap-h-' + t + '" tabindex="-1">' + esc(h) + '</h2><div class="ap-cards" id="ap-c-' + t + '"></div></section>').join('') + '</div></div>');
   const tabs = tabsWire(DEF, want || tabsLast(DEF) || 'waiting', !want);
   draw(n, tabs);
   u.title('Changes to your page');
-  return false;
-};
+}
+/* who they are comes with the member (st.KIDS): null when each is here already */
+const myKids = (): string[] => (st.user && st.user.personId && st.KIDS[st.user.personId]) || [];
+const childrenHeld = (): Promise<void> | null => (held.ready(myKids()) ? null : A.need(myKids()));
 /* a member who is a parent may answer for a child who has no account; the page says so only when the index shows a living child marked as a minor */
-function hasChildren(): boolean { const me = st.user && st.user.personId; return !!me && (st.KIDS[me] || []).some((k) => { const p = st.P[k]; return !!p && !!p.living && !!Reflect.get(p, 'minor'); }); }
+function hasChildren(): boolean { return myKids().some((k) => { const p = st.P[k]; return !!p && !!p.living && !!Reflect.get(p, 'minor'); }); }
 
 /* `said`: what was just done, when the list is read again: it is then drawn in one go, without the placeholders */
 function draw(n: number, tabs: Tabs, said?: string): Promise<void> {
-  const root = u.el('ap-list'), asked = profileApi.approvals();
+  /* the children again (their names head the reviews: the record may have changed since the page was opened), and
+     whoever the changes link to */
+  const root = u.el('ap-list'), asked = profileApi.approvals().then((d) => A.need(myKids().concat(peopleIn(d.waiting.concat(d.agreed)))).then(() => d));
   let data: Approvals = { waiting: [], agreed: [], count: 0 };
   const read = said === undefined ? TABS.map(([t]) => u.whileLoading(u.el('ap-c-' + t), 'Fetching the suggested changes…', asked, { shape: 'cards', count: 2 })) : [asked];
   const done = Promise.all(read).then(([d]) => {
@@ -89,9 +99,9 @@ function draw(n: number, tabs: Tabs, said?: string): Promise<void> {
     const one = here(data.waiting)[0], name = one ? (reviewPage(one, me) || { name: '' }).name : '';
     openReview({
       title: pid === me ? 'Changes to your page' : 'Changes to ' + name + '’s page', admin: false, ...(at ? { at } : {}),
-      load: () => profileApi.approvals().then((d) => loadMine(here(d.waiting))),
+      load: () => profileApi.approvals().then((d) => A.need(peopleIn(d.waiting)).then(() => loadMine(here(d.waiting)))),
       back: () => [document.querySelector<HTMLElement>('#ap-review button'), document.querySelector<HTMLElement>('[data-cc-open]'), u.$('ap-h-waiting')],
-      /* a link that applied changed the tree: the people index is read again */
+      /* a link that applied changed the tree: who is held is read again */
       done: (r) => (r.kept ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(() => draw(n, tabs, r.words)),
     }).then((opened) => { if (!opened && A.current(n)) draw(n, tabs, 'Those had been decided or taken back meanwhile.'); }, (e: StoreError) => { if (A.current(n)) say(e.message); });
   };
@@ -102,6 +112,9 @@ function draw(n: number, tabs: Tabs, said?: string): Promise<void> {
   };
   return done;
 }
+/* whom the cards link to: whose page each change is for, and the people the text of a changed life story names, before
+   and after (story-review.ts) */
+const peopleIn = (items: readonly ProfileChangeItem[]): string[] => items.flatMap((x) => [x.personId, ...(x.lifeStory ? Object.keys(x.lifeStory.refs.people) : [])]).filter(Boolean);
 /* the page a waiting change is reviewed on: its own, when the reader answers for it (their own, or their child's);
    a family link suggested on the other person's page is answered from the reader's end of it */
 function reviewPage(x: ProfileChangeItem, me: string | null): { id: string; name: string } | null {

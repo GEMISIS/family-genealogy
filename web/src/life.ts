@@ -32,7 +32,7 @@ export interface LifeOptions {
   /** the page being drawn (A.current) */
   seq: number;
   /** the record's own timeline as HTML ('' when there is none): what stands when the life cannot be read */
-  fallback: string;
+  fallback(): string;
 }
 /** What the family block needs of the profile to show the sources of each link. */
 export interface LinkOptions {
@@ -50,11 +50,12 @@ declare module './core.ts' {
     /** a profile's family block: under each parent, child and partner, the sources cited for that link (api mode) */
     linkEvidence(box: HTMLElement, o: LinkOptions): void;
     /** asks for the links before the page is drawn, for `linkEvidence` to use; settles, never fails, once they are here.
-        On a phone the family stands above the story, which would move down as their sources came in. */
-    linksAhead(id: string): Promise<void>;
+        On a phone the family stands above the story, which would move down as their sources came in. `page`: the
+        reading of the page's own people, under way (here and below). */
+    linksAhead(id: string, page?: Promise<unknown>): Promise<void>;
     /** after a change made on the page (profile-edit.ts): reads the life and the links again, without a loading line,
         and answers with what draws them where they stand. What did not change is not touched. */
-    lifeAgain(id: string): Promise<(life: HTMLElement | null, fam: HTMLElement | null, o: LifeOptions & LinkOptions) => void>;
+    lifeAgain(id: string, page?: Promise<unknown>): Promise<(life: HTMLElement | null, fam: HTMLElement | null, o: LifeOptions & LinkOptions) => void>;
     /** a closed disclosure that lists the files of these sources when it is opened; label says whose they are (api mode).
         `heads`: each source's files under its number and title. `rests`: also what else rests on each source (the
         family links, journeys, work and service it is cited for), from `GET /api/sources/{n}`. */
@@ -103,8 +104,12 @@ interface FilesOf extends SourceFiles {
   detail?: SourceDetail;
 }
 /* What rests on a source beside the people who cite it: the family links, journeys, work and service it is
-   cited for, by name, and how many other records. Only people the reader's index has are named. */
+   cited for, by name, and how many other records. Only people who are in the record as the reader sees it are named. */
 function restsCount(d: SourceDetail): number { return d.links.length + d.partnerships.length + d.journeys.length + d.occupations.length + d.service.length + d.names + d.alternates + d.associations + d.enslaved; }
+/* the people it names, who are asked for before it is drawn */
+function restsOn(d: SourceDetail): (string | null)[] {
+  return [...d.links.flatMap((l) => [l.childId, l.parentId]), ...d.partnerships.flatMap((x) => [x.a, x.b]), ...d.occupations.map((x) => x.personId), ...d.service.map((x) => x.personId)];
+}
 function restsHtml(d: SourceDetail): string {
   const who = (id: string | null): string => { const p = id ? st.P[id] : undefined; return p ? '<a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>' : 'someone not shown here'; };
   const row = (k: string, html: string): string => '<li><span class="src-rests-k">' + k + ':</span> ' + html + '</li>';
@@ -137,7 +142,7 @@ function loadFiles(d: HTMLDetailsElement): void {
   const one = (n: number): Promise<FilesOf> => (rests || (heads && !titles[n])
     ? lifeApi.source(n).then((got): FilesOf => { if (!got) return { source: n, files: [], missing: true }; titles[n] = got.source.title; return rests ? { source: n, files: got.files, detail: got } : { source: n, files: got.files }; })
     : lifeApi.files(n));
-  u.whileLoading(body, 'Looking for the files…', Promise.all(ns.map(one)), { shape: 'note' }).then((list) => {
+  u.whileLoading(body, 'Looking for the files…', Promise.all(ns.map(one)).then((list) => A.need(list.flatMap((f) => (f.detail ? restsOn(f.detail) : []))).then(() => list)), { shape: 'note' }).then((list) => {
     if (!body.isConnected) return;
     const total = list.reduce((t, f) => t + f.files.length, 0), cited = list.reduce((t, f) => t + (f.detail ? restsCount(f.detail) : 0), 0);
     d.dataset.state = 'ok';
@@ -178,7 +183,7 @@ export function sourceLinks(ns: number[], about: string, cites: (list?: number[]
 interface ChildOf { id: string; lead: boolean }
 function childrenOf(pid: string): ChildOf[] {
   const proven = (st.KIDS[pid] || []).filter((k) => !!st.P[k]);
-  const leads = Object.keys(st.P).filter((k) => proven.indexOf(k) < 0 && (st.P[k].leadParents || []).indexOf(pid) >= 0);
+  const leads = A.leadKids(pid).filter((k) => !!st.P[k] && proven.indexOf(k) < 0);
   return proven.map((id) => ({ id, lead: false })).concat(leads.map((id) => ({ id, lead: true })));
 }
 /* How the signed-in reader comes down through a child: they are the child (`you`), they descend from the child
@@ -186,23 +191,14 @@ function childrenOf(pid: string): ChildOf[] {
    or has no person, has none. */
 type LineWord = 'you' | 'you-lead' | 'yours' | 'lead';
 const LINE_SAY: Record<LineWord, string> = { you: 'You', 'you-lead': 'You, if the lead holds', yours: 'Your line', lead: 'Your line, if the lead holds' };
-function upFrom(me: string, leads: boolean): Set<string> {
-  const seen = new Set<string>([me]), queue = [me];
-  for (let i = 0; i < queue.length; i++) {
-    const p = st.P[queue[i]];
-    if (!p) continue;
-    (p.parents || []).concat(leads ? p.leadParents || [] : []).forEach((x) => { if (!seen.has(x)) { seen.add(x); queue.push(x); } });
-  }
-  return seen;
-}
 function linesThrough(kids: ChildOf[]): Record<string, LineWord> {
   const me = st.user && st.user.personId, out: Record<string, LineWord> = {};
-  if (!me || !st.P[me]) return out;
-  const proven = upFrom(me, false), any = upFrom(me, true);
+  /* the page looks from the reader's own person when they have one in the record (start.ts) */
+  if (!me || !A.startIsMe()) return out;
   kids.forEach((k) => {
-    if (k.id === me) out[k.id] = k.lead ? 'you-lead' : 'you';
-    else if (!k.lead && proven.has(k.id)) out[k.id] = 'yours';
-    else if (any.has(k.id)) out[k.id] = 'lead';
+    if (k.id === me) { out[k.id] = k.lead ? 'you-lead' : 'you'; return; }
+    const from = A.descentFrom(k.id);
+    if (from) out[k.id] = from === 'proven' && !k.lead ? 'yours' : 'lead';
   });
   return out;
 }
@@ -318,14 +314,19 @@ function markLine(box: HTMLElement, pid: string): void {
     if (mark) row.insertBefore(mark, ev);
   });
 }
+/* The links, once everyone in them is held: the record may have some that no list of the page has (adoptive, foster).
+   `page`: the page's own people, who are not asked for again while they are on their way. */
+const linksOf = (id: string, page?: Promise<unknown>): Promise<PersonLinks> => Promise.all([lifeApi.links(id), page]).then(([l]) => A.need([...l.parents, ...l.children, ...l.partners].map((x) => x.id)).then(() => l));
+/* the life, once those it names are held: of the travellers of a journey, the ones `withWhom` names */
+const lifeOf = (id: string, page?: Promise<unknown>): Promise<Life> => Promise.all([lifeApi.life(id), page]).then(([life]) => A.need(life.entries.concat(life.undated).flatMap((e) => (e.journey ? e.journey.companionIds.slice(0, MATES) : []))).then(() => life));
 let ahead: { id: string; links: Promise<PersonLinks> } | null = null;
-v.linksAhead = (id) => { const links = lifeApi.links(id); ahead = { id, links }; return links.then(() => undefined, () => undefined); };
+v.linksAhead = (id, page) => { const links = linksOf(id, page); ahead = { id, links }; return links.then(() => undefined, () => undefined); };
 v.linkEvidence = (box, o) => {
   profile(o.seq);
   Object.keys(o.sources).forEach((n) => { titles[Number(n)] = o.sources[Number(n)].title; });
   markLine(box, o.person.id);
   const ask = (): void => {
-    const links = ahead && ahead.id === o.person.id ? ahead.links : lifeApi.links(o.person.id);
+    const links = ahead && ahead.id === o.person.id ? ahead.links : linksOf(o.person.id);
     ahead = null;
     /* the family is drawn already, from the index: a short line under it says its sources are on their way */
     const wait = document.createElement('div');
@@ -364,6 +365,8 @@ const OUTCOME: Record<string, string> = { unharmed: 'unharmed', wounded: 'wounde
 const DETAIL_LABEL: Record<string, string> = { office: 'Office', party: 'Party', opponent: 'Opponent', votes: 'Votes' };
 /* a long life is grouped by decade from this many dated items */
 const DECADES_FROM = 8;
+/* this many of those who travelled with someone are named */
+const MATES = 4;
 
 function lonLat(lat: unknown, lon: unknown): LonLat | null {
   if (typeof lat !== 'number' || typeof lon !== 'number' || !isFinite(lat) || !isFinite(lon)) return null;
@@ -460,7 +463,7 @@ v.life = (box, o) => {
   profile(o.seq);
   const ask = (): void => {
     /* the heading stays; the years wait under it */
-    u.whileLoading(box.querySelector<HTMLElement>('.life-years') || box, 'Reading the years…', lifeApi.life(o.person.id), { shape: 'lines', count: 5 }).then((life) => {
+    u.whileLoading(box.querySelector<HTMLElement>('.life-years') || box, 'Reading the years…', lifeOf(o.person.id), { shape: 'lines', count: 5 }).then((life) => {
       if (!A.current(o.seq) || !box.isConnected) return;
       /* the sources the entries cite come with their titles (those of journeys, work, service and milestones too) */
       Object.keys(life.sources).forEach((n) => { titles[Number(n)] = life.sources[n].title; });
@@ -468,19 +471,20 @@ v.life = (box, o) => {
     }, (e: StoreError) => {
       if (!A.current(o.seq) || !box.isConnected) return;
       /* the record's own timeline stands in; without one, the section says what happened */
-      box.innerHTML = (o.fallback || '<h2 class="h3">A life over time</h2>') + '<p class="note" role="alert">' + (o.fallback ? 'The fuller life over time could not be read. ' : '') + esc(e.message) + ' <button type="button" class="btn quiet small" id="life-retry">Try again</button></p>';
+      const stands = o.fallback();
+      box.innerHTML = (stands || '<h2 class="h3">A life over time</h2>') + '<p class="note" role="alert">' + (stands ? 'The fuller life over time could not be read. ' : '') + esc(e.message) + ' <button type="button" class="btn quiet small" id="life-retry">Try again</button></p>';
       u.el('life-retry').addEventListener('click', () => { box.innerHTML = '<h2 class="h3">A life over time</h2><div class="life-years"></div>'; ask(); });
     });
   };
   ask();
 };
 
-v.lifeAgain = (id) => Promise.all([lifeApi.life(id).then((x): Life | null => x, () => null), lifeApi.links(id).then((x): PersonLinks | null => x, () => null)]).then(([life, links]) => (box, fam, o) => {
+v.lifeAgain = (id, page) => Promise.all([lifeOf(id, page).then((x): Life | null => x, () => null), linksOf(id, page).then((x): PersonLinks | null => x, () => null)]).then(([life, links]) => (box, fam, o) => {
   if (life && box) { Object.keys(life.sources).forEach((n) => { titles[Number(n)] = life.sources[n].title; }); drawLife(box, o, life, true); }
   if (fam) { if (links) drawLinks(fam, o, links); markLine(fam, id); }
 });
 
-/* The births of the person's children, from the people index, each at its year among the life's own entries
+/* The births of the person's children, each at its year among the life's own entries
    (after what the record has for that year). A child whose birth the record's own timeline already tells (a
    line of that year naming the child's birth or baptism) is not said twice: that line gets the link and the
    mark instead. A child with no birth date is left to the Family block, which lists every child. */
@@ -590,10 +594,10 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life, again = false): 
   }
   /* the numbered links to the profile's own source list; a source the profile does not list opens its files here */
   function cited(ns: number[], about: string): { links: string; files: string } { return sourceLinks(ns, about, o.cites); }
-  /* who else travelled: the first four by name, and how many more */
+  /* who else travelled: the first few by name, and how many more */
   function withWhom(j: LifeJourney): string {
     if (j.companions < 1) return '';
-    const shown = j.companionIds.filter((id) => st.P[id]).slice(0, 4);
+    const shown = j.companionIds.slice(0, MATES).filter((id) => st.P[id]);
     return 'With ' + sentence(shown.map((id) => '<a href="#p-' + esc(id) + '">' + esc(st.P[id].name) + '</a>'), j.companions - shown.length, shown.length ? 'other' : 'other person', shown.length ? 'others' : 'other people');
   }
 
