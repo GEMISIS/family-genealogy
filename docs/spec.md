@@ -803,7 +803,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     (`placesReady`), for the other end of each family link, waiting ones included, and for everyone who travelled on the
     person's journeys; a save asks again before the page is drawn. The short list of journeys stands online only where the
     life over time could not be read, and then asks for that person's alone (`GET /api/journeys?person=`).
-    The page is still declared whole, because of the blocks other modules draw in it.
+    The blocks other modules draw in it ask for their own people and pictures, so the page is not declared whole.
   - "Changes to your page" (`src/approvals.ts`) asks for the member's own children, whom they may answer for, before its first
     words are drawn, and before the cards are for whose page each change is and the people a changed life story links to.
   - The administrators' pages (`src/admin*.ts`) and the review of changes (`src/review.ts`) ask for the people and

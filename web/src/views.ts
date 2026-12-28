@@ -81,9 +81,8 @@ declare module './core.ts' {
 }
 
 /* A person's page, read and edited, asks for everyone it names itself, and the blocks other modules draw in it (the
-   pictures, the stories and the life story, the journeys, service, places to see, help wanted) ask for theirs: with this
-   line taken away nothing on it reads anybody it did not ask for. */
-A.wholePage(/^(?:p|edit)-.+$/);
+   pictures, the stories and the life story, the journeys, service, places to see, help wanted) ask for theirs: no page
+   of this module needs everyone. */
 const esc = u.esc, show = u.show, avatar = u.avatar, chip = u.chip, pill = u.pill, sideClass = u.sideClass, byBirth = u.byBirth;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }
