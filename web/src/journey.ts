@@ -562,23 +562,24 @@ function ofHtml(personId: string, list: JourneyBrief[]): string {
   }).join('') + '</ul>';
 }
 /* blocks written before the journeys had been read: filled in when they arrive, wherever on the page they are by then */
-let waiting = false, watch: MutationObserver | null = null, watchTimer = 0;
+const waiting = new Set<string>();
+let watch: MutationObserver | null = null, watchTimer = 0;
 function fillBlocks(): void {
-  const list = journeysApi.listNow();
-  if (!list) return;
   u.main.querySelectorAll<HTMLElement>('section[data-journeys-of]:not([data-jr-filled])').forEach((s) => {
-    const html = ofHtml(s.dataset.journeysOf || '', list);
+    const id = s.dataset.journeysOf || '', list = journeysApi.ofPersonNow(id);
+    if (!list) return;
+    const html = ofHtml(id, list);
     s.dataset.jrFilled = '1';
     if (html) { s.innerHTML = html; s.hidden = false; }
   });
 }
 v.journeysOf = (personId) => {
-  const list = journeysApi.listNow();
+  const list = journeysApi.ofPersonNow(personId);
   if (list) { const html = ofHtml(personId, list); return html ? '<section class="jr-of" data-journeys-of="' + esc(personId) + '" data-jr-filled="1">' + html + '</section>' : ''; }
-  if (!waiting) {
-    waiting = true;
-    journeysApi.list().then(() => {
-      waiting = false;
+  if (!waiting.has(personId)) {
+    waiting.add(personId);
+    journeysApi.ofPerson(personId).then(() => {
+      waiting.delete(personId);
       fillBlocks();
       /* a block that is put on the page a moment after the answer (its page was still being put together) is filled then */
       if (watch) watch.disconnect();
@@ -586,7 +587,7 @@ v.journeysOf = (personId) => {
       w.observe(u.main, { childList: true, subtree: true });
       clearTimeout(watchTimer);
       watchTimer = window.setTimeout(() => { w.disconnect(); if (watch === w) watch = null; }, 15000);
-    }, () => { waiting = false; });
+    }, () => { waiting.delete(personId); });
   }
   return '<section class="jr-of" data-journeys-of="' + esc(personId) + '" hidden></section>';
 };

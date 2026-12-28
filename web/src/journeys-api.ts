@@ -388,6 +388,9 @@ function arcRow(x: unknown): JourneyArcRow | null {
   return [x[0], s(1), s(2), n(3), n(4), s(5), s(6), n(7), n(8), n(9) ?? 1, n(10) ?? 0];
 }
 
+/* one person's journeys, asked for and arrived */
+const theirs = new Map<string, Promise<JourneyBrief[]>>(), theirsNow = new Map<string, JourneyBrief[]>();
+
 export const journeysApi = {
   /** Every journey in brief: dated ones in order of time (placed at the year it left, else the year it arrived), then the undated. [] when the record has none. */
   list(): Promise<JourneyBrief[]> {
@@ -417,10 +420,19 @@ export const journeysApi = {
     p.catch(() => { asked.delete(key); });
     return p;
   },
-  /** The list when it has already arrived this visit (for a block that is drawn at once); null before. */
-  listNow(): JourneyBrief[] | null { return known; },
   /** The journeys one person made, in the order of the list. */
-  ofPerson(personId: string): Promise<JourneyBrief[]> { return journeysApi.list().then((l) => l.filter((j) => j.people.indexOf(personId) >= 0)); },
+  ofPerson(personId: string): Promise<JourneyBrief[]> {
+    const had = theirs.get(personId);
+    if (had) return had;
+    /* online only theirs are read, not everyone's */
+    const p = STATIC || known ? journeysApi.list().then((l) => l.filter((j) => j.people.indexOf(personId) >= 0))
+      : api<{ journeys?: unknown }>('GET', '/api/journeys' + qs({ person: personId })).then((j) => list(j.journeys).flatMap((x) => briefOf(x) || []), (e: unknown) => { if (missing(e)) return []; throw e; });
+    theirs.set(personId, p);
+    p.then((l) => { if (theirs.get(personId) === p) theirsNow.set(personId, l); }, () => { if (theirs.get(personId) === p) theirs.delete(personId); });
+    return p;
+  },
+  /** The same when they have already arrived this visit; null before. */
+  ofPersonNow(personId: string): JourneyBrief[] | null { return theirsNow.get(personId) || (known ? known.filter((j) => j.people.indexOf(personId) >= 0) : null); },
   /** One journey in full; null when it is not in the record. */
   get(id: string): Promise<Journey | null> {
     const had = details.get(id);
@@ -459,5 +471,5 @@ export const journeysApi = {
     return p;
   },
   /** After the record changed (a journey was approved): ask again next time. */
-  forget(): void { briefs = null; known = null; arcsP = null; built = null; details.clear(); asked.clear(); },
+  forget(): void { theirs.clear(); theirsNow.clear(); briefs = null; known = null; arcsP = null; built = null; details.clear(); asked.clear(); },
 };

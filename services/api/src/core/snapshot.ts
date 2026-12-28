@@ -10,6 +10,7 @@
  */
 import type { HiddenFields } from '../db/hidden';
 import { hides } from '../db/hidden';
+import { birthName } from '../../../../web/src/person-match.ts';
 import type { HistoricalEvent } from '../db/notebooks';
 import type { Journey, JourneyBrief } from './journeys';
 import { journeyBrief } from './journeys';
@@ -21,6 +22,7 @@ import { yearIn } from '../db/records';
 import type { Db } from '../db/types';
 import { readCopies } from './copies';
 import { applyOverlays } from './overlays';
+import { slugsOf } from './slugs';
 import type { ResearchScope, TreeIndex } from './tree';
 import { buildIndex, queryWords, searchText, textMatches } from './tree';
 import type { StoryMdRefs } from './story-md';
@@ -41,7 +43,8 @@ export function mediaName(file: unknown): string | null {
 }
 
 export interface SourceView extends Source {
-  citedBy: { id: string; name: string }[];
+  /** `slug`: the word of their address, for a page that does not hold them. */
+  citedBy: { id: string; name: string; slug: string }[];
   citedCount: number;
 }
 
@@ -583,7 +586,7 @@ export function searchSources(snap: Snapshot, params: SourceSearchParams = {}): 
       const cited = snap.citedBy.get(s.n) ?? [];
       out.push({
         ...s,
-        citedBy: cited.slice(0, 8).map((p) => ({ id: snap.index.people[p].id, name: snap.index.people[p].name })),
+        citedBy: cited.slice(0, 8).map((p) => ({ id: snap.index.people[p].id, name: snap.index.people[p].name, slug: slugsOf(snap.index).slug(snap.index.people[p].id) })),
         citedCount: cited.length,
       });
     }
@@ -681,9 +684,14 @@ export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdow
   return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => refs.people[id] !== undefined && !listed.includes(id)), refs, sources: [...found.sources, ...generalSources].flatMap((n) => snap.sourceByN.get(n) ?? []), generalSources, minutes: readingMinutes(found.words) };
 }
 
-/** The other names someone goes by: the record's own "also known as", then those recorded beside it. Hidden ones are in neither. */
+/**
+ * The other names someone goes by: the record's own "also known as", those recorded beside it, and the name they
+ * were born with where only the parts of the name say it. Hidden ones are in none; a name at birth is one of the
+ * other names, so it is hidden with them.
+ */
 export function otherNames(snap: Snapshot, p: Person): string[] {
-  return [...new Set([...asArray<unknown>(p.aka), ...(snap.namesOf.get(p.id) ?? [])])].filter((n): n is string => typeof n === 'string');
+  const born = hides(snap.hidden, p.id, 'aka') ? undefined : birthName(p);
+  return [...new Set([...asArray<unknown>(p.aka), ...(snap.namesOf.get(p.id) ?? []), born])].filter((n): n is string => typeof n === 'string');
 }
 
 /** A light person by id (for callers that only have ids). */

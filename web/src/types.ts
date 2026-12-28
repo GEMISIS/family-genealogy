@@ -322,6 +322,8 @@ export interface Source {
 export interface PersonRef {
   id: string;
   name: string;
+  /** the word of their address, where the API says it (the list of sources) */
+  slug?: string;
 }
 
 /** A source in the list of sources: with who cites it. */

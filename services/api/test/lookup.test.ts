@@ -140,6 +140,23 @@ describe('namesakes', () => {
     expect((await admin.post('/api/people', { name: 'Val Thorne', allowDuplicate: true })).status).toBe(200);
   });
 
+  it('finds someone by the name they were born with, though only the parts of their name say it', async () => {
+    const { admin, c } = await world();
+    const ask = async (name: string) => (await c.get(`/api/namesakes?name=${encodeURIComponent(name)}`)).body;
+    expect((await ask('Ivy Sedge')).people).toEqual([]);
+    const own = (await c.get('/api/people/ivy')).body.person.name as string;
+    const born = await admin.post('/api/people/ivy/profile/changes', { op: { op: 'fields', fields: { birthSurname: 'Sedge' }, was: { birthSurname: null } }, sources: [{ kind: 'self' }] });
+    expect(born.status, JSON.stringify(born.body)).toBe(200);
+    expect(await ask('ivy SEDGE')).toMatchObject({ people: [{ id: 'ivy', name: own }], whole: ['ivy'], also: { ivy: 'Ivy Sedge' } });
+    // their own name is said as it always was
+    expect((await ask(own)).also).toEqual({});
+    // the check behind a new person, and the words of its refusal
+    const refused = await admin.post('/api/people', { name: 'Ivy Sedge' });
+    expect([refused.status, refused.body.error]).toEqual([409, 'namesake_exists']);
+    expect(refused.body.candidates[0]).toMatchObject({ personId: 'ivy', name: own, also: 'Ivy Sedge' });
+    expect(refused.body.message).toContain(`There is already a ${own}, also known as Ivy Sedge, in the record.`);
+  });
+
   it('never names someone hidden', async () => {
     const { admin, c } = await world();
     expect((await admin.post('/api/admin/hide', { kind: 'person', id: 'gus', reason: 'Asked by the family' })).status).toBe(200);
@@ -450,5 +467,19 @@ describe('every new answer', () => {
     await admin.post('/api/admin/hide', { kind: 'person', id: 'nil', reason: 'Asked by the family' });
     for (const [i, url] of NEW.entries()) expect((await c.get(url, { headers: { 'if-none-match': tags[i] as string } })).status, url).toBe(200);
     expect((await c.get(`${NEW[0]}&rev=x`)).status).toBe(400);
+  });
+});
+
+describe('the people who cite a source', () => {
+  it('come with the word of their address, and never someone hidden', async () => {
+    const { admin, c } = await world();
+    const cited = async () => ((await c.get('/api/sources?limit=200')).body.sources as { citedBy: { id: string; name: string; slug: string }[] }[]).flatMap((s) => s.citedBy);
+    const before = await cited();
+    expect(idsOf(before)).toContain('gus');
+    const held = (await c.get(`/api/people?ids=${[...new Set(idsOf(before))].join(',')}`)).body.people as { id: string; slug: string }[];
+    for (const p of before) expect(p.slug).toBe(held.find((x) => x.id === p.id)?.slug);
+    const slug = before.find((p) => p.id === 'gus')?.slug;
+    expect((await admin.post('/api/admin/hide', { kind: 'person', id: 'gus', reason: 'Asked by the family' })).status).toBe(200);
+    expect((await cited()).some((p) => p.id === 'gus' || p.slug === slug)).toBe(false);
   });
 });

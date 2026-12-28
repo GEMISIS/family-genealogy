@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/person-match.test.ts   (names typed for someone new: web/src/person-match.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { candidateAlso, candidateIds, childOf, foldName, nameWords, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
+import { birthName, candidateAlso, candidateIds, childOf, foldName, nameWords, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
 
 const people = [
   { id: 'abel-rowan-1915', name: 'Abel Rowan' },
@@ -87,4 +87,10 @@ test('the server\'s candidates become ids; none means the caller guesses', () =>
 test('the other names the server found its candidates by', () => {
   assert.deepEqual(candidateAlso({ candidates: [{ personId: 'bea', also: 'Bea Linden' }, { personId: 'kit' }, { also: 'x' }, null, 'x'] }), { bea: 'Bea Linden' });
   for (const none of [null, undefined, {}, { candidates: 'x' }]) assert.deepEqual(candidateAlso(none), {});
+});
+
+test('the name somebody was born with, from the parts of their name', () => {
+  assert.equal(birthName({ given: 'Bea', birthSurname: 'Linden' }), 'Bea Linden');
+  assert.equal(birthName({ given: 'Bea', birthSurname: 'Linden', nameAtBirth: 'Bea May Linden' }), 'Bea May Linden');
+  for (const none of [{}, { given: 'Bea' }, { birthSurname: 'Linden' }]) assert.equal(birthName(none), undefined);
 });

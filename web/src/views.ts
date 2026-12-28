@@ -1,4 +1,4 @@
-/* The record views: Home, People, a person's page, Sources and Open questions. Every piece of data comes
+/* The record views: Home, People, a person's page and Sources. Every piece of data comes
    through the store; relationships, generations and "the tree" count from the starting person (start.ts).
    The Tree, Places and times, Stories and Photos are modules of their own (tree.ts, times.ts, stories.ts,
    photos.ts). */
@@ -13,6 +13,7 @@ import { folded, pageBody, treeHeading, treeTitle } from './person-parts.ts';
 import { tieHtml } from './kin-draw.ts';
 import type { Look } from './kin-draw.ts';
 import { tiePeople } from './kinship.ts';
+import { FIRST, readLine } from './tree-line.ts';
 import type { Tie } from './kinship.ts';
 import type { Parts } from './person-parts.ts';
 import { followSource, inPlace, onColumn, phone, placed, rearrange, sourceArrived } from './person-layout.ts';
@@ -27,7 +28,7 @@ import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
 import type { PersonExtras } from './life-api.ts';
-import type { ActionBrief, CopyKind, LightPerson, Media, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
+import type { ActionBrief, CopyKind, HomeAnswer, LightPerson, Media, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
 
 /** The filters of the People page, kept while the record is open so the list comes back as it was left. */
 export interface PeopleFilter {
@@ -79,8 +80,9 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^(?:home|people|sources|(?:p|edit)-.+)$/);
+/* A person's page, read and edited, asks for everyone it names itself, and the blocks other modules draw in it (the
+   pictures, the stories and the life story, the journeys, service, places to see, help wanted) ask for theirs: no page
+   of this module needs everyone. */
 const esc = u.esc, show = u.show, avatar = u.avatar, chip = u.chip, pill = u.pill, sideClass = u.sideClass, byBirth = u.byBirth;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }
@@ -91,7 +93,8 @@ v.findBox = () => {
   let cur = 0, hits: LightPerson[] = [], seq = 0;
   function draw(): void {
     const val = q.value.trim(), n = ++seq; if (!val) { box.hidden = true; q.setAttribute('aria-expanded', 'false'); return; }
-    store.search({ q: val, limit: 9, order: 'gen' }).then((r) => {
+    /* (on the Tree of someone else they are said as that person sees them) */
+    store.search({ q: val, limit: 9, order: 'gen' }).then((r) => A.need(r.people.map((p) => p.id)).then(() => r)).then((r) => {
       if (n !== seq) return;
       hits = r.people; cur = 0;
       box.innerHTML = hits.length ? hits.map((p, i) => '<a href="#p-' + esc(p.id) + '" class="' + sideClass(p) + (i === 0 ? ' on' : '') + '">' + avatar(p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span><span class="chip-y">' + esc([u.when(p), u.relOf(p)].filter(Boolean).join(' · ')) + '</span></span></a>').join('') + (r.total > hits.length ? '<a href="#people" class="more-link" data-more="1">See all ' + r.total + ' matches in People</a>' : '') : '<div class="none">No one by that name in the record.</div>';
@@ -112,74 +115,28 @@ v.findBox = () => {
 /* ---------- overview ---------- */
 /* the first year in a date or a lifespan ("c. 1850 – 1900", "d. 912"): medieval years count */
 function firstYear(p: { born?: { d?: string }; years?: string }): number { return yearIn(p.born && p.born.d) ?? yearIn(p.years) ?? 0; }
-/** The numbers on Home, counted from the starting person. */
-interface HomeNumbers {
-  /* the headline, as Tree gives it (A.ancestry): proven ancestors and their generations; leads never add to it */
-  ancestors: number;
-  generations: number;
-  /* how many more are unproven leads: said apart, and smaller */
-  leads: number;
-  /* the earliest birth year among the proven ancestors */
-  earliest: number;
-  living: number;
-  pictures: number;
-}
 /* Home is always the signed-in member's own tree (the build's default person in the read-only build, or for a
-   member with no person of their own), whoever the other pages are starting from. */
-function homePerson(): LightPerson | null {
-  const mine = st.api && st.user && st.user.personId ? P(st.user.personId) : undefined;
-  return mine || (st.ROOTS[0] ? P(st.ROOTS[0]) : undefined) || A.start();
-}
-function homeIsMe(p: LightPerson): boolean { return !!(st.api && st.user && st.user.personId === p.id); }
-/* what someone is to the person on Home, in words ("your grandfather", "Tess’s grandfather"): the starting
-   person's own wording when Home is theirs, else the same words counted from Home's person */
-function homeRel(id: string, p: LightPerson): string {
-  const s0 = A.start();
-  if (s0 && s0.id === p.id) return A.rel(id);
-  const w = A.relBetween(id, p.id);
-  return w ? (homeIsMe(p) ? 'your ' : A.firstName(p) + '’s ') + w : '';
-}
-/* the proven ancestors, the way the Tree counts them (A.ancestry), for a person who is not the starting person:
-   up proven links (two parents at most), not counting anyone graded a lead or rejected, or reached only through a
-   possible parent; and how many more an unproven lead adds */
-function ancestryOf(id: string): { proven: string[]; generations: number; leads: number } {
-  const walk = (leads: boolean): Map<string, number> => {
-    const gen = new Map<string, number>([[id, 0]]);
-    let front = [id];
-    while (front.length) {
-      const next: string[] = [];
-      front.forEach((x) => { const q = P(x); if (!q) return; (leads && q.leadParents ? q.parents.concat(q.leadParents).slice(0, 2) : q.parents).forEach((pid) => { if (P(pid) && !gen.has(pid)) { gen.set(pid, (gen.get(x) || 0) + 1); next.push(pid); } }); });
-      front = next;
-    }
-    gen.delete(id);
-    return gen;
-  };
-  const sure = walk(false), proven: string[] = [];
-  let generations = 0;
-  sure.forEach((g, x) => { const q = P(x)!; if (q.possible || q.status === 'lead' || q.status === 'rejected') return; proven.push(x); generations = Math.max(generations, g); });
-  const kept = new Set(proven);
-  let leads = 0;
-  walk(true).forEach((_, x) => { if (!kept.has(x)) leads++; });
-  return { proven, generations, leads };
-}
-function homeNumbers(p: LightPerson): HomeNumbers {
-  const s0 = A.start(), same = !!s0 && s0.id === p.id, startId = p.id;
-  const anc = same ? A.ancestry() : null, other = same ? null : ancestryOf(p.id);
-  const proven = anc ? anc.proven.map((a) => a.id) : other!.proven;
-  let earliest = 0;
-  proven.forEach((id) => { const q = P(id), y = q ? firstYear(q) : 0; if (y && (!earliest || y < earliest)) earliest = y; });
-  /* a relative: anyone the record ties to Home's person, by blood or by marriage */
-  const kin: Record<string, 1> = {};
-  let living = 0;
-  kin[startId] = 1;
-  st.index.forEach((q) => { if (q.id === startId || !(same ? A.rel(q.id) : A.relBetween(q.id, startId))) return; kin[q.id] = 1; if (q.living) living++; });
-  const pictures = st.media.filter((m) => !m.hidden && (m.people || []).some((id) => kin[id])).length;
-  return anc ? { ancestors: anc.ancestors, generations: anc.generations, leads: anc.leads, earliest, living, pictures } : { ancestors: proven.length, generations: other!.generations, leads: other!.leads, earliest, living, pictures };
-}
+   member with no person of their own): the one everything counts from there. What someone is to them is `A.rel`. */
 v.home = (seq) => {
-  const p = homePerson();
-  if (!p) { show('<div class="wrap"><div class="page-h"><h1>' + esc(u.shortName()) + '</h1><p>No one is at the centre of the record yet.</p></div></div>'); u.title(''); return; }
-  const own = homeIsMe(p), n = homeNumbers(p), first = A.firstName(p), num = (x: number): string => x.toLocaleString('en-US');
+  u.whileLoading(u.main, 'Opening the family record…', store.home().then((h) => familyOf(h).then(() => h))).then((h) => { if (A.current(seq)) drawHome(h, seq); },
+    (e: StoreError) => { if (A.current(seq) && e.code !== 'signin') u.problem('The family record could not be loaded', e, () => { A.route(); }); });
+};
+/* The answer holds everyone the tree draws, except in a family of many hundreds (`truncated`): the rest of the children
+   and grandchildren are asked for then, a generation at a time. */
+async function familyOf(h: HomeAnswer): Promise<void> {
+  if (!h.person || !h.truncated) return;
+  let front = [h.person.id];
+  for (let level = 0; level < HOME_DOWN && front.length; level++) {
+    const kids = front.flatMap((id) => st.KIDS[id] || []);
+    await A.need(kids);
+    await A.need(kids.flatMap((id) => { const q = P(id); return q ? q.parents.concat((q.spouses || []).map((s) => s.id)) : []; }));
+    front = kids;
+  }
+}
+function drawHome(h: HomeAnswer, seq: number): void {
+  const p = h.person ? P(h.person.id) : undefined, n = h.numbers;
+  if (!p || !n) { show('<div class="wrap"><div class="page-h"><h1>' + esc(u.shortName()) + '</h1><p>No one is at the centre of the record yet.</p></div></div>'); u.title(''); return; }
+  const own = A.startIsMe(), first = A.firstName(p), num = (x: number): string => x.toLocaleString('en-US');
   const whose = own ? 'your' : first + '’s';
   const stats: [string, string][] = [];
   if (n.ancestors) stats.push([num(n.ancestors), n.ancestors === 1 ? 'ancestor found' : 'ancestors found'], [num(n.generations), n.generations === 1 ? 'generation' : 'generations']);
@@ -207,9 +164,9 @@ v.home = (seq) => {
     /* the numbers follow the tree they count */
     (stats.length ? '<dl class="home-stats home-stats-after" aria-label="In numbers, for ' + esc(whose) + ' family">' + stats.map((x) => '<div><dt>' + x[1] + '</dt><dd>' + esc(x[0]) + '</dd></div>').join('') + '</dl>' : '') +
     '<nav class="home-cards" aria-label="Where to go">' + cards.map((c) => '<a class="home-card" href="' + c[0] + '"><b>' + c[1] + '</b><span>' + c[2] + '</span></a>').join('') + '</nav></div>');
-  mountHomeTree(p, own, seq);
+  mountHomeTree(p, own, h, seq);
   u.title('');
-};
+}
 function main(): HTMLElement { return u.main; }
 
 /* ---------- the tree on Home: the starting person's ancestry grown in 3D (tree3d.ts, loaded on demand) ---------- */
@@ -217,6 +174,8 @@ type Tree3dModule = typeof import('./tree3d.ts');
 let tree3dLib: Tree3dModule | null = null, homeTree: { stage: HTMLElement; tree: { destroy(): void } } | null = null;
 function dropHomeTree(): void { if (homeTree) { homeTree.tree.destroy(); homeTree = null; } }
 nav.onChange(() => { setTimeout(() => { if (homeTree && !document.contains(homeTree.stage)) dropHomeTree(); }, 0); });
+/* how far the answer for Home goes, up and down (services/api/src/core/viewer.ts): the most the tree draws */
+const HOME_UP = 6, HOME_DOWN = 4;
 /* how many generations the tree draws: five where the stage is phone-narrow, six where there is room for them */
 function homeGens(): number { return Math.min(document.documentElement.clientWidth, window.innerWidth || 9999) < 600 ? 5 : 6; }
 function genWord(g: number): string { return g === 1 ? 'Parents' : g === 2 ? 'Grandparents' : g === 3 ? 'Great-grandparents' : (g - 2) + (g - 2 === 2 ? 'nd' : g - 2 === 3 ? 'rd' : 'th') + ' great-grandparents'; }
@@ -229,7 +188,7 @@ function homeTreeStage(p: LightPerson, own: boolean): string {
     '<nav class="t3-list" id="t3-list" aria-label="' + esc((own ? 'Your' : first + '’s') + ' family on the tree, generation by generation') + '"><p class="note">Growing the tree…</p></nav></div>' +
     '</section>';
 }
-/* The grove: the home person's descendants by proven links (the index's own children lists), each graded confirmed
+/* The grove: the home person's descendants by proven links (the record's own children lists), each graded confirmed
    (the rule the ancestors follow), four generations down at most. A descendant's partner is the other parent of
    their children, else a husband or wife on record, and is shown only when graded confirmed (a partner who is
    not, or who is no more than a name, is left out: the descendant then stands alone). */
@@ -246,13 +205,13 @@ function homeFamily(p: LightPerson, depth: number): Tree3dDesc[] {
     kids.forEach((k) => { (k.parents || []).forEach((x) => { if (x !== q.id) co.set(x, (co.get(x) || 0) + 1); }); });
     const byKids = [...co.entries()].sort((a, c) => c[1] - a[1]).map((e) => P(e[0])).find(ok);
     const mate = byKids || (q.spouses || []).map((x) => P(x.id)).find(ok);
-    const partner = mate && !seen.has(mate.id) ? { id: mate.id, name: mate.name, years: u.when(mate), rel: homeRel(mate.id, p) } : undefined;
+    const partner = mate && !seen.has(mate.id) ? { id: mate.id, name: mate.name, years: u.when(mate), rel: A.rel(mate.id) } : undefined;
     if (partner) seen.add(partner.id);
-    return { id: q.id, name: q.name, years: u.when(q), born: firstYear(q), rel: homeRel(q.id, p), partner, kids: kids.filter((k) => !seen.has(k.id)).map((k) => one(k, level + 1)) };
+    return { id: q.id, name: q.name, years: u.when(q), born: firstYear(q), rel: A.rel(q.id), partner, kids: kids.filter((k) => !seen.has(k.id)).map((k) => one(k, level + 1)) };
   };
   return kidsOf(p.id).slice(0, 16).map((k) => one(k, 1));
 }
-function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
+function mountHomeTree(p: LightPerson, own: boolean, h: HomeAnswer, seq: number): void {
   dropHomeTree();
   const stage = u.$('t3-stage');
   if (!stage) return;
@@ -261,9 +220,11 @@ function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
     if (!A.current(seq) || !document.contains(stage) || homeTree) return;
     const maxGen = homeGens(), wide = maxGen >= 6;
     /* the confirmed line only: proven links, to parents graded confirmed; it stops at the first who is not */
-    const line = lib.confirmedAncestors(p.id, (id) => P(id));
-    const ancestors = line.map((a) => { const q = P(a.id)!; return { id: a.id, name: q.name, years: u.when(q), ahn: a.ahn, rel: lib.genOf(a.ahn) <= maxGen ? homeRel(a.id, p) : '' }; });
-    const family = homeFamily(p, 4);
+    const drawn = new Set(h.people.map((x) => x.id)), line = lib.confirmedAncestors(p.id, (id) => (drawn.has(id) ? P(id) : undefined)).filter((a) => lib.genOf(a.ahn) <= HOME_UP);
+    /* whoever is further up is only counted, at the twig their number leads to */
+    const beyond = h.line.filter((ahn) => lib.genOf(ahn) > HOME_UP).map((ahn) => ({ id: '', name: '', years: '', ahn, rel: '' }));
+    const ancestors = line.map((a) => { const q = P(a.id)!; return { id: a.id, name: q.name, years: u.when(q), ahn: a.ahn, rel: lib.genOf(a.ahn) <= maxGen ? A.rel(a.id) : '' }; }).concat(beyond);
+    const family = homeFamily(p, HOME_DOWN);
     const model = lib.buildTree({ root: { id: p.id, name: p.name, years: u.when(p), rel: own ? 'you' : '' }, ancestors, family, wide, maxGen });
     /* the text alternative, and what Tab walks through: the same people, generation by generation, each a link; then the families */
     const byGen = new Map<number, typeof model.nodes>();
@@ -379,14 +340,38 @@ v.person = (id, seq, edit) => {
   /* the profile's own shape (portrait, name, text, family) waits in the page until the record is here */
   const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
   /* on a phone the family stands above the story: its sources are waited for a moment, so that nothing moves under a reader */
-  const links = lp && phone() && lifeOn() ? v.linksAhead(id) : null;
-  const all = links ? record(id).then((r) => Promise.race([links, new Promise<void>((go) => { setTimeout(go, 800); })]).then(() => r)) : record(id);
+  const read = record(id), links = lp && phone() && lifeOn() ? v.linksAhead(id, read) : null;
+  const all = links ? read.then((r) => Promise.race([links, new Promise<void>((go) => { setTimeout(go, 800); })]).then(() => r)) : read;
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
   u.whileLoading(u.main, words, all, { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
     (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
-/* the record, and what its life story points at (life-story.ts) */
-function record(id: string): Promise<PersonDetail> { return store.person(id).then((r) => v.lifeStory.ready(r).then(() => r)); }
+/* the record, everyone its page names (whoever its service entries are about, and other ties to people, included), and what its life story points
+   at (life-story.ts) */
+function record(id: string): Promise<PersonDetail> {
+  return store.person(id).then((r) => Promise.all([closeTo(r.person).then(() => leadNumber(r.person.id)), v.lifeStory.ready(r), A.need([...(r.service || []).flatMap((e) => [e.person, e.via]), ...(st.api ? extrasOf(r).associations.map((a) => a.other && a.other.id) : [])])]).then(() => r));
+}
+/* Everyone the Family part and the life over time name. The API sends them with the record (`cast`), so there is rarely
+   anyone left to ask for: the possible parents of a child, say, or somebody the record has only just been given. */
+async function closeTo(p: Person): Promise<void> {
+  const steps = p.steps || [], ids = (l: readonly { id: string }[] | undefined): string[] => (l || []).map((x) => x.id);
+  await A.need([p.id, ...(p.parents || []), ...(p.leadParents || []), ...ids(p.spouses), ...ids(steps), ...steps.map((x) => x.via)]);
+  const kids = (st.KIDS[p.id] || []).concat(A.leadKids(p.id)), beside = (p.parents || []).concat(ids(steps.filter((x) => x.kind !== 'earlier')), ids(p.spouses));
+  await A.need(kids.concat(A.stepKids(p.id), beside.flatMap((x) => st.KIDS[x] || [])));
+  await A.need(kids.map(P).filter(known).flatMap((q) => q.parents.concat(q.leadParents || [])));
+}
+/* While unproven leads are shown, an ancestor who is one only if a lead holds has the number the Tree gives them. The
+   API numbers a person by proven links alone, so it is read from the list the Tree draws, as far as it needs to go. */
+const leadAhn = new Map<string, number>();
+async function leadNumber(id: string): Promise<void> {
+  leadAhn.delete(id);
+  const from = A.start();
+  if (!st.showLeads || !from || A.ahn(id) || A.descentFrom(id) !== 'lead') return;
+  try {
+    const line = await readLine((after, limit) => store.ancestors(from.id, { leads: true, after, limit }), { first: FIRST, enough: (l) => l.list.some((a) => a.id === id) }), at = line.list.find((a) => a.id === id);
+    if (at) leadAhn.set(id, at.ahn);
+  } catch { /* the page does without the number */ }
+}
 type DrawAgain = Awaited<ReturnType<typeof v.lifeAgain>>;
 function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAgain): void {
   renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit, again);
@@ -394,7 +379,8 @@ function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAga
 /* in editing, after a save: the record, the life and the links read again, and what changed drawn where it stands, all
    at once (`before` runs just ahead of it: the editor takes its pencils off) */
 function redrawPerson(id: string, seq: number, before: () => void): Promise<void> {
-  return Promise.all([record(id), lifeOn() ? v.lifeAgain(id) : (): void => undefined]).then(([r, again]) => {
+  const read = record(id);
+  return Promise.all([read, lifeOn() ? v.lifeAgain(id, read) : (): void => undefined]).then(([r, again]) => {
     if (!A.current(seq)) return;
     before();
     drawPerson(r, seq, true, again);
@@ -419,7 +405,7 @@ function tieLook(tie: Tie, here: string, start: LightPerson): Look {
   const own = A.startIsMe();
   return {
     face(id) {
-      /* everyone in the tie is in the people index */
+      /* everyone in the tie came with it */
       const q = st.P[id], you = own && id === start.id;
       /* in two narrow branches a starting person who is not the member goes by their first name */
       const name = you ? 'You' : id === start.id && tie.arms.length > 1 ? A.firstName(q) : q.name;
@@ -465,14 +451,14 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     const whose = via.sex === 'F' ? 'mother' : via.sex === 'M' ? 'father' : 'parent', spouseWord = q.sex === 'F' ? 'wife' : q.sex === 'M' ? 'husband' : 'spouse';
     stepParents.push({ q, kind: x.kind, sub: x.kind === 'step' ? (q.sex === 'F' ? 'Stepmother' : q.sex === 'M' ? 'Stepfather' : 'Step-parent') + ' · married ' + via.name.split(' ')[0] : (whose.charAt(0).toUpperCase() + whose.slice(1)) + '’s ' + (x.kind === 'earlier' ? 'earlier ' : 'other ') + spouseWord }); });
   stepParents.forEach((sp) => { if (sp.kind === 'earlier') return; (st.KIDS[sp.q.id] || []).forEach((k) => { const q = P(k); if (!q || k === p.id || sibSeen[k]) return; sibSeen[k] = 1; stepSibs.push(q); }); });
-  const stepKids: LightPerson[] = [], kidSeen: Record<string, 1> = {}; (st.KIDS[p.id] || []).forEach((k) => { kidSeen[k] = 1; });
-  (p.spouses || []).forEach((sx) => { (st.KIDS[sx.id] || []).forEach((k) => { const q = P(k); if (!q || kidSeen[k]) return; kidSeen[k] = 1; const mark = (q.steps || []).filter((y) => y.id === p.id)[0]; if (!mark || mark.kind !== 'earlier') stepKids.push(q); }); });
-  Object.keys(st.P).forEach((k) => { const q = st.P[k]; if (kidSeen[k] || !(q.steps || []).some((y) => y.id === p.id && !y.via)) return; kidSeen[k] = 1; ownStep[k] = 1; stepKids.push(q); });
+  /* a husband's or wife's children, and those whose own step link (through no marriage) names this person */
+  const stepKids = A.stepKids(p.id).map(P).filter(known), byMarriage = new Set((p.spouses || []).flatMap((sx) => st.KIDS[sx.id] || []));
+  stepKids.forEach((q) => { if (!byMarriage.has(q.id)) ownStep[q.id] = 1; });
   [sibs, halfSibs, stepSibs, stepKids].forEach((a) => { a.sort(byBirth); });
   const startP = A.start(), isStart = !!startP && startP.id === p.id;
   /* what this person is to the starting person: "Your great-grandfather", "Tess’s great-aunt" */
   const relWords = A.rel(p.id), relLine = isStart ? (A.startIsMe() ? 'This is you' : 'The tree starts here') : relWords ? relWords.charAt(0).toUpperCase() + relWords.slice(1) : '';
-  const ahn = (A.ancestors().find((a) => a.id === p.id) || { ahn: 0 }).ahn;
+  const ahn = A.ahn(p.id) || leadAhn.get(p.id) || 0;
   const portrait = media.find((m) => m.avatarFor === p.id);
   /* "Born 1961, Millbrook" / "Born … · Died …": the same line for everyone. "Living" alone only when nothing is known of the birth. */
   const bornText = p.born ? [p.born.d, p.born.p].filter(Boolean).join(', ') : '', diedText = p.died ? [p.died.d, p.died.p].filter(Boolean).join(', ') : '';
@@ -498,8 +484,8 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const timeline = p.timeline ? '<h2 class="h3">Timeline</h2><ol class="timeline">' + p.timeline.map((t) => '<li><span class="when">' + esc(t.d) + '</span><span class="what">' + esc(t.t) + cites(t.s) + '</span></li>').join('') + '</ol>' : '';
   /* the person's journeys as a short list (journey.ts, both modes). Online the life over time lists each journey
      itself, so the short list stands only on the static site, and online in place of a life that cannot be read:
-     never both. */
-  const journeys = typeof v.journeysOf === 'function' ? v.journeysOf(p.id) : '';
+     never both. It has a request of its own, so it is made only where it stands. */
+  const journeys = (): string => (typeof v.journeysOf === 'function' ? v.journeysOf(p.id) : ''), fallback = (): string => timeline + journeys();
   const records = st.api && !!extras && typeof v.personRecords === 'function';
   const ghostPar = parents.length < 2 && p.status !== 'rejected' ? '<span class="chip ghost">' + (parents.length ? (parents[0].sex === 'F' ? 'Father' : 'Mother') + ' not yet found' : 'Parents not yet found') + '</span>' : '';
   const leads = (p.leadParents || []).map(P).filter(known);
@@ -538,7 +524,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     wall: p.wall ? wallNote(p.wall) : '',
     help: wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '',
     service: service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '',
-    life: withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys,
+    life: withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys(),
     /* other names, records that disagree, ties to other people, the people a household enslaved (records.ts) */
     records: records ? '<div class="p-records" id="p-records"></div>' : '',
     /* the person's pictures: drawn by the photos module (`v.personPictures`) */
@@ -578,10 +564,10 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   /* into editing and back: the page stays as it is, only the address changes (a click with a modifier is the browser's) */
   const into = once('#p-edit');
   if (into) into.addEventListener('click', (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); if (drawn && drawn.editing) stopEditing(); else { nav.set('edit-' + p.id, { push: true, state: { peIn: 1 } }); setEditing(true); } });
-  const picBox = u.$('person-pictures'); if (picBox && picBox !== had.pics && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
-  if (withLinks && again) again(u.$('p-life'), u.$('p-fam'), { person: p, sources: S, cites, seq: shown, fallback: timeline + journeys });
+  const picBox = u.$('person-pictures'); if (picBox && picBox !== had.pics && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox, media);
+  if (withLinks && again) again(u.$('p-life'), u.$('p-fam'), { person: p, sources: S, cites, seq: shown, fallback });
   else if (withLinks) {
-    v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback: timeline + journeys });
+    v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback });
     v.linkEvidence(u.el('p-fam'), { person: p, sources: S, cites, seq: shown });
   }
   if (records && extras && !sameNames) v.personRecords(u.el('p-records'), { person: p, extras, sources: S, cites, seq: shown });
@@ -787,9 +773,9 @@ v.sources = () => {
     (more ? u.whileLoading($('sf-more'), 'Fetching the next sources…', asked) : u.whileLoading($('sf-res'), 'Gathering the sources…', asked, { shape: 'lines', count: 8 })).then((r) => {
       const list = u.$('sf-list');
       if (n !== seq || !list) return;
-      /* the list names the people who cite a source; the family links, journeys and other records cited to it come
+      /* the list names the people who cite a source, each with the word of their address (they are not held: `slug`); the family links, journeys and other records cited to it come
          with the source itself (`GET /api/sources/{n}`), read when its box is opened */
-      const html = r.sources.map((s) => { const ppl = s.citedBy || []; return srcItem(s, ppl.length ? '<span class="s">Cited for ' + ppl.map((p) => '<a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>').join(', ') + ((s.citedCount || 0) > ppl.length ? ' and ' + (s.citedCount - ppl.length) + ' others' : '') + '</span>' : '', false, true); }).join('');
+      const html = r.sources.map((s) => { const ppl = s.citedBy || []; return srcItem(s, ppl.length ? '<span class="s">Cited for ' + ppl.map((p) => '<a href="#p-' + esc(p.slug || p.id) + '">' + esc(p.name) + '</a>').join(', ') + ((s.citedCount || 0) > ppl.length ? ' and ' + (s.citedCount - ppl.length) + ' others' : '') + '</span>' : '', false, true); }).join('');
       if (more) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;
       offset += r.sources.length;
       if (r.saved != null && r.linkOnly != null) {

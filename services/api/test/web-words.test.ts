@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { it } from 'vitest';
+import { above } from '../../../web/src/ancestry.ts';
 import { anchor, bare, buildGraph, relate } from '../../../web/src/kinship.ts';
 import { localPeople } from '../../../web/src/local-people.ts';
 import { bareLabel, labelSaid, localView, relBetween, shadeOf, wordsSaid } from '../../../web/src/start-local.ts';
@@ -66,6 +67,23 @@ it('between any two, the words are the ones the first is known to the second by'
   const g = buildGraph(lightOf(recordOf(inventedTree(60, 5, 4))));
   for (const a of every(60)) for (const b of every(60)) assert.equal(relBetween(g, g.ids[a], g.ids[b]), bare(relate(g, a, anchor(g, b), () => (g.withLeads ? anchor(g.withLeads, b) : null))));
   assert.equal(relBetween(g, 'nobody', g.ids[0]), '');
+});
+
+it('who somebody comes down from is told by the number and the generation the server gives', () => {
+  for (const [snap, eyes] of [[recordOf(sample), every(sample.length)], [recordOf(inventedTree(600, 9, 8)), every(600, 17)]] as const) {
+    const light = lightOf(snap), of = (id: string) => light[snap.index.pos.get(id) ?? -1], seen = { proven: 0, lead: 0 };
+    for (const b of eyes) {
+      const id = light[b].id, me = viewerOf(snap, id), proven = above(id, false, of), any = above(id, true, of);
+      for (const a of every(light.length)) {
+        if (a === b) continue;
+        /* start.ts `A.descentFrom`, said by the server and worked out here */
+        const p = personView(snap, a, me), told = (p.gen ?? 0) <= 0 ? '' : p.ahn === undefined ? 'lead' : 'proven', here = proven.has(p.id) ? 'proven' : any.has(p.id) ? 'lead' : '';
+        assert.equal(told, here, p.id + ' as ' + id);
+        if (here) seen[here]++;
+      }
+    }
+    assert.ok(seen.proven && seen.lead);
+  }
 });
 
 /* ---------- the read-only build's own answers (local-people.ts) ---------- */

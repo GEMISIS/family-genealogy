@@ -16,7 +16,7 @@
    not ask for there is nothing to say. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
-import { ancestorsOf, ancestryTiers } from './ancestry.ts';
+import { above, ancestorsOf, ancestryTiers } from './ancestry.ts';
 import type { AncestryTiers, StartAncestor } from './ancestry.ts';
 import { buildGraph } from './kinship.ts';
 import type { Graph, Shade, Tie } from './kinship.ts';
@@ -72,6 +72,9 @@ declare module './core.ts' {
     /** The Ahnentafel number of one of the starting person's direct ancestors (1 for themselves), null for anyone else.
         While only some people are held, by proven links alone, whatever the leads switch says. */
     ahn(id: string): number | null;
+    /** Whether the starting person comes down from this one: 'proven' by proven links, 'lead' only if a possible parent
+        is one, '' not at all (nor from themselves). */
+    descentFrom(id: string): '' | 'proven' | 'lead';
     /** The one count of the starting person's ancestors that Home and Tree both say, in its two tiers: the
         proven ancestors and their generations (the headline), and how many more are unproven leads. The
         figures are the same whether the leads switch is on or off. */
@@ -188,6 +191,8 @@ interface Memo {
   of: number;
   anc: { leads: boolean; list: StartAncestor[] } | null;
   tiers: AncestryTiers | null;
+  /** those they come down from (`A.descentFrom`), while everyone is held */
+  up: { proven: Set<string>; any: Set<string> } | null;
 }
 let memo: Memo | null = null;
 function now(): Memo | null {
@@ -195,7 +200,7 @@ function now(): Memo | null {
   if (!id) return null;
   const own = id === myId(), of = heldVersion();
   if (memo && memo.of === of && memo.id === id && memo.own === own) return memo;
-  memo = { id, own, whose: own ? 'your' : firstName(held.P[id]) + '’s', of, anc: null, tiers: null };
+  memo = { id, own, whose: own ? 'your' : firstName(held.P[id]) + '’s', of, anc: null, tiers: null, up: null };
   return memo;
 }
 /* the whole family as the starting person sees it, while everyone is held; kept until the index is replaced */
@@ -272,6 +277,15 @@ A.ahn = (id) => {
   if (id === m.id) return 1;
   if (held.whole()) return (A.ancestors().find((a) => a.id === id) || { ahn: null }).ahn;
   return eye(m, id, (x) => x.ahn ?? null, () => null);
+};
+A.descentFrom = (id) => {
+  const m = now();
+  if (!m || id === m.id) return '';
+  /* the server numbers the ancestors by proven links alone, and counts the generations with possible parents too */
+  return eye(m, id, (x) => ((x.gen || 0) <= 0 ? '' : x.ahn === undefined ? 'lead' : 'proven'), () => {
+    const up = (m.up ||= { proven: above(m.id, false, personOf), any: above(m.id, true, personOf) });
+    return up.proven.has(id) ? 'proven' : up.any.has(id) ? 'lead' : '';
+  }) || '';
 };
 A.ancestry = () => {
   const m = now(), list = A.ancestors();
