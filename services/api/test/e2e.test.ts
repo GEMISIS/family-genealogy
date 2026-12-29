@@ -554,7 +554,7 @@ describe('only administrators invite', () => {
     expect((await relative.patch('/api/me', { inviteCode: 'X' })).status).toBe(400);
   });
 
-  it('an invite is for one named person, shows its code once, and the list says what became of each', async () => {
+  it('an invite is for one named person, and the list says what became of each', async () => {
     const { t, admin, code } = await world();
     const adminSub = (await admin.get('/api/me')).body.user.sub as string;
     // for someone who could hold an account, and nothing but a person, a note and a number of days
@@ -575,10 +575,9 @@ describe('only administrators invite', () => {
     expect(t.log.find((l) => l.event === 'invite_created' && l.fields?.invite === invite.id)?.fields).toEqual({ invite: invite.id, by: adminSub });
     expect(JSON.stringify(t.log)).not.toContain(invite.code);
 
-    // the list never shows a code again
+    // the list gives the code of an invite that can still be used (the link can be copied again), and of no other
     const listed = await admin.get('/api/admin/invites');
-    expect(JSON.stringify(listed.body)).not.toContain(invite.code);
-    expect(JSON.stringify(listed.body)).not.toContain(code);
+    expect(listed.body.invites.map((i: { code?: string }) => i.code).sort()).toEqual([code, invite.code].sort());
     expect(listed.body.invites.map((i: { personId: string; status: string }) => [i.personId, i.status]).sort()).toEqual([['bea', 'unused'], ['lee', 'unused']]);
 
     // registering with it makes the account of that person, already confirmed, at the first sign-in
@@ -591,6 +590,7 @@ describe('only administrators invite', () => {
     const used = (await admin.get('/api/admin/invites')).body.invites.find((i: { id: string }) => i.id === invite.id);
     expect(used).toMatchObject({ status: 'used', usedBy: 'lee@family.test' });
     expect(typeof used.usedAt).toBe('string');
+    expect(used.code).toBeUndefined();
     expect((await admin.get('/api/admin/users')).body.find((u: { email: string }) => u.email === 'lee@family.test')).toMatchObject({ personId: 'lee', linkStatus: 'confirmed' });
     // an admin can take the link away: the account is unlinked, and stays so at its next sign-in
     expect((await admin.post(`/api/admin/users/${me.sub}/link`, { confirm: false })).body).toEqual({ ok: true, personId: null, linkStatus: 'none' });

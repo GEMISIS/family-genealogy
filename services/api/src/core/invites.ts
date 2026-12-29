@@ -17,8 +17,11 @@
  * other, through a route of its own (`POST /api/auth/join`); its code is in that one message, longer than a code
  * somebody may have to type, and no administrator is shown it.
  *
- * Only the SHA-256 of a code is stored: the code itself leaves the server once, in the answer that
- * creates the invite (or in the email). Spending an invite is one conditional UPDATE inside the transaction that also
+ * A code is looked up by its SHA-256 (`code_hash`, the key). The code of an invite whose link an administrator
+ * passes on by hand is kept beside it (`code`, migration 024) for as long as the invite can be used, so that the
+ * Invites page can give the link again; revoking wipes it, and it is given to administrators on the site only
+ * (`linkOf`), never to an assistant. The code of an invite the site emailed is in that one message and nowhere
+ * else. Spending an invite is one conditional UPDATE inside the transaction that also
  * creates the account row (routes/auth.ts): for a person invite `used_at IS NULL AND revoked_at IS
  * NULL AND expires_at > now`, for a group invite `uses < max_uses AND revoked_at IS NULL AND
  * expires_at > now` with `uses = uses + 1`. So of two registrations racing for one code, or for the
@@ -57,7 +60,7 @@ export interface Invite {
   /** What the admin pages call it by: the first 16 hex digits of the code's hash. */
   id: string;
   kind: InviteKind;
-  /** Only present on the invite `createInvite` returns: the one time the code exists outside its hash. */
+  /** On the invite `createInvite` returns, and on a listed one whose code is kept (never an emailed one). Read it for an administrator through `linkOf`. */
   code?: string;
   /** The person in the tree a person invite is for; null for a group invite. */
   personId: string | null;
@@ -142,6 +145,8 @@ interface InviteRow extends Row {
   created_at: Date | string;
   email: string | null;
   sent_at: Date | string | null;
+  /** Migration 024: the code itself, for an invite passed on by hand. */
+  code?: string | null;
   used_email?: string | null;
   used_status?: string | null;
 }
@@ -156,6 +161,8 @@ interface GroupRow extends Row {
   expires_at: Date | string;
   revoked_at: Date | string | null;
   created_at: Date | string;
+  /** Migration 024: the code itself. */
+  code?: string | null;
 }
 
 const epoch = (v: Date | string): number => Math.floor(new Date(v).getTime() / 1000);
@@ -175,6 +182,7 @@ function toInvite(r: InviteRow): Invite {
     email: r.email ?? null,
     sentAt: iso(r.sent_at ?? null),
     ...(r.used_at !== null && r.used_status === 'pending' ? { waiting: true } : {}),
+    ...(typeof r.code === 'string' && r.code && !r.email ? { code: r.code } : {}),
   };
 }
 
@@ -195,7 +203,19 @@ function toGroup(r: GroupRow, joined: InviteJoin[]): Invite {
     maxUses: Number(r.max_uses),
     uses: Number(r.uses),
     joined,
+    ...(typeof r.code === 'string' && r.code ? { code: r.code } : {}),
   };
+}
+
+/**
+ * The code of an invite, for an administrator who wants its link again: only while the invite can still admit
+ * someone (`unused`, or `open` with a place left), and never for one the site emailed. Null otherwise, and for
+ * an invite made before codes were kept.
+ */
+export function linkOf(invite: Invite, nowMs: number): string | null {
+  if (!invite.code || invite.email) return null;
+  const status = inviteStatus(invite, nowMs);
+  return status === 'unused' || status === 'open' ? invite.code : null;
 }
 
 export function inviteStatus(invite: Invite, nowMs: number): InviteStatus {
@@ -235,14 +255,14 @@ function expiryDays(days: unknown): number {
 }
 
 /** Inserts a new code into one of the two tables, trying again on the (very unlikely) clash of hashes. */
-async function insertCode(db: Queryable, insert: (hash: string) => Promise<unknown>, length?: number): Promise<{ code: string; hash: string }> {
+async function insertCode(db: Queryable, insert: (hash: string, code: string) => Promise<unknown>, length?: number): Promise<{ code: string; hash: string }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const code = generateInviteCode(length);
     const hash = inviteHash(code);
     try {
       // a code is looked up in both tables: never one whose hash the other kind holds
       if ((await db.query('SELECT 1 FROM fh.invite WHERE code_hash = $1 OR id = $2 UNION ALL SELECT 1 FROM fh.group_invite WHERE code_hash = $1 OR id = $2', [hash, idOf(hash)])).length) continue;
-      await insert(hash);
+      await insert(hash, code);
     } catch (e) {
       if (isDuplicate(e)) continue;
       throw e;
@@ -269,16 +289,17 @@ export async function createInvite(db: Queryable, input: CreateInviteInput, crea
   const { code, hash } = await insertCode(
     db,
     // (the columns of migration 020 are named only for an invite that has something in them)
-    (hash) => email === null ? db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)', [hash, idOf(hash), personId, label || null, createdBy, expires, created]) : db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)', [hash, idOf(hash), personId, label || null, createdBy, expires, created, email, created]),
+    // (an emailed code is kept nowhere: it is in the message)
+    (hash, code) => email === null ? db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, code) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)', [hash, idOf(hash), personId, label || null, createdBy, expires, created, code]) : db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)', [hash, idOf(hash), personId, label || null, createdBy, expires, created, email, created]),
     email === null ? undefined : EMAILED_CODE_LENGTH,
   );
   return { id: idOf(hash), kind: 'person', code, personId, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null, email, sentAt: email === null ? null : created };
 }
 
-/** The row of an invite under another hash (the hash is its key, so it is written anew). False when it was used, revoked or changed in the meantime. */
-async function rehash(q: Queryable, row: InviteRow, hash: string, expires: Date | string, sent: Date | string | null, at: string): Promise<boolean> {
+/** The row of an invite under another hash (the hash is its key, so it is written anew), with the code that hash is of where it is kept. False when it was used, revoked or changed in the meantime. */
+async function rehash(q: Queryable, row: InviteRow, hash: string, expires: Date | string, sent: Date | string | null, at: string, code: string | null = null): Promise<boolean> {
   if (!(await q.execute('DELETE FROM fh.invite WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL', [row.code_hash]))) return false;
-  if (!row.email) await q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)', [hash, row.id, row.person_id, row.label, row.created_by, expires, row.created_at, at]);
+  if (!row.email) await q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, code) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [hash, row.id, row.person_id, row.label, row.created_by, expires, row.created_at, at, code]);
   else await q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)', [hash, row.id, row.person_id, row.label, row.created_by, expires, row.created_at, at, row.email, sent]);
   return true;
 }
@@ -341,7 +362,7 @@ export async function renewCode(db: Db, id: string, nowMs: number): Promise<(Inv
     const row = (await q.query<InviteRow>('SELECT * FROM fh.invite WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2', [id, at]))[0];
     if (!row) return null;
     const code = generateInviteCode();
-    return (await rehash(q, row, inviteHash(code), row.expires_at, row.sent_at, at)) ? { ...toInvite(row), code } : null;
+    return (await rehash(q, row, inviteHash(code), row.expires_at, row.sent_at, at, row.email ? null : code)) ? { ...toInvite(row), code } : null;
   });
 }
 
@@ -356,8 +377,8 @@ export async function createGroupInvite(db: Queryable, input: CreateGroupInviteI
   }
   const created = new Date(nowMs).toISOString();
   const expires = new Date(nowMs + days * 86400_000).toISOString();
-  const { code, hash } = await insertCode(db, (hash) =>
-    db.execute('INSERT INTO fh.group_invite (code_hash, id, label, max_uses, uses, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $7)', [hash, idOf(hash), label, maxUses, createdBy, expires, created]),
+  const { code, hash } = await insertCode(db, (hash, code) =>
+    db.execute('INSERT INTO fh.group_invite (code_hash, id, label, max_uses, uses, created_by, expires_at, created_at, updated_at, code) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $7, $8)', [hash, idOf(hash), label, maxUses, createdBy, expires, created, code]),
   );
   return { id: idOf(hash), kind: 'group', code, personId: null, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null, email: null, sentAt: null, maxUses, uses: 0, joined: [] };
 }
@@ -367,7 +388,7 @@ export async function listInvites(db: Queryable): Promise<Invite[]> {
   const rows = await db.query<InviteRow>(
     'SELECT i.*, a.email AS used_email, a.status AS used_status FROM fh.invite i LEFT JOIN fh.account a ON a.id = i.used_by ORDER BY i.created_at DESC, i.id LIMIT 500',
   );
-  const groups = await db.query<GroupRow>('SELECT code_hash, id, label, max_uses, uses, created_by, expires_at, revoked_at, created_at FROM fh.group_invite ORDER BY created_at DESC, id LIMIT 200');
+  const groups = await db.query<GroupRow>('SELECT code_hash, id, label, max_uses, uses, created_by, expires_at, revoked_at, created_at, code FROM fh.group_invite ORDER BY created_at DESC, id LIMIT 200');
   const joined = new Map<string, InviteJoin[]>();
   if (groups.length) {
     const uses = await db.query<Row>(
@@ -409,12 +430,13 @@ export async function revokeInvite(db: Queryable, id: unknown, by: string, nowMs
   const rows = await db.query<InviteRow>('SELECT * FROM fh.invite WHERE id = $1', [wanted]);
   if (!rows.length) {
     if (!(await db.query('SELECT 1 FROM fh.group_invite WHERE id = $1', [wanted])).length) throw new InviteError('not_found', 'There is no such invite.');
-    await db.execute('UPDATE fh.group_invite SET revoked_at = $2, revoked_by = $3, updated_at = $2 WHERE id = $1 AND revoked_at IS NULL', [wanted, at, by]);
+    // (the kept code goes with it: a revoked link is never given again)
+    await db.execute('UPDATE fh.group_invite SET revoked_at = $2, revoked_by = $3, updated_at = $2, code = NULL WHERE id = $1 AND revoked_at IS NULL', [wanted, at, by]);
     return 'group';
   }
   if (rows[0].used_at !== null) throw new InviteError('used', 'That invite has already been used. To stop the account, disable it on the Users page.');
   // conditional, so a registration that spends the invite at the same moment is not undone
-  const done = await db.execute('UPDATE fh.invite SET revoked_at = $2, revoked_by = $3, updated_at = $2 WHERE id = $1 AND used_at IS NULL', [wanted, at, by]);
+  const done = await db.execute('UPDATE fh.invite SET revoked_at = $2, revoked_by = $3, updated_at = $2, code = NULL WHERE id = $1 AND used_at IS NULL', [wanted, at, by]);
   if (!done) throw new InviteError('used', 'That invite has already been used. To stop the account, disable it on the Users page.');
   return 'person';
 }

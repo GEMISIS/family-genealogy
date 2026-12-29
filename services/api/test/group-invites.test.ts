@@ -40,9 +40,9 @@ describe('group invites: made by an administrator only, always expiring, with a 
     expect(made.status).toBe(200);
     expect(made.body.invite).toMatchObject({ kind: 'group', personId: null, label: 'Alder cousins', status: 'open', maxUses: GROUP_DEFAULT_USES, uses: 0, joined: [], expiresAt: Math.floor((t.now() + 14 * DAY) / 1000) });
     expect(made.body.invite.code).toMatch(/^[A-Z2-9]{12}$/);
-    // only its hash is stored, and no list carries the code
-    expect(JSON.stringify(await t.db.query('SELECT * FROM fh.group_invite'))).not.toContain(made.body.invite.code);
-    expect((await admin.get('/api/admin/invites')).body.invites[0].code).toBeUndefined();
+    // the code is kept beside its hash, and the administrators' list gives it again while the link works (test/invite-link-again.test.ts)
+    expect((await t.db.query('SELECT code FROM fh.group_invite'))[0].code).toBe(made.body.invite.code);
+    expect((await admin.get('/api/admin/invites')).body.invites[0].code).toBe(made.body.invite.code);
     // a person invite still takes no places
     expect((await admin.post('/api/admin/invites', { personId: 'lee', expiresDays: 7, maxUses: 5 })).body.error).toBe('invalid_input');
     expect((await admin.post('/api/admin/invites', { kind: 'person', personId: 'lee', expiresDays: 7 })).status).toBe(200);

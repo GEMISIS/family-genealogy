@@ -192,6 +192,12 @@ describe('invites', () => {
     const made = (await tool(w, w.helper, 'create_invite', { personId: 'lee', expiresDays: 7, note: 'For Lee' })).data;
     expect(made).toMatchObject({ person: { id: 'lee', name: 'Lee Alder' }, url: `${ORIGIN}/admin/invites`, expires: expect.any(String) });
     expect(JSON.stringify(made)).not.toMatch(/invite#|"code"|"link"/);
+    // the administrator has its link on the site ("Copy link"), and the assistant's list has not
+    const kept = (await w.admin.get('/api/admin/invites')).body.invites.find((i: { id: string }) => i.id === made.id).code as string;
+    expect(kept).toMatch(/^[A-Z2-9]{12}$/);
+    const before = await tool(w, w.helper, 'list_invites', {});
+    expect(before.text).not.toContain(kept);
+    expect(JSON.stringify(before.data)).not.toMatch(/invite#|"code"|"link"/);
     const answer = await w.admin.post(`/api/admin/invites/${made.id}/link`, {});
     const code = answer.body.invite.code as string;
     expect(answer.body.invite).toMatchObject({ id: made.id, personId: 'lee', status: 'unused', viaAssistant: true });

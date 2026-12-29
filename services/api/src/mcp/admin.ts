@@ -390,7 +390,7 @@ const INVITES: readonly ToolDefinition[] = [
         person: personOf(ctx, invite.personId, v.personName as string | null),
         url: siteUrl(ctx.deps, 'admin-invites'),
         expires: new Date(invite.expiresAt * 1000).toISOString(),
-        message: 'The invite is made. Its link is not given to an assistant: tell the administrator to open the Invites page and choose "Get the link" beside this invite, and to send it to that person themselves. revoke_invite withdraws it.',
+        message: 'The invite is made. Its link is not given to an assistant: tell the administrator to open the Invites page and choose "Copy link" beside this invite, and to send it to that person themselves. revoke_invite withdraws it.',
       };
     },
   },

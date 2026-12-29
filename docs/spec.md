@@ -1108,7 +1108,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   forgot/reset password, account (names, birth surname, the person the account belongs to as an administrator
   linked it, research consent, MCP connection instructions and personal tokens), "Suggest a change" on every
   profile (sources required), "My suggestions", and admin pages (review queue with approve/reject and an optional
-  patch editor, invites (one person each, an expiry of at most 30 days, shown once), users with who each account
+  patch editor, invites (one person each, an expiry of at most 30 days, the link copied again from the list while it works), users with who each account
   is in the tree, their second factor and "Help them sign in again", and the record, change-log and moderation pages).
 - The shell must not contain family names. Title and root names come from `meta` after login.
   The static build (for the artifact) may inject the title into `<title>`.
@@ -1178,9 +1178,10 @@ of the database (`docs/database.md`), not items here. Stack outputs: `SiteUrl`, 
 `EmailIdentity`, `EmailFrom`, `DbEndpoint`, `DbClusterId`, `DbClusterArn`, `ApiRoleArn`, `ExportRoleArn`,
 `CopierRoleArn`, `ExportFunctionName`, `ImageFunctionName`, `CopyFunctionName`.
 
-An invite, as the database holds it (`fh.invite`): the code is never stored, only its SHA-256 (`code_hash`, the
-key); `id` is the first 16 hex digits of that hash, which is what the admin pages use, since the code is shown
-once. One invite is for one person (`person_id`, required) and admits one registration; a group invite
+An invite, as the database holds it (`fh.invite`): it is looked up by the SHA-256 of its code (`code_hash`, the
+key); `id` is the first 16 hex digits of that hash, which is what the admin pages and the logs use. The code itself
+is kept beside it (`code`, migration 024) only for an invite whose link an administrator passes on by hand, and is
+set to NULL when the invite is revoked; the code of an invite the site emailed is in that message alone. One invite is for one person (`person_id`, required) and admits one registration; a group invite
 (`fh.group_invite`, migration 007) has a label and `max_uses` instead, and `fh.invite_use` records who joined
 with it. Codes are normalized everywhere with `code.toUpperCase().replace(/[^A-Z0-9]/g,"")`, after taking the part
 after a `#` when a whole link was pasted (random: 12 from
@@ -2334,8 +2335,14 @@ journey, a military service record, and a name that is on the page already (`nam
 - **An invite is for one named person in the tree**, works once and expires: `expiresDays` is required, a whole
   number from 1 to 30. The admin picks the person (in the record, living, not a child, without an account); the
   code and a link (`/invite#<code>`: the code is in the fragment, which is not sent to any server; links of the
-  older form `/#register-<code>` still work) are shown once. The list shows, per invite: the person, and whether
+  older form `/#register-<code>` still work) are shown when it is made. The list shows, per invite: the person, and whether
   it is unused, used (by which email, when), expired or revoked.
+- **The link can be copied again while it works.** `GET /api/admin/invites` gives the `code` of an invite that is `unused`, or `open` with a
+  place left (`linkOf` in `core/invites.ts`), and the list has **Copy link** beside it; where the browser will not write to the clipboard
+  the link is shown to be copied by hand. Never for an invite the site emailed (**Send again** is for that), never for one that is used, full,
+  expired or revoked, and never to an assistant: `list_invites` and `create_invite` have no code in them. An invite from before migration 024
+  has no code kept and no button, and its row says why (one an assistant made then keeps **Get the link**, which makes a new link once). Tests:
+  `test/invite-link-again.test.ts`.
 - **Or an invite is for a group** (`{kind:"group", label, expiresDays, maxUses?}`): a label ("Alder cousins"),
   the same required expiry of 1 to 30 days, and a number of places, 1 to 50 (10 when left out). Each
   registration takes a place (one conditional `UPDATE … SET uses = uses + 1 WHERE … AND uses < max_uses` in the
