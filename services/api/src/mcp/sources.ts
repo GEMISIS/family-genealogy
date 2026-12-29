@@ -2,7 +2,7 @@
  * How the writing tools ask for sources, and how a refusal is worded for a model: which code, which argument, what is
  * wrong, and how to put it right. What a source is, and that there has to be one, is the core's (core/cited.ts).
  */
-import { KINDS_HELP, READ_AS, READ_HELP, byRef, readCited } from '../core/cited';
+import { KINDS_HELP, READ_AS, byRef, readCited } from '../core/cited';
 import type { Warning } from '../core/cited';
 import type { SourceRef } from '../core/profile-changes';
 import { MAX_SETS_WAITING, OTHERS_CHANGES_PER_DAY, OWN_CHANGES_PER_DAY, ProfileError, SETS_PER_DAY } from '../core/profile-changes';
@@ -16,21 +16,21 @@ import { ToolError } from './shared';
 export const SOURCES = (what: string, opts: { max?: number; ref?: string; file?: string } = {}): Record<string, unknown> => ({
   type: 'array',
   maxItems: opts.max ?? 20,
-  description: `${what} ${KINDS_HELP}`,
+  description: `${what} Each is {n}; or {title, url | citation | file, says, read, quote?}; or {told}.`,
   items: {
     type: 'object',
     properties: {
-      n: { type: 'integer', minimum: 1, description: 'The number of a source the record has (search_sources). With `says` where it helps, and nothing else.' },
+      n: { type: 'integer', minimum: 1, description: 'A source the record has, by its number (search_sources).' },
       ...(opts.ref ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: opts.ref } } : {}),
-      title: { type: 'string', maxLength: 300, description: 'What the source is: "1850 US census, Tarrow County, household 212".' },
-      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'The https address of the page itself. It is opened, and the quotation is looked for on it.' },
-      citation: { type: 'string', maxLength: 2000, description: 'Without an address: who holds it and where in it (book and page, certificate number, call number).' },
+      title: { type: 'string', maxLength: 300, description: '"1850 US census, Tarrow County, household 212"' },
+      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'The page itself: it is opened and searched for the quotation.' },
+      citation: { type: 'string', maxLength: 2000, description: 'Without an address: who holds it, book and page, certificate number.' },
       file: { type: 'string', maxLength: 300, description: opts.file ?? 'A file of the family member\'s: what it is and who keeps it.' },
-      says: { type: 'string', maxLength: 600, description: 'What it says about this fact, in your own words.' },
-      quote: { type: 'string', maxLength: 3000, description: 'A short quotation, word for word.' },
-      read: { type: 'string', enum: [...READ_AS], description: `How you read it: ${READ_HELP}.` },
-      told: { type: 'string', maxLength: 600, description: 'Only what the family member told you in this conversation from their own knowledge. Never made up, never a guess: it is shown as their word.' },
-      tradition: { type: 'boolean', description: 'With `told`: handed down in the family. Needed for anyone who died before the member was born.' },
+      says: { type: 'string', maxLength: 600, description: 'What it says of this fact, in your own words.' },
+      quote: { type: 'string', maxLength: 3000, description: 'Word for word.' },
+      read: { type: 'string', enum: [...READ_AS], description: 'How you read it. "index": only an index entry or a list of results.' },
+      told: { type: 'string', maxLength: 600, description: 'Only what the family member told you from their own knowledge. Never made up: it is shown as their word.' },
+      tradition: { type: 'boolean', description: 'With `told`: handed down; needed for who died before the member was born.' },
     },
     additionalProperties: false,
   },
@@ -108,5 +108,5 @@ export function refusal(e: unknown, nowMs: number, at?: string): never {
 /** Warnings as an answer gives them; nothing when there are none. */
 export const warnings = (list: readonly (Warning & { at?: string })[] | undefined): Record<string, unknown> => (list?.length ? { warnings: list } : {});
 
-export const DRY_RUN = { type: 'boolean', description: 'true: check everything, the addresses of the sources too, and say what would be sent, refused or warned of; nothing is sent. Files are not fetched.' } as const;
+export const DRY_RUN = { type: 'boolean', description: 'true: check everything and say what would happen; nothing is sent, no file fetched.' } as const;
 export const DRY_SAID = 'Nothing was sent: this is what would happen. Send the same call without dry_run to do it.';

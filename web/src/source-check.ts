@@ -64,7 +64,7 @@ export function howList(sources: readonly (SourceHow & { title?: string })[]): s
 export function citedHtml(c: Cited | undefined): string {
   if (!c) return '';
   const line = (words: string): string => '<p class="sh-note">' + words + '</p>';
-  return (c.ceiling ? line('It rests on ' + (c.ceiling === 'lead' ? 'an online tree or family tradition' : 'an index entry, an encyclopaedia or somebody’s word') + ' alone, so it is recorded as “' + c.ceiling + '” at the most.') : '') +
+  return (c.ceiling ? line('It rests on ' + (c.ceiling === 'lead' ? 'an online tree or family tradition' : 'an index entry, an encyclopaedia or somebody’s word') + ' alone: that makes it “' + c.ceiling + '” at the most.') : '') +
     (c.replaces || []).map((r) => line('<b>' + esc(r.what) + '</b>: the record has ' + (r.has ? '“' + esc(r.has) + '”' : 'it') + ' on source ' + esc(r.sources.join(', ')) + '. ' + (r.rival ? 'If you keep this, the earlier value stays beside it as a rival.' : 'The earlier entry stays in the page’s history.'))).join('') +
     (c.uncited && c.uncited.length ? line((c.uncited.length === 1 ? 'One new passage names' : c.uncited.length + ' new passages name') + ' no source: ' + c.uncited.map((t) => '“' + esc(t) + '…”').join('; ')) : '');
 }

@@ -13,7 +13,7 @@ const KEPT_SECONDS = 86_400;
 /** A call has ended, one way or another, long before this. */
 const RUNNING_SECONDS = 60;
 
-export const REQUEST_ID = { type: 'string', maxLength: 80, description: 'A name of your choosing for this very call. If no answer comes, send the same call with the same request_id: it is taken once. A corrected call may keep it; another call needs another.' } as const;
+export const REQUEST_ID = { type: 'string', maxLength: 80, description: 'A name you choose for this call: sent again with it (no answer came), it is still one change.' } as const;
 
 interface Once extends KVItem {
   same: string;

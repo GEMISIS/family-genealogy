@@ -25,7 +25,7 @@ test('a member’s own word reads as that, and never as a record', () => {
 
 test('what a piece replaces and what it cannot carry is said, and what was sent is escaped', () => {
   const html = citedHtml({ ceiling: 'lead', replaces: [{ what: 'Born (date)', has: '<b>1850</b>', sources: [2, 5], rival: true }], uncited: ['The mill burned'] });
-  assert.match(html, /recorded as “lead” at the most/);
+  assert.match(html, /that makes it “lead” at the most/);
   assert.match(html, /on source 2, 5\. If you keep this, the earlier value stays/);
   assert.match(html, /One new passage names no source: “The mill burned…”/);
   assert.ok(!html.includes('<b>1850</b>'));

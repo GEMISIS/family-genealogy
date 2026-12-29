@@ -15,7 +15,7 @@ import { lifeChangePicture, lifeChangePictureSize } from './profile-life-core.ts
 import type { ProfileChangeItem } from './profile-core.ts';
 import { linksChanged, storyRows } from './story-card.ts';
 import { addressLine } from './review-links.ts';
-import { citedHtml, howHtml, howList } from './source-check.ts';
+import { citedHtml, howHtml, howList, howWords } from './source-check.ts';
 
 const esc = u.esc;
 
@@ -68,7 +68,8 @@ export function sourcesHtml(item: ProfileChangeItem, folded?: boolean): string {
     /* the title is the sender's own label: the address says where it really goes */
     return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(l.title) + '</a>' + addressLine(url) : '<span>' + esc(l.title) + '</span>') + (l.citation && !/^Source \d+$/.test(l.citation) ? '<small>' + esc(l.citation) + '</small>' : '') + (l.quote ? '<q>' + esc(l.quote) + '</q>' : '') + howHtml(l) + '</li>';
   }).join('') + '</ul>';
-  return folded ? '<details class="cc-src cc-fold"><summary>How they know: ' + (lines.length === 1 ? '1 source' : lines.length + ' sources') + '</summary>' + list + '</details>' + drawn : '<div class="cc-src"><p class="cc-l">How they know</p>' + list + '</div>' + drawn;
+  /* folded, but not over something that wants a second look (source-check.ts) */
+  return folded ? '<details class="cc-src cc-fold"' + (lines.some((l) => howWords(l).some((m) => m.warn)) ? ' open' : '') + '><summary>How they know: ' + (lines.length === 1 ? '1 source' : lines.length + ' sources') + '</summary>' + list + '</details>' + drawn : '<div class="cc-src"><p class="cc-l">How they know</p>' + list + '</div>' + drawn;
 }
 /** What else there is to know before deciding: a death report, why, their own word only, and who has agreed or is still to answer. */
 export function changeDetails(item: ProfileChangeItem, mode: CardMode): string {
