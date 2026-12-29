@@ -16,7 +16,7 @@ import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_FILE_SPEC, SOURCE_SPEC 
 import { loadJourneyRecords, planDeleteJourney, planJourney } from '../db/journey-writer';
 import { mergeNarrative } from './narrative';
 import { servedNarrative } from '../db/narrative';
-import { PART_COLUMNS, PART_ROW_COLUMNS, derivedBirthOf, isPartMark, partIsSet, partMark, planNameParts, storedColumns, storedParts } from '../db/name-parts';
+import { PART_ROW_COLUMNS, derivedBirthOf, partIsSet, partMark, planNameParts, planNamesUndo, storedParts } from '../db/name-parts';
 import { comparable, planDeletePerson, planPeople } from '../db/people-writer';
 import { marksOf } from '../db/site-fields';
 import type { LinkRow, PartnershipRow, SourceRow } from '../db/records';
@@ -1231,21 +1231,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
               await planPeople(q, plan, [entry.before as Person], { action: 'undo', undoes: changeId, siteEdit: { by: admin.sub, at } });
             }
           } else if (table === 'person-names') {
-            const was = isPlainObject(entry.before) ? entry.before : {};
-            const cols = [...Object.values(PART_COLUMNS), 'birth_surname'].filter((c) => c in was);
-            const current = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [rowId]))[0];
-            if (!current || !cols.length) return stale();
-            const marks = Object.fromEntries(Object.entries(marksOf(current.site_fields)).filter(([k]) => !isPartMark(k)));
-            if (isPlainObject(was.part_marks)) Object.assign(marks, was.part_marks);
-            // the log holds first and middle names as the page read them; where no mark says they were set, the columns hold a copy of what the name says
-            const back: Row = { ...current, ...Object.fromEntries(cols.map((c) => [c, was[c] ?? null])), site_fields: marks };
-            if (isPlainObject(was.part_marks)) {
-              const { given_names, middle_names, birth_middle_names } = storedColumns(back);
-              Object.assign(back, { given_names, middle_names, birth_middle_names });
-            }
-            plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => back[c] ?? null), Object.keys(marks).length ? marks : null], 1);
-            const { site_fields: _marks, display_name: _name, ...shown } = current;
-            plan.log({ table, rowId, action: 'undo', before: shown, after: was, undoes: changeId });
+            if (!(await planNamesUndo(q, plan, entry, changeId))) return stale();
           } else if (table === 'person-profile') {
             // About and the birth surname as they were (the person's own row, beside the record)
             const was = isPlainObject(entry.before) ? entry.before : {};

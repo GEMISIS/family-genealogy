@@ -827,7 +827,7 @@ v.myStory = (n, tab) => {
 
 function stepDetails(box: HTMLElement, hooks: SetupHooks): void {
   const me = st.user;
-  box.innerHTML = '<section class="panel" aria-labelledby="ss-h"><h2 class="setup-q" id="ss-h" tabindex="-1">Your name</h2><form class="form" id="sn-form" novalidate><p>Your name as your account has it: it is how the family sees who sent something in. Correct it if it is not right. Your entry in the tree is not changed by this.</p>' + u.formTop() +
+  box.innerHTML = '<section class="panel" aria-labelledby="ss-h"><h2 class="setup-q" id="ss-h" tabindex="-1">Your name</h2><form class="form" id="sn-form" novalidate><p>Your name as you go by it now. Correct it if it is not right. ' + (A.gated() ? 'It goes to your page in the tree once an administrator has added you.' : 'Your page in the tree says the same as soon as you save it, and keeps the surname you were born with.') + '</p>' + u.formTop() +
     '<div class="two">' + field({ id: 'sn-given', label: 'Given name', value: me ? me.givenName : '', required: true, autocomplete: 'given-name', attrs: ' maxlength="80"' }) + field({ id: 'sn-family', label: 'Family name', value: me ? me.familyName : '', required: true, autocomplete: 'family-name', attrs: ' maxlength="80"' }) + '</div>' +
     field({ id: 'sn-birth', label: 'Birth surname', optional: true, hint: 'The surname you were born with, if it is another one.', value: me ? me.birthSurname : '', attrs: ' maxlength="80" autocomplete="off"' }) +
     '<div class="actions"><button class="btn" type="submit" id="sn-go">Save and continue</button><button class="btn quiet" type="button" id="sn-skip">Skip for now</button></div></form></section>';
@@ -842,6 +842,8 @@ function stepDetails(box: HTMLElement, hooks: SetupHooks): void {
     u.busy(go, true, 'Saving…');
     store.updateMe({ givenName, familyName, birthSurname }).then((user) => {
       if (user) st.user = user;
+      /* (their page has it by now: what is in memory is read again) */
+      if (!A.gated()) { store.invalidate(); A.reloadIndex(); }
       A.drawHeader(); u.busy(go, false);
       hooks.finish('done', go, form);
     }, (e: StoreError) => { u.busy(go, false); if (!toSetup(e)) u.showErrors(form, [{ id: '', msg: e.message || 'Your name could not be saved. Try again.' }]); });

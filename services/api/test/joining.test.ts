@@ -498,6 +498,19 @@ describe('an administrator says', () => {
     ok(await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'approve', person: { name: 'Rowan Linden' }, allowDuplicate: true }));
   });
 
+  it('"Your details" of somebody who added themselves changes their entry, and is gone with it, their statement too', async () => {
+    const { t, admin, c, sub } = await world();
+    const sources = await count(t, 'fh.source');
+    ok(await asChild(c));
+    ok(await c.patch('/api/me', { givenName: 'Rowan', familyName: 'Thorne', birthSurname: '' }));
+    expect(await personOf(c, 'rowan-linden')).toMatchObject({ name: 'Rowan Thorne', birthSurname: 'Linden', unconfirmed: 'self' });
+    expect(await count(t, 'fh.source')).toBe(sources + 1);
+    ok(await link(admin, sub, say('rowan-linden').no));
+    expect(await count(t, "fh.person WHERE id = 'rowan-linden'")).toBe(0);
+    expect(await count(t, 'fh.source')).toBe(sources);
+    expect(await count(t, "fh.alternate_fact WHERE subject_id = 'rowan-linden'")).toBe(0);
+  });
+
   it('the parent they named stays while somebody else hangs on them', async () => {
     const { t, admin, c, sub } = await world();
     ok(await asGrandchild(c));

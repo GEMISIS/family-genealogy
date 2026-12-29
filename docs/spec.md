@@ -775,7 +775,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   (precomputed child map and search strings; no per-request full scans beyond a linear filter).
 - `core/snapshot.ts` — the record as the API serves it, loaded from SQL and kept in memory until the one-row
   tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
-  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?") with `core/joining.ts`, `core/joined.ts` and `core/join.ts` (somebody who adds themselves through a relative),
+  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?") with `core/joining.ts`, `core/joined.ts` and `core/join.ts` (somebody who adds themselves through a relative) and `core/own-details.ts` (what they say of themselves, on their page),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
   `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts`, `core/unseen.ts` and `core/hidden-changes.ts` with
   `db/hidden.ts` (what hiding covers, and removing for good), `core/life.ts`, `core/times.ts`,
@@ -2267,7 +2267,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   and its expiry, and the page that makes one says so. The administrators get one notice (`identity-self-confirmed`; nothing is
   emailed), and what was said is kept as an `fh.identity_request` (`details.claim`, status `approved`, `decided_by` the account
   itself). A person who has an account cannot be claimed (`409 person_taken`, without saying whose it is), nor one who is hidden.
-- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`). Everything they add or
+- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`). But for their name and date of birth (below), everything they add or
   change about that person waits for an administrator, in every `selfContributions` mode: homes, events and pictures from My story, and
   every change to the page. They cannot suggest changes to anybody else's page or add people (`403 link_unconfirmed`), nobody
   asks them to agree to a change, and their consent to research opens no branch. They read the record as any member does, and may
@@ -2284,6 +2284,23 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
     they are told that they were not matched with that entry, and asked how they are related. Unlinking such an account on the Accounts page is the same.
   The steps of the setup they had done, and their answer about research, stay theirs each time. Of two such answers at once one holds: the other is
   `409 link_changed` or `409 already_decided`. Tests: `test/claims.test.ts`.
+- **What they say about themselves reaches their page** (`core/own-details.ts`), at once, as their own change: when an account links itself to
+  somebody who is in the record (a claim, or one made earlier that opens), in the same transaction, from what they looked for themselves with; and
+  whenever a linked member saves their names (`PATCH /api/me`: "Your details" of the setup, and the account page). It is written by the page editor's planner
+  (`planProfileChange`, on "I know this myself"), so it is cited to their family statement, is in the change log under their account
+  (reason "What they said about themselves on signing up"), and can be undone there.
+  - *Surname.* One that differs from the page's becomes the surname. The page's becomes the surname at birth where none is on record, with its middle
+    names; one on record stays, unless they gave another. Who looked for themselves under the name the tree has, and has another family
+    name on their account (with the same first name), goes by that one.
+  - *First name.* It fills an empty one or an initial. Another spelling becomes theirs, and the name as it was is kept as "also known as". A short form, or another
+    name altogether, is only added as "also known as". Middle names are added where there are none, and never taken out.
+  - *Date of birth* (a claim's). It fills an empty one and completes a year. In place of another date, that one is kept beside it as a rival value
+    (`alternate_fact`), as a year is that is completed. A bare year changes nothing about a date of that year.
+  - The parent's name of the search is written nowhere. What the editor refuses (a hidden field, a name past its length) is left out, and never stands in the way.
+  - *"Not them"*, *"They are someone else"* and unlinking put the page back in the same transaction, sources of the name and the date
+    included, and the log shows both. What somebody else has changed since stays as they left it. A confirmed link keeps it all.
+  Their homes, events and pictures are another matter: they wait for a review (above). Tests: `test/own-details.test.ts`, whose last one walks a whole
+  sign-up and says who sees what.
 - **Whoever is not in the tree adds themselves, through a relative who is** (`core/joining.ts`; rule (c) of `core/setup.ts`), and is in at
   once like a claimant. An account does it once, ever.
   - *The relative.* They say what that person is to them (`parent`; `spouse`: a husband, wife or partner; `grandparent`;

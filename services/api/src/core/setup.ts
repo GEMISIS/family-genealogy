@@ -45,6 +45,8 @@
  *      research only once the link is confirmed. A person who already has an account cannot be claimed, and the answer
  *      does not say whose account it is; nor can one who is hidden. An invite of either kind is what brings anybody this
  *      far, so whoever holds a group link and can name a living relative without an account is in as them until then.
+ *      The name, the surname at birth and the date of birth they gave are put on that person's page with the link, as their
+ *      own change (core/own-details.ts), and go again if an administrator says that it is not them.
  *      An administrator then says (the Identity page; core/accounts.ts `linkAccount`):
  *       - yes, that is them: the link is confirmed;
  *       - they are someone else, in the record or added to it: the link moves, and all they added that no administrator
@@ -115,6 +117,10 @@ import { hasJoined, joinOf } from './joined';
 import { otherNames } from './snapshot';
 import type { Snapshot, TreeService } from './snapshot';
 import { fold, squash } from './tree';
+import type { OwnDetails } from './own-details';
+import { detailsOfName, writeOwnDetails } from './own-details';
+import { sameName, splitGiven } from './name-parts';
+import type { CurrentFields } from './profile-changes';
 import type { SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
 import type { Added } from './waiting';
@@ -283,7 +289,7 @@ export const MAX_ADMIN_CANDIDATES = 10;
 const CANDIDATE_TTL_SECONDS = 900;
 
 /** Edit distance of at most one (a typo, a missing letter), for names of four letters or more. */
-function near(a: string, b: string): boolean {
+export function near(a: string, b: string): boolean {
   if (a === b) return true;
   if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
@@ -452,6 +458,18 @@ export async function saidNo(q: Queryable, sub: string): Promise<boolean> {
   );
 }
 
+/**
+ * What a claimant gave about themselves: the name, the birth surname and the date they looked for themselves with, and the
+ * name on their account. Many look under the name the tree has; the surname on the account is then the one they go by.
+ */
+function ownDetailsOf(page: CurrentFields, account: Profile, typed: ReturnType<typeof typedIn>): OwnDetails {
+  const said = detailsOfName(typed.name, typed.birthSurname, page), given = splitGiven(account.givenName ?? null).given, family = account.familyName ?? '';
+  const known = [page.parts.surname, page.birthSurname, page.derivedBirth, typed.birthSurname].some((s) => sameName(s, said.surname));
+  // (an account in quite another name says nothing about this person)
+  const theirs = !!given && !!said.given && (sameName(given, said.given) || near(fold(given), fold(said.given)));
+  return { ...said, born: typed.born, birthSurname: typed.birthSurname || (theirs ? account.birthSurname : undefined), ...(known && theirs && family ? { surname: family } : {}) };
+}
+
 /** What a member typed in a request, as text for matching. */
 function typedIn(details: unknown): { name: string; birthSurname: string; born: string; parents: string } {
   const d = isPlainObject(details) ? details : {};
@@ -606,8 +624,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
    * before; else `said` is kept as one. False: that claim has been decided this very moment, and nothing was done.
    */
   async function linkSelf(user: SessionUser, personId: string, from: { waited: string } | { said: Record<string, unknown> }): Promise<boolean> {
-    const at = nowIso();
-    let done = false;
+    const at = nowIso(), snap = await tree.get(), profile = await profiles.get(user.sub, { fresh: true });
+    let done = false, wrote = false;
     try {
       done = await db.tx(async (q) => {
         if ('waited' in from && !(await q.execute("UPDATE fh.identity_request SET status = 'approved', decided_at = $2, decided_by = $3, updated_at = $2 WHERE id = $1 AND status = 'pending'", [from.waited, at, user.sub]))) return false;
@@ -619,6 +637,9 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         );
         if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
         await answerRequests(q, user.sub, personId, user.sub, at);
+        // what they said of themselves is put on the page, as their own change
+        const claimed = 'said' in from ? from.said : (await q.query<Row>('SELECT details FROM fh.identity_request WHERE id = $1', [from.waited]))[0]?.details;
+        wrote = (await writeOwnDetails(q, snap, { sub: user.sub, personId }, (page) => ownDetailsOf(page, profile, typedIn(isPlainObject(claimed) ? claimed.typed : undefined)), now(), deps.log)) !== null;
         if ('said' in from) await keepClaim(q, user.sub, personId, from.said, now());
         await settleOn(q, user.sub, personId, now());
         const root = user.isAdmin && (await plantRoot(q, personId, at));
@@ -631,7 +652,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       throw e;
     }
     if (!done) return false;
-    if (user.isAdmin) tree.invalidate();
+    if (user.isAdmin || wrote) tree.invalidate();
     deps.forgetUser(user.sub);
     await arrived(user.sub);
     await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId });

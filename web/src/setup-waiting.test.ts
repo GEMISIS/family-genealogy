@@ -68,6 +68,7 @@ test('having said who they are, they are in: the second step, and the way to the
   await press('Look for me');
   assert.match(at(), /Bea Alder/);
   await press('This is me');
+  assert.match(page.text(page.el('dlg')), /Your page takes the name and the date of birth you gave/);
   assert.match(page.text(page.el('dlg')), /The family record opens for you at once\. An administrator is told, and puts it right if it is wrong/);
   await press('Yes, this is me');
   assert.deepEqual(posts('/api/setup/identity/claim'), [{ ref: 'ref-1' }]);
@@ -76,12 +77,13 @@ test('having said who they are, they are in: the second step, and the way to the
   assert.match(at(), /Leave the rest for later and open the family record/);
   assert.doesNotMatch(at(), /opens as soon as|opens once|within a day/);
   /* what they add waits, whatever the site does with a member's */
-  assert.match(at(), /to the rest of the family after an administrator approves it/);
+  assert.match(at(), /Your name is on your page at once, for the whole family\. What you add in the next steps is seen by you and the administrators first/);
   assert.equal(page.el('sn-given').value, 'Rowan');
   /* the step is one that can be done: it is saved, and the next one follows */
   server['GET /api/setup'] = isIn('research');
   page.el('sn-form').fire('submit'); await settle();
   assert.deepEqual(posts('/api/setup/step'), [{ step: 'details', action: 'done' }]);
+  assert.deepEqual(asked.filter((x) => x.call === 'PATCH /api/me').map((x) => x.body), [{ givenName: 'Rowan', familyName: 'Linden', birthSurname: '' }]);
   assert.match(at(), /May relatives research your branch/);
 });
 

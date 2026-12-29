@@ -110,6 +110,7 @@ function stepList(s: SetupStatus): string {
 /* who sees what a member adds, and when */
 function visibility(s: SetupStatus): string {
   if (!s.settled) return 'What you add is saved, and nobody else sees it yet. Once an administrator has confirmed who you are it joins your page, and they look at it before the rest of the family does.';
+  if (s.state === 'details') return 'Your name is on your page at once, for the whole family. What you add in the next steps is seen by you and the administrators first.';
   return s.selfContributions === 'publish-then-review' && !(st.user && st.user.linkStatus === 'pending') ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.' :
     'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
@@ -422,7 +423,7 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
 
 /* "This is me", asked once more and said: they are in as that person. `refused`: what to say where it was not to be */
 function sayMe(n: number, c: SetupCandidate, btn: HTMLButtonElement, refused: (msg: string) => void): void {
-  u.ask({ title: 'You are ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and puts it right if it is wrong.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
+  u.ask({ title: 'You are ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and puts it right if it is wrong.</p><p>Your page takes the name and the date of birth you gave, where it says something else or nothing.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
     if (!sure || !A.current(n)) return;
     u.busy(btn, true, 'One moment…');
     setupApi.claim(c.ref).then((s) => { if (A.current(n)) apply(n, s, true); }, (e: StoreError) => {

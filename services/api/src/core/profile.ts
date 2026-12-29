@@ -22,6 +22,7 @@ import type { LinkStatus } from './types';
 import { writeAudit } from './audit';
 import type { Join } from './join';
 import { confirmJoin, joinOf, undoJoin } from './joined';
+import { undoOwnDetails } from './own-details';
 import { answerRequests, refute, settleOn, takeBack } from './waiting';
 
 export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
@@ -339,6 +340,8 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
             if (was && was !== personId) {
               // (that an administrator took a person away from this account is what core/setup.ts `claimRule` reads)
               if (selfMade) await refute(q, sub, was, by, now(), false);
+              // (what they had said of themselves on that page goes, before the page itself may)
+              if (selfMade) await undoOwnDetails(q, sub, by, now());
               await writeAudit(q, now(), { sub: by }, { action: 'link-removed', kind: 'account', target: sub, reason: '', detail: { moved: true } });
             }
             await answerRequests(q, sub, personId, by, at);
@@ -365,6 +368,7 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
         const refuted = selfMade !== null && by !== sub;
         const n = await q.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = CASE WHEN $4 THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND $4), research_consent_at = CASE WHEN research_consent AND NOT $4 THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by, refuted]);
         if (refuted) await refute(q, sub, selfMade, by, now(), true);
+        if (selfMade !== null) await undoOwnDetails(q, sub, by, now());
         if (join) await undoJoin(q, join, by, now());
         return n;
       });
