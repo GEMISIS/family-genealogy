@@ -252,7 +252,7 @@ v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
     '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Is this them?</h2>' +
     '<p class="note">They joined with an invitation, said who they are in the tree, and are in as that person already. What they add there waits for you before the family sees it, and their branch is closed to research until you say yes. If you are not sure, ask them, or ask a relative.</p><div id="idn-self"></div>' +
-    '<div id="idn-held" hidden><h3 class="h3 idn-h">Waiting to be let in</h3><p class="note">These have to wait: an administrator had said no to them before, or they have not been back since the site let people in at once. The family record is closed to them until you approve.</p><div id="idn-claim"></div></div></section>' +
+    '<div id="idn-held" hidden><h3 class="h3 idn-h">Waiting to be let in</h3><p class="note">These have to wait: an administrator had said no to them before, or they have not been back since they chose. The family record is closed to them until you approve.</p><div id="idn-claim"></div></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. They fill in their own details meanwhile, which go to whoever you link them to. Their account sees no family data until you have decided and, when you link it to somebody already in the tree, until they have answered “Is this you?”.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
   drawIdentity(seq);
   u.title('Admin · identity');

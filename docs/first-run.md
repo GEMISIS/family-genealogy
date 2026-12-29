@@ -255,11 +255,12 @@ Keep the phone. If you are the only administrator and lose it, the way back is b
    "Is this you?". Once the site's mail goes out from your own domain ([Email](#email)) it is easier still: type their email address and
    the site sends the invitation. They choose a password, type in one emailed code, say how they want to sign in from then on, and are in as themselves, with nothing for you to
    approve. You get an email when they have joined.
-5. **Or invite several with one link** (**Admin** → **Invites**, a group invite). Such a link can be passed on to anyone, so whoever joins with it
-   sees nothing of the family until you have said who they are, under **Admin** → **Identity**: approve the person they say they are, or say
-   it is not them; add somebody who is not in the tree as a new person, or link them to an entry. Nobody waits idle: they fill in their
-   name, their picture and their life meanwhile. All of it is kept (you see how much there is, and nobody sees what), and it goes to the person you link them to, where you
-   look at it under **Contributions** before the family sees it.
+5. **Or invite several with one link** (**Admin** → **Invites**, a group invite). Whoever joins with it says who they are in the tree and is
+   let in as that person at once. **Anyone who has the link and names a living relative without an account is in as them until you look, so give
+   it only to people you would let in, with no more places and days than it needs.** You look afterwards, under **Admin** → **Identity**: yes, that
+   is them; they are someone else (in the tree, or added to it); or not them, which closes the record to them. What they add waits under
+   **Contributions** until you have looked at it, and follows them if you correct who they are. Somebody who is not in the tree yet has to wait for you
+   to add them, on the same page. They fill in their name, their picture and their life meanwhile, and all of it is kept.
 
 Home's tree draws everyone you enter. If you load research files one day ([deploy.md](deploy.md#if-you-keep-research-files)),
 it draws only people the research has confirmed from then on.

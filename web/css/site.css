@@ -2311,6 +2311,7 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .idn-self-list > li { padding: 14px 0; }
 .idn-other { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 10px; }
 .idn-other > div > p:first-child { margin-top: 0; }
+.idn-other .decide { margin-top: 16px; }
 
 /* ---------- Tree page: whose tree (heading, "Back to your tree", the search box and the shortcuts) ---------- */
 .tree-who { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; flex: 1 1 auto; }
