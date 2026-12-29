@@ -1,12 +1,12 @@
 /**
- * Waiting for an administrator stops nobody: somebody who joined with a group link, or whom nobody in the tree matched,
- * does the whole setup about themselves meanwhile, and reads nothing of the family's record. What they add is on a
+ * Waiting for an administrator stops nobody: somebody whom nobody in the tree matched, or whose claim has to wait, does
+ * the whole setup about themselves meanwhile, and reads nothing of the family's record. What they add is on a
  * provisional person of their own (core/waiting.ts) until an administrator has said who they are.
  */
 import { describe, expect, it } from 'vitest';
 import { createGroupInvite, withdrawRegistration } from '../src/core/invites';
 import { openBranchOf } from '../src/core/profile';
-import { WAITING_LIMITS, holdPlace, placeOfAccount } from '../src/core/waiting';
+import { WAITING_LIMITS, holdPlace, placeOfAccount, requestId } from '../src/core/waiting';
 import { TOOLS } from '../src/mcp/tools';
 import { WAITING, routes } from '../src/router';
 import type { TestApp } from './fixtures';
@@ -24,9 +24,24 @@ async function join(t: TestApp, email: string, givenName = 'Rowan', familyName =
   ok(await signIn(t, c, email));
   return { c, sub: (await c.get('/api/me')).body.user.sub as string };
 }
+/**
+ * A claim that waits, as the site kept them while a group link's member had to be approved. (GET /api/setup would open it:
+ * claims.test.ts. Here it goes on waiting, as does one of an account that an administrator has said no to.)
+ */
 async function claimBea(c: Client) {
-  const [bea] = (await c.post('/api/setup/identity/search', { name: 'Bea Alder', born: '1975', parentName: 'Gus Alder' })).body.candidates;
-  return ok(await c.post('/api/setup/identity/claim', { ref: bea.ref })).body;
+  const { deps } = (c as unknown as { app: TestApp['app'] }).app;
+  const { sub } = (await c.get('/api/me')).body.user;
+  const at = new Date(deps.now()).toISOString();
+  await deps.db.tx(async (q) => {
+    await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ($1, $2, 'pending', $3, 'bea', $4, $4)", [requestId(deps.now()), sub, { claim: true, name: 'Bea Alder', born: '1975', typed: { name: 'Bea Alder', birthSurname: '', born: '1975', parents: 'Gus Alder' } }, at]);
+    await holdPlace(q, sub, at);
+  });
+  return standing(c);
+}
+/** Where they stand, without opening the claim. */
+async function standing(c: Client) {
+  const { deps } = (c as unknown as { app: TestApp['app'] }).app;
+  return deps.setup.status({ sub: (await c.get('/api/me')).body.user.sub, isAdmin: false } as never);
 }
 const steps = (s: { steps: { id: string; status: string }[] }) => s.steps.map((x) => x.status);
 
@@ -86,7 +101,7 @@ describe('what somebody who waits can reach', () => {
     try {
       // before they have said who they are, the routes of the later steps are closed as well
       expect((await asked()).filter((x) => !own(x))).toEqual([]);
-      await claimBea(c);
+      ok(await c.post('/api/setup/identity/request', { name: 'Rowan Linden', relation: 'A cousin of Bea' }));
       expect((await asked()).filter((x) => !own(x)).sort()).toEqual([...WAITING].sort());
     } finally {
       (routes as unknown[]).splice(all, 0, signOut);
@@ -124,7 +139,7 @@ describe('what somebody who waits can reach', () => {
 
   it('no more than their allowance, and one notice for the administrators whatever they add', async () => {
     const { t, admin, c, sub } = await world();
-    await claimBea(c);
+    ok(await c.post('/api/setup/identity/request', { name: 'Rowan Linden', relation: 'A cousin of Bea' }));
     for (let i = 0; i < WAITING_LIMITS.entries; i++) ok(await c.post('/api/me/story/events', { kind: 'work', text: `Year ${i}` }));
     expect(await c.post('/api/me/story/events', { kind: 'work', text: 'One more' })).toMatchObject({ status: 429, body: { error: 'too_many' } });
     for (let i = 0; i < WAITING_LIMITS.pictures; i++) ok(await c.post('/api/me/story/pictures', { uploadId: await uploadFile(t, c) }));
@@ -199,7 +214,7 @@ describe('an administrator says it is them', () => {
     await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
     const [request] = await queue(admin);
     expect(await decide(admin, request.id, { decision: 'approve' })).toMatchObject({ status: 409, body: { error: 'person_taken' } });
-    expect((await c.get('/api/setup')).body).toMatchObject({ settled: false, state: 'done', identity: { mode: 'waiting', added: { homes: 1, events: 1, pictures: 2 } } });
+    expect(await standing(c)).toMatchObject({ settled: false, state: 'done', identity: { mode: 'waiting', added: { homes: 1, events: 1, pictures: 2 } } });
     expect(await count(t, "fh.event WHERE person_id = 'bea' AND origin = 'self'")).toBe(0);
   });
 
@@ -349,7 +364,7 @@ describe('a request sent before there were provisional persons', () => {
   it('its member goes on from where they are at their next visit, and all of it is merged', async () => {
     const { t, admin, c, sub } = await world();
     await asBefore(t, sub, 'claim');
-    expect((await c.get('/api/setup')).body).toMatchObject({ state: 'details', settled: false, identity: { mode: 'waiting', added: { homes: 0, events: 0, pictures: 0 } } });
+    expect(await standing(c)).toMatchObject({ state: 'details', settled: false, identity: { mode: 'waiting', added: { homes: 0, events: 0, pictures: 0 } } });
     expect((await c.get('/api/me/story')).body).toMatchObject({ events: [], pictures: [] });
     await fillIn(t, c);
     expect(ok(await decide(admin, 'old1', { decision: 'approve' })).body).toMatchObject({ personId: 'bea', settled: true });

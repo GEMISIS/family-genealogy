@@ -1300,10 +1300,12 @@ export interface InviteJoin {
   at: string;
   /** They entered the emailed code (or have signed in since). */
   confirmed: boolean;
-  /** The person the account is linked to, once settled. */
+  /** The person the account is linked to. */
   personId: string | null;
   personName: string | null;
-  /** The person they said they are, while an administrator has still to approve it. */
+  /** They said so themselves, and no administrator has confirmed it yet. */
+  unconfirmed?: true;
+  /** The person they said they are, where that waits for an administrator. */
   claimPersonId: string | null;
   claimPersonName: string | null;
 }

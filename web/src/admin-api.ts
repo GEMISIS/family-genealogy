@@ -66,6 +66,8 @@ export interface LinkAnswer {
   ok: true;
   personId: string | null;
   linkStatus: LinkStatus;
+  /** When it was a link the member had made themselves, to somebody they were not. */
+  left?: LeftBehind;
 }
 
 /** A person as the administrators' own search lists them (`GET /api/admin/people`). */
@@ -83,7 +85,7 @@ export interface AdminPersonHit {
 // identity and notices
 // ---------------------------------------------------------------------------------------------
 
-/** A link a member made themselves ("Yes, this is me"), waiting for an administrator. */
+/** A link a member made themselves ("Yes, this is me"): they are in as that person, and an administrator says whether it is right. */
 export interface SelfConfirmedLink {
   sub: string;
   email: string;
@@ -91,6 +93,21 @@ export interface SelfConfirmedLink {
   personId: string;
   personName: string | null;
   since: string | null;
+  birthYear: number | null;
+  parents: string[];
+  /** How much of their own they have added there; `approved`: how much of it an administrator has let in already. */
+  added: { homes: number; events: number; pictures: number; approved: number };
+  /** Should they be somebody else: the name on their account, and what they had searched with. */
+  details: IdentityRequestDetails;
+  /** Who else they may be, closest first. */
+  candidates: IdentityCandidate[];
+}
+
+/** What stays on the page of the person a member was not: entries of theirs that were approved, and changes to it they had asked for. */
+export interface LeftBehind {
+  personId: string;
+  approved: number;
+  changes: number;
 }
 
 /** What a member wrote when nobody in the tree matched them. Free text throughout. */
@@ -128,7 +145,7 @@ export interface IdentityRequest {
   added?: { homes: number; events: number; pictures: number };
   /** Likely existing entries, closest first, at most ten. */
   candidates?: IdentityCandidate[];
-  /** `claim`: someone picked themselves in the tree and waits for you to approve it (they joined with a group link, or are not the person their account was made for). */
+  /** `claim`: someone picked themselves in the tree and waits for you to approve it (an administrator had said no to them before, or they have not been back since). */
   kind?: 'claim' | 'request';
   /** With `claim`: who they say they are. */
   claim?: { personId: string; name: string | null; birthYear: number | null; parents: string[]; hasAccount: boolean };
@@ -155,7 +172,7 @@ export interface NewPersonInput {
 }
 
 export type IdentityDecision =
-  /* a claim (a group link's member picked themselves) is approved as it stands */
+  /* a claim is approved as it stands */
   | { decision: 'approve' }
   | { decision: 'approve'; existingPersonId: string }
   | { decision: 'approve'; person: NewPersonInput; parents?: string[]; allowDuplicate?: true }
@@ -381,6 +398,11 @@ export const adminApi = {
   unlink: (sub: string): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(sub) + '/link', { unlink: true }),
   /** Confirms a link the member made themselves. */
   confirmLink: (sub: string): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(sub) + '/link', { confirm: true }),
+  /** The three answers about a link a member made themselves. Each is refused (`link_changed`) once somebody has decided it. */
+  yesThem: (x: SelfConfirmedLink): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(x.sub) + '/link', { confirm: true, personId: x.personId }),
+  notThem: (x: SelfConfirmedLink): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(x.sub) + '/link', { unlink: true, personId: x.personId, unconfirmed: true }),
+  someoneElse: (x: SelfConfirmedLink, who: { existingPersonId: string } | { person: NewPersonInput; parents?: string[]; allowDuplicate?: true }, living?: true): Promise<LinkAnswer> =>
+    api<LinkAnswer>('POST', user(x.sub) + '/link', 'person' in who ? { add: who, personId: x.personId } : { set: who.existingPersonId, from: x.personId, unconfirmed: true, ...(living ? { livingConfirmed: true } : {}) }),
   /** Changes membership of the user pool's `admins` group. */
   setAdmin: (sub: string, isAdmin: boolean): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/admin', { isAdmin }),
   setDisabled: (sub: string, disabled: boolean, reason?: string): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/disable', reason ? { disabled, reason } : { disabled }),

@@ -44,6 +44,8 @@ export interface SetupRequestDetails {
   relation: string;
   /** They had said they were somebody in the tree, and an administrator says they are not: who that was, and the administrator's note. */
   notThem?: { name: string; note: string };
+  /** Of a claim nobody turned down: the person they had chosen has an account by now (`taken`), or is not in the record (`gone`). */
+  fell?: 'taken' | 'gone';
 }
 
 /** How much a member has added about themselves while they wait. */
@@ -65,8 +67,8 @@ export interface SetupIdentityRequest {
   /** What the member sent, as they typed it: shown back to them only, in any browser of theirs. Absent only for
       a request stored without one. */
   details?: SetupRequestDetails;
-  /** `claim`: the member picked themselves in the tree (an account that joined with a group link) and an
-      administrator has to confirm it. `request`: they asked to be found or added. */
+  /** `claim`: the member picked themselves in the tree, and this one waits for an administrator to confirm it. `request`: they
+      asked to be found or added. */
   kind?: 'claim' | 'request';
 }
 
@@ -88,8 +90,7 @@ export interface SetupIdentity {
   added?: SetupAdded;
   /** With `find`: the member's last request, already decided (declined, with its note). */
   lastRequest?: SetupIdentityRequest;
-  /** With `find`: picking yourself waits for an administrator to confirm it (the account joined with a group link, or
-      said that it is not the person it was made for). */
+  /** With `find`: an administrator has said no to them, so what they say of themselves waits for one. */
   approvalFirst?: boolean;
   /** With `find`: no search, only the note to the administrators (one of them took the link away, or declined a request). */
   askOnly?: boolean;

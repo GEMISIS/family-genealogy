@@ -272,7 +272,8 @@ describe('accounts', () => {
       { account_id: w.me, row_id: w.beaSub, reason: '', detail: { via: 'assistant' } },
       { account_id: w.me, row_id: w.beaSub, reason: '', detail: { set: true, via: 'assistant' } },
     ]);
-    expect(await audit(w.t, 'link-removed')).toMatchObject([{ row_id: w.beaSub, detail: { via: 'assistant' } }]);
+    // (off Bea when it was put on Lee, and then off Lee)
+    expect(await audit(w.t, 'link-removed')).toMatchObject([{ row_id: w.beaSub, detail: { moved: true } }, { row_id: w.beaSub, detail: { via: 'assistant' } }]);
     expect((await link({ action: 'promote', personId: 'bea' })).text).toContain('"action" must be one of');
   });
 

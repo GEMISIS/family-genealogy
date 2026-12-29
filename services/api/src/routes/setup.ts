@@ -9,8 +9,8 @@
  */
 import { SetupError } from '../core/setup';
 import { StoryError } from '../core/story';
-import { identitySettled, linkStatusOf } from '../core/profile';
-import { writeAudit } from '../core/audit';
+import { identitySettled } from '../core/profile';
+import { AccessError, linkAccount } from '../core/accounts';
 import { isId, isSub } from '../core/validate';
 import { isWaiting } from '../core/waiting';
 import type { HttpRes } from '../http';
@@ -24,7 +24,7 @@ async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
     return await run();
   } catch (e) {
     if (e instanceof SetupError && e.extra) return json(e.status, { error: e.code, message: e.message, ...e.extra });
-    if (e instanceof SetupError || e instanceof StoryError) return error(e.status, e.code, e.message);
+    if (e instanceof SetupError || e instanceof StoryError || e instanceof AccessError) return error(e.status, e.code, e.message);
     throw e;
   }
 }
@@ -34,7 +34,9 @@ const sent = (r: { waiting: boolean }): HttpRes => json(r.waiting ? 202 : 200, r
 
 export const setupRoutes: Route[] = [
   // --- the setup ------------------------------------------------------------------------------------
-  signedIn('GET', '/api/setup', ({ user, deps }) => answering(async () => json(200, await deps.setup.status(user)))),
+  // (a claim that waits though its account may link itself is carried out here: the member has said it, and asks what came
+  // of it. Asked twice at once it is carried out once.)
+  signedIn('GET', '/api/setup', ({ user, deps }) => answering(async () => json(200, await deps.setup.visit(user)))),
   // (a) "Is this you?" about the person the account arrived tied to: {confirm: true | false}
   signedIn('POST', '/api/setup/identity', ({ req, user, deps }) => answering(async () => {
     const now = await deps.setup.confirmIdentity(user, readJsonBody(req));
@@ -118,17 +120,10 @@ export const setupRoutes: Route[] = [
     return json(200, decided);
   })),
   // confirms a link a member made themselves: from then on their consent can open their branch
-  adminOnly('POST', '/api/admin/users/:sub/link/confirm', async ({ params, user, deps }) => {
+  adminOnly('POST', '/api/admin/users/:sub/link/confirm', ({ params, user, deps }) => answering(async () => {
     if (!isSub(params.sub)) return error(404, 'not_found');
-    const at = new Date(deps.now()).toISOString();
-    const done = await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1 AND person_id IS NOT NULL", [params.sub, at, user.sub]);
-    if (!done) return error(409, 'no_link', 'That account is not linked to anyone in the tree.');
-    await writeAudit(deps.db, deps.now(), user, { action: 'link-confirmed', kind: 'account', target: params.sub, reason: '' });
-    deps.research.invalidate();
-    deps.forgetUser(params.sub);
-    const saved = await deps.profiles.get(params.sub, { fresh: true });
-    return json(200, { ok: true, personId: saved.personId ?? null, linkStatus: linkStatusOf(saved) });
-  }),
+    return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { confirm: true })) });
+  })),
   // members' own entries and pictures waiting to be looked at: ?status=pending|approved|declined
   adminOnly('GET', '/api/admin/contributions', async ({ req, deps }) => json(200, { contributions: await deps.story.queue(req.query.status ?? 'pending') })),
   // {decision: "approve" | "decline", note?}: the whole contribution in one action

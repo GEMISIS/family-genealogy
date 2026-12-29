@@ -20,6 +20,7 @@ import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
 import { allowToday } from './rate';
 import { endIdTokens } from './session';
+import { addedAs } from './waiting';
 import type { Snapshot } from './snapshot';
 import type { LinkStatus, SessionUser } from './types';
 import type { ConnectionRef } from './tokens';
@@ -364,8 +365,26 @@ async function accountOf(deps: AppDeps, sub: unknown): Promise<{ sub: string; pr
   return profile.exists === true ? { sub, profile } : refuse(404, 'not_found', 'There is no such account.');
 }
 
-/** `personId` with `confirm` and `unlink`: who the caller saw the account linked to (refused when it has moved since). */
-export type LinkChange = { set: unknown; livingConfirmed?: unknown } | { confirm: true; personId?: unknown } | { unlink: true; personId?: unknown };
+/**
+ * `personId` with `add`, `confirm` and `unlink`, and `from` with `set`: who the caller saw the account linked to (refused when
+ * it has moved since). `unconfirmed`: and that it was a link its member had made, which nobody had confirmed.
+ */
+export type LinkChange =
+  | { set: unknown; livingConfirmed?: unknown; from?: unknown; unconfirmed?: boolean }
+  | { add: Record<string, unknown>; personId?: unknown }
+  | { confirm: true; personId?: unknown }
+  | { unlink: true; personId?: unknown; unconfirmed?: boolean };
+
+/** What stays behind on the page of the person a member was not: entries of theirs an administrator had approved, and changes to that page they had asked for. */
+export interface LeftBehind {
+  personId: string;
+  approved: number;
+  changes: number;
+}
+async function leftBehind(deps: AppDeps, sub: string, personId: string): Promise<LeftBehind> {
+  const changes = Number((await deps.db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND person_id = $2 AND status = 'pending' AND hidden_at IS NULL", [sub, personId]))[0].n);
+  return { personId, approved: (await addedAs(deps.db, sub, personId)).approved, changes };
+}
 
 /**
  * Who an account is in the tree.
@@ -373,13 +392,23 @@ export type LinkChange = { set: unknown; livingConfirmed?: unknown } | { confirm
  *    (409 person_taken; 409 not_marked_living until `livingConfirmed`, for someone the record only has no death for). An unlinked account becomes active; its member is asked "Is this you?" again.
  *  - `unlink`: takes the person away: the account is unlinked, its research consent is off, its tokens are
  *    revoked, and it sees no family data.
+ *  - `add`: a member who linked themselves is somebody the record does not have: the person is made and the link moves to
+ *    them, settled (core/setup.ts `addInstead`). Not through an assistant.
+ *  A link the member made themselves that is set to somebody else, or taken away, takes with it all they added that no
+ *  administrator has approved (core/profile.ts `relink`, `unlink`); `left` says what stays on the first person's page.
  *  - `confirm`: a link the member made themselves becomes an administrator's (it can open their branch from now on).
  */
-export async function linkAccount(deps: AppDeps, admin: By, account: unknown, change: LinkChange, how: How = {}): Promise<{ personId: string | null; linkStatus: LinkStatus }> {
+export async function linkAccount(deps: AppDeps, admin: By, account: unknown, change: LinkChange, how: How = {}): Promise<{ personId: string | null; linkStatus: LinkStatus; left?: LeftBehind }> {
   const { sub, profile: current } = await accountOf(deps, account);
   await refuseAdministrators(deps, admin, sub, how);
   // (taking an account off a person is always possible)
   if (!('unlink' in change)) await refuseUnverified(deps, sub, how);
+  const seen = 'set' in change ? change.from : change.personId;
+  if (seen !== undefined && seen !== (current.personId ?? null)) refuse(409, 'link_changed', 'That account has been linked to someone else since the page was loaded. Reload and check again.');
+  // what the write itself is held to: the link as it is here, or was on the page
+  const was = typeof current.personId === 'string' && seen !== undefined ? { was: { personId: current.personId, unconfirmed: 'unconfirmed' in change && change.unconfirmed === true } } : undefined;
+  const from = current.linkStatus === 'pending' && typeof current.personId === 'string' ? current.personId : null;
+  const left = async (): Promise<{ left?: LeftBehind }> => (from === null ? {} : { left: await leftBehind(deps, sub, from) });
   const changed = () => {
     deps.research.invalidate();
     // (what they had added there may have left the person's page with them)
@@ -391,26 +420,35 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
       const snap = await deps.tree.get();
       const person = accountPerson(snap, change.set) ?? refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
       refuseUnlessLiving(snap, person.id, how, change.livingConfirmed);
-      const saved = await deps.profiles.relink(sub, person.id, admin.sub);
+      const saved = await deps.profiles.relink(sub, person.id, admin.sub, was);
       await deps.setup.arrived(sub);
       changed();
       // (on the site the account row itself keeps who linked it and when; what an assistant does is always in the audit trail)
       if (how.via) await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '', detail: { set: true } });
       log(deps, how, 'link_set', { target: sub, by: admin.sub });
-      return { personId: person.id, linkStatus: linkStatusOf(saved) };
+      return { personId: person.id, linkStatus: linkStatusOf(saved), ...(from === person.id ? {} : await left()) };
     }
-    if (change.personId !== undefined && change.personId !== (current.personId ?? null)) refuse(409, 'link_changed', 'That account has been linked to someone else since the page was loaded. Reload and check again.');
+    if ('add' in change) {
+      if (how.via) return refuse(403, 'needs_person', 'A person adds somebody to the tree on the site, on the Identity page, not an assistant.');
+      const made = await deps.setup.addInstead(admin as SessionUser, sub, { ...change.add, personId: change.personId });
+      await deps.setup.arrived(sub);
+      changed();
+      log(deps, how, 'link_set', { target: sub, by: admin.sub });
+      return { personId: made.personId, linkStatus: 'confirmed', ...(await left()) };
+    }
     if (current.personId === null || current.personId === undefined) return refuse(409, 'no_link', 'That account is not linked to anyone in the tree.');
     if ('confirm' in change) {
       if (how.via) refuseUnlessLiving(await deps.tree.get(), current.personId, how, false);
       if (current.linkStatus === 'pending') {
-        await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, new Date(deps.now()).toISOString(), admin.sub]);
+        if (!(await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1 AND person_id = $4 AND link_state = 'self-confirmed'", [sub, new Date(deps.now()).toISOString(), admin.sub, current.personId]))) refuse(409, 'link_changed', 'That account has been decided about since the page was loaded. Reload and check again.');
+        await deps.setup.arrived(sub);
         await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '' });
         changed();
       }
       return { personId: current.personId, linkStatus: 'confirmed' };
     }
-    await deps.profiles.unlink(sub, admin.sub);
+    await deps.profiles.unlink(sub, admin.sub, was);
+    await deps.setup.arrived(sub);
     // no function goes on serving the record from the row it holds …
     await endIdTokens(deps.kv, sub, deps.now());
     // … and what the account could reach by token goes with its access to the record
@@ -418,8 +456,9 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
     changed();
     await audit(deps, admin, how, { action: 'link-removed', kind: 'account', target: sub, reason: '' });
     log(deps, how, 'link_removed', { target: sub, by: admin.sub });
-    return { personId: null, linkStatus: 'none' };
+    return { personId: null, linkStatus: 'none', ...(await left()) };
   } catch (e) {
+    if (e instanceof AccountError && e.code === 'link_changed') return refuse(409, 'link_changed', e.message);
     if (e instanceof AccountError) return e.code === 'person_taken' ? refuse(409, 'person_taken', 'That person already has an account. One account per person.') : refuse(404, 'not_found', 'There is no such account.');
     throw e;
   }

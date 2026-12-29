@@ -180,7 +180,8 @@ function focusOn(id: string): void { const e = u.$(id); if (e) e.focus(); }
 /* ---------- the top of the page: what the family sees and when, and where the contribution stands ---------- */
 
 function visibility(mode: string): string {
-  return mode === 'publish-then-review'
+  /* (of somebody no administrator has confirmed yet, everything waits) */
+  return mode === 'publish-then-review' && !(st.user && st.user.linkStatus === 'pending')
     ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.'
     : 'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }

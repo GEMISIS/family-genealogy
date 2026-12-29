@@ -19,7 +19,8 @@ import type { Db, Queryable, Row } from '../db/types';
 import { isDuplicate, updateRow } from '../db/types';
 import type { ConsentLink } from './tree';
 import type { LinkStatus } from './types';
-import { answerRequests, settleOn, takeBack } from './waiting';
+import { writeAudit } from './audit';
+import { answerRequests, refute, settleOn, takeBack } from './waiting';
 
 export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
 export type SetupState = (typeof SETUP_STATES)[number];
@@ -193,7 +194,7 @@ const COLUMN: Record<keyof ProfilePatch, string> = {
 
 export class AccountError extends Error {
   constructor(
-    readonly code: 'person_taken' | 'not_found',
+    readonly code: 'person_taken' | 'not_found' | 'link_changed',
     message: string,
   ) {
     super(message);
@@ -233,15 +234,28 @@ export async function insertAccount(q: Queryable, a: NewAccount, nowIso: string)
   );
 }
 
+/** The link an administrator had before them when they decided: with `unconfirmed`, one its member made and nobody has confirmed. Another by now is `link_changed`. */
+export interface LinkSeen {
+  personId: string;
+  unconfirmed?: boolean;
+}
+
 export interface ProfileService {
   /** The account (`{exists: false}` when there is none). Cached ~30 s unless `fresh`. */
   get(sub: string, opts?: { fresh?: boolean }): Promise<Profile>;
   /** Sets the given attributes (null removes a value). Does nothing for an account that does not exist. */
   patch(sub: string, attrs: ProfilePatch): Promise<Profile>;
-  /** Points the account at a person (an admin's decision), with whatever it added while it waited; an unlinked account becomes active. Throws AccountError `person_taken` / `not_found`. */
-  relink(sub: string, personId: string, by: string): Promise<Profile>;
-  /** Takes the account's person away: it is unlinked, its research consent off, and it sees no family data. */
-  unlink(sub: string, by: string): Promise<Profile>;
+  /**
+   * Points the account at a person (an admin's decision), with whatever it added while it waited, or on a person it had
+   * linked itself to and no administrator approved; an unlinked account becomes active. `settled`: the person was made for
+   * this member, who is not asked "Is this you?". Throws AccountError `person_taken` / `not_found` / `link_changed`.
+   */
+  relink(sub: string, personId: string, by: string, opts?: { was?: LinkSeen; settled?: boolean }): Promise<Profile>;
+  /**
+   * Takes the account's person away: it is unlinked, and it sees no family data. Research consent goes off. From a link its
+   * member made and an administrator takes away they keep what they added and answered, and wait (core/waiting.ts `refute`).
+   */
+  unlink(sub: string, by: string, opts?: { was?: LinkSeen }): Promise<Profile>;
   /** Every account, newest first (admin pages). */
   list(): Promise<(Profile & { sub: string })[]>;
   /** Every open branch, read fresh: the people whose accounts have consent on. */
@@ -270,10 +284,16 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
     return profile;
   };
 
-  /** The link is taken away before its member has said it is right: what they had added while they waited goes with them. */
-  const neverTheirs = async (q: Queryable, sub: string, at: string): Promise<void> => {
-    const was = (await q.query<{ person_id: string }>('SELECT person_id FROM fh.account WHERE id = $1 AND person_id IS NOT NULL AND identity_settled_at IS NULL', [sub]))[0];
-    if (was) await takeBack(q, sub, was.person_id, at);
+  /**
+   * First in the transaction that takes a link away. Where its member has never said that it is right, or no administrator
+   * has (they said it themselves), what they had added goes with them. `selfMade`: the person of a link of the second kind.
+   */
+  const letGo = async (q: Queryable, sub: string, at: string, seen?: LinkSeen): Promise<{ was: string | null; selfMade: string | null }> => {
+    const row = (await q.query<{ person_id: string | null; link_state: string | null; identity_settled_at: unknown }>('SELECT person_id, link_state, identity_settled_at FROM fh.account WHERE id = $1', [sub]))[0];
+    const was = row?.person_id ?? null, selfMade = row?.link_state === 'self-confirmed' ? was : null;
+    if (seen && (was !== seen.personId || (seen.unconfirmed && !selfMade))) throw new AccountError('link_changed', 'That account has been decided about since the page was loaded. Reload and look again.');
+    if (was && (selfMade || row.identity_settled_at === null)) await takeBack(q, sub, was, at);
+    return { was, selfMade };
   };
 
   return {
@@ -298,7 +318,7 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
       return read(sub);
     },
 
-    async relink(sub, personId, by) {
+    async relink(sub, personId, by, opts) {
       const at = new Date(now()).toISOString();
       try {
         const done = await db.tx(async (q) => {
@@ -306,10 +326,16 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
           // an unlinked account becomes an ordinary one; a disabled or pending one stays as it is
           // The member is asked "Is this you?" about the new person at their next visit, and consent to
           // research (which was about the branch of the person they were) starts switched off again. What an account
-          // that was nobody's said and did in its setup was about its member, and stays.
-          await neverTheirs(q, sub, at);
-          const linked = await q.execute("UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = NULL, setup_state = CASE WHEN person_id IS NULL THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND person_id IS NULL), research_consent_at = CASE WHEN research_consent AND person_id IS NOT NULL THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1", [sub, personId, at, by]);
+          // that was nobody's, or only its member's word, said and did in its setup was about its member, and stays.
+          const { was, selfMade } = await letGo(q, sub, at, opts?.was);
+          const keeps = "(person_id IS NULL OR link_state = 'self-confirmed')";
+          const linked = await q.execute(`UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = $5, setup_state = CASE WHEN ${keeps} THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND ${keeps}), research_consent_at = CASE WHEN research_consent AND NOT ${keeps} THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1`, [sub, personId, at, by, opts?.settled ? at : null]);
           if (linked) {
+            if (was && was !== personId) {
+              // (that an administrator took a person away from this account is what core/setup.ts `claimRule` reads)
+              if (selfMade) await refute(q, sub, was, by, now(), false);
+              await writeAudit(q, now(), { sub: by }, { action: 'link-removed', kind: 'account', target: sub, reason: '', detail: { moved: true } });
+            }
             await answerRequests(q, sub, personId, by, at);
             await settleOn(q, sub, personId, now());
           }
@@ -326,11 +352,14 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
       return read(sub);
     },
 
-    async unlink(sub, by) {
+    async unlink(sub, by, opts) {
       const at = new Date(now()).toISOString();
       const done = await db.tx(async (q) => {
-        await neverTheirs(q, sub, at);
-        return q.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = 'confirm-identity', research_consent = false, research_consent_at = CASE WHEN research_consent THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by]);
+        const { selfMade } = await letGo(q, sub, at, opts?.was);
+        const refuted = selfMade !== null && by !== sub;
+        const n = await q.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = CASE WHEN $4 THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND $4), research_consent_at = CASE WHEN research_consent AND NOT $4 THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by, refuted]);
+        if (refuted) await refute(q, sub, selfMade, by, now(), true);
+        return n;
       });
       cache.delete(sub);
       if (!done) throw new AccountError('not_found', 'No such account.');

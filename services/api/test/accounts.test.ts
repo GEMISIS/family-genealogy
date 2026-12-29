@@ -428,11 +428,13 @@ describe('"Is this you?"', () => {
     for (const c of [invited, found]) expect((await admin.post(`/api/admin/users/${await sub(c)}/link`, { unlink: true })).status).toBe(200);
     for (const c of [invited, found]) expect((await c.post('/api/auth/refresh')).status).toBe(200);
     await declined.post('/api/setup/identity/request', { name: 'Hal Thorne', relation: 'A cousin.' });
-    const [request] = (await admin.get('/api/admin/identity')).body.requests;
+    const request = (await admin.get('/api/admin/identity')).body.requests.find((r: { email: string }) => r.email === 'hal@family.test');
     expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'decline' })).status).toBe(200);
 
+    // the one who had linked themselves is told, and asked how they are related: a request of theirs is with the administrators
+    expect((await found.get('/api/setup')).body.identity).toMatchObject({ mode: 'waiting', request: { kind: 'request', details: { notThem: { name: 'Lee Alder' } } } });
+    for (const c of [invited, declined]) expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true, askOnly: true });
     for (const c of [invited, found, declined]) {
-      expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true, askOnly: true });
       // the search says nothing of who is in the record, by name alone or by name and year
       for (const [name, born] of [['Uma Alder', '1980'], ['Bea Alder', '1975'], ['Nobody Atall', '1980']]) {
         const r = await find(c, name, born);
@@ -724,7 +726,7 @@ describe('the research question in the setup', () => {
     expect((await uma.get('/api/me')).body.user).toMatchObject({ setup: 'done', researchConsent: true });
   });
 
-  it('an account waiting for an administrator (a group link\'s claim) is asked meanwhile, and a yes opens nothing before it is linked', async () => {
+  it('an account waiting for an administrator is asked meanwhile, and a yes opens nothing before it is linked', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
     const { code } = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 7, maxUses: 3 }, 'fixture-admin', t.now());
@@ -732,10 +734,7 @@ describe('the research question in the setup', () => {
     expect((await c.post('/api/auth/register', { email: 'cous@family.test', password: PASSWORD, givenName: 'Cous', familyName: 'In', inviteCode: code })).status).toBe(200);
     expect((await c.post('/api/auth/confirm', { email: 'cous@family.test', code: t.auth.lastCode('cous@family.test'), password: PASSWORD })).status).toBe(200);
     expect((await signIn(t, c, 'cous@family.test')).status).toBe(200);
-    const found = (await c.post('/api/setup/identity/search', { name: 'Lee Alder', born: '1980' })).body.candidates;
-    if (!found.length) await admin.patch('/api/admin/people/lee', { fields: { born: { d: '1980' } } });
-    const again = found.length ? found : (await c.post('/api/setup/identity/search', { name: 'Lee Alder', born: '1980' })).body.candidates;
-    const held = (await c.post('/api/setup/identity/claim', { ref: again[0].ref })).body;
+    const held = (await c.post('/api/setup/identity/request', { name: 'Cous In', relation: 'A cousin of Bea' })).body;
     expect(held).toMatchObject({ settled: false, state: 'details', identity: { mode: 'waiting' } });
     expect(ids({ body: held } as Reply)).toContain('research:todo');
     expect((await c.post('/api/setup/step', { step: 'details', action: 'done' })).body.state).toBe('research');
@@ -745,10 +744,10 @@ describe('the research question in the setup', () => {
     expect((await c.patch('/api/me', { givenName: 'Cousin' })).status).toBe(200);
     expect(await account(t, 'cous@family.test')).toMatchObject({ research_consent: true });
     expect(await t.app.deps.profiles.consents()).toEqual([]);
-    // approved: linked and settled, at the step they had come to
+    // added: linked and settled, at the step they had come to
     const req = (await admin.get('/api/admin/identity')).body.requests[0];
-    expect((await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve' })).status).toBe(200);
+    expect((await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve', person: { name: 'Cous In' } })).status).toBe(200);
     expect((await c.get('/api/setup')).body.state).toBe('picture');
-    expect((await t.app.deps.profiles.consents()).map((x) => x.personId)).toEqual(['lee']);
+    expect((await t.app.deps.profiles.consents()).map((x) => x.personId)).toEqual(['cous-in']);
   });
 });

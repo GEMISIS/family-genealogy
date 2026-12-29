@@ -26,7 +26,8 @@ import { HELP_DAYS, makeHelpLink } from '../core/sign-in-help';
 import { endIdTokens } from '../core/session';
 import { SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT } from '../core/snapshot';
 import { search } from '../core/tree';
-import { intParam, isSub } from '../core/validate';
+import { SetupError } from '../core/setup';
+import { intParam, isPlainObject, isSub } from '../core/validate';
 import { PICTURES_DEFAULT_LIMIT, PICTURES_MAX_LIMIT } from '../core/pictures';
 import type { HttpReq, HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
@@ -50,6 +51,7 @@ async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
   } catch (e) {
     if (e instanceof AccessError) return e.code === 'not_found' ? error(404, 'not_found') : error(e.status, e.code, e.message);
     if (e instanceof AdminError) return error(e.status, e.code, e.message);
+    if (e instanceof SetupError) return json(e.status, { error: e.code, message: e.message, ...e.extra });
     throw e;
   }
 }
@@ -187,16 +189,23 @@ export const adminRoutes: Route[] = [
   //   {unlink: true}       (or the older {confirm: false}) takes the person away: the account is
   //                        unlinked, its research consent is off, and it sees no family data.
   //   {confirm: true}      a link the member made themselves becomes an administrator's.
+  //   {add: {person: {name, …}, parents?: [ids], allowDuplicate?: true}, personId}
+  //                        a member who linked themselves to `personId` is somebody the record does not have: adds them and
+  //                        moves the link (`409 namesake_exists` {candidates} as for a request to be added).
+  // `personId` (with set: `from`) is who the page showed the account linked to, and `unconfirmed: true` that the link was
+  // the member's own: `409 link_changed` when it is not so any more. Taken from such a link, all they added that no
+  // administrator has approved goes with them, and `left` says what stays: {personId, approved, changes}.
   adminOnly('POST', '/api/admin/users/:sub/link', ({ req, params, user, deps }) =>
     answering(async () => {
       const body = readJsonBody(req);
       if (body.set !== undefined) {
         if (body.confirm !== undefined || body.unlink !== undefined || body.personId !== undefined) return error(400, 'invalid_input', 'Send one of set, unlink or confirm.');
-        return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { set: body.set, livingConfirmed: body.livingConfirmed })) });
+        return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { set: body.set, livingConfirmed: body.livingConfirmed, from: body.from, unconfirmed: body.unconfirmed === true })) });
       }
+      if (isPlainObject(body.add)) return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { add: body.add, personId: body.personId })) });
       const unlink = body.unlink === true || body.confirm === false;
       if (!unlink && body.confirm !== true) return error(400, 'invalid_input', 'Send one of set, unlink or confirm.');
-      return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { ...(unlink ? { unlink: true as const } : { confirm: true as const }), personId: body.personId })) });
+      return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { ...(unlink ? { unlink: true as const, unconfirmed: body.unconfirmed === true } : { confirm: true as const }), personId: body.personId })) });
     }),
   ),
 

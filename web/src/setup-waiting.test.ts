@@ -1,5 +1,5 @@
-/* npx tsx --test web/src/setup-waiting.test.ts   (somebody who waits for an administrator: the setup goes on, the page
-   after its last step, "not them", and what the administrator sees and presses)
+/* npx tsx --test web/src/setup-waiting.test.ts   ("This is me" lets them in; somebody who waits for an administrator: the setup
+   goes on, the page after its last step, "not them"; and what the administrator sees and presses)
 
    The pages are the app's own (setup.ts, story.ts, admin-accounts.ts), in the small page of test-dom.ts; the server is a
    few answers of the shapes the API gives (services/api/test/waiting-setup.test.ts has the API's own side). Everybody is invented. */
@@ -48,31 +48,64 @@ const STORY = { personId: 'waiting x', events: [], pictures: [], contribution: n
 
 beforeEach(() => {
   asked.length = 0;
+  page.el('dlg-ok').textContent = ''; /* what the last dialog of the test before said */
   st.user = { sub: 'u1', email: 'rowan@family.test', givenName: 'Rowan', familyName: 'Linden', birthSurname: '', personId: null, linkStatus: 'none', isAdmin: false, unlinked: true, settled: false, setup: 'confirm-identity' };
   server = { 'GET /api/me/story': STORY, 'GET /api/admin/names': { people: [], pictures: [], branches: [] } };
 });
 
-test('having said who they are, they are on the second step, not at a dead end', async () => {
-  server['GET /api/setup'] = { ...waits('confirm-identity'), identity: { mode: 'find', approvalFirst: true } };
+/** The same once they are in as somebody, whom no administrator has confirmed. */
+const isIn = (state: string): Json => ({ ...waits(state), settled: true, identity: { mode: 'settled' } });
+const letIn = (): void => { A.settle = () => { st.user = { ...st.user, personId: 'bea', linkStatus: 'pending', settled: true, unlinked: undefined }; return Promise.resolve(); }; };
+
+test('having said who they are, they are in: the second step, and the way to the record', async () => {
+  server['GET /api/setup'] = { ...waits('confirm-identity'), identity: { mode: 'find' } };
   server['POST /api/setup/identity/search'] = { candidates: [{ ref: 'ref-1', name: 'Bea Alder', birthYear: 1975, parents: ['Gus Alder'] }], attemptsLeft: 5 };
-  server['POST /api/setup/identity/claim'] = waits('details');
+  server['POST /api/setup/identity/claim'] = { ...isIn('details'), selfContributions: 'publish-then-review' };
+  letIn();
   v.setup(1); await settle();
   page.el('su-name').value = 'Bea Alder';
   page.el('su-born').value = '1975';
   await press('Look for me');
   assert.match(at(), /Bea Alder/);
   await press('This is me');
-  assert.match(page.text(page.el('dlg')), /Meanwhile, carry on/);
+  assert.match(page.text(page.el('dlg')), /The family record opens for you at once\. An administrator is told, and puts it right if it is wrong/);
   await press('Yes, this is me');
   assert.deepEqual(posts('/api/setup/identity/claim'), [{ ref: 'ref-1' }]);
   assert.match(at(), /Tell the family about yourself/);
-  assert.match(at(), /An administrator checks that you are Bea Alder/);
+  assert.match(at(), /You are in: the family record is open to you/);
+  assert.match(at(), /Leave the rest for later and open the family record/);
+  assert.doesNotMatch(at(), /opens as soon as|opens once|within a day/);
+  /* what they add waits, whatever the site does with a member's */
+  assert.match(at(), /to the rest of the family after an administrator approves it/);
   assert.equal(page.el('sn-given').value, 'Rowan');
   /* the step is one that can be done: it is saved, and the next one follows */
-  server['GET /api/setup'] = waits('research');
+  server['GET /api/setup'] = isIn('research');
   page.el('sn-form').fire('submit'); await settle();
   assert.deepEqual(posts('/api/setup/step'), [{ step: 'details', action: 'done' }]);
   assert.match(at(), /May relatives research your branch/);
+});
+
+test('whom they had chosen cannot be theirs any more: told kindly, nothing lost, and they look again', async () => {
+  for (const [fell, words] of [['taken', /You said you are Bea Alder\. That entry in the family tree has been linked to an account since, so please look for yourself again/], ['gone', /That entry is not in the family tree any more, so please look/]] as const) {
+    server['GET /api/setup'] = { ...waits('confirm-identity'), identity: { mode: 'find', added: { homes: 3, events: 0, pictures: 1 }, lastRequest: { ...CLAIM, status: 'declined', details: { ...CLAIM.details, fell } } } };
+    v.setup(1); await settle();
+    assert.match(at(), words);
+    assert.match(at(), /What you have added about yourself is kept: 3 homes and 1 picture/);
+    assert.doesNotMatch(at(), /could not confirm|declined/);
+    page.button('Look for me');
+  }
+});
+
+test('nobody in the tree matched them: an administrator has to add them first, and it says so', async () => {
+  const request = { ...CLAIM, id: 'r2', kind: 'request', details: { name: 'Rowan Linden', birthSurname: '', born: '', parents: '', spouse: '', relation: 'A cousin' } };
+  server['GET /api/setup'] = waits('details', { request, added: NONE });
+  v.setup(1); await settle();
+  assert.match(at(), /An administrator has to add you to the family tree before the family record opens/);
+  assert.match(at(), /Everything you enter is kept/);
+  server['GET /api/setup'] = waits('done', { request, added: { homes: 1, events: 0, pictures: 0 } });
+  v.setup(1); await settle();
+  assert.match(at(), /An administrator has to add you to the tree first/);
+  assert.match(at(), /nobody in the tree matched/);
 });
 
 test('after the last step: where things stand, three ways to add more, and "Check again"', async () => {
@@ -125,15 +158,58 @@ test('"not them": nothing is lost, and they are asked how they are related', asy
 
 /* ---------- the administrator's side ---------- */
 const REQUEST = { id: 'r2', sub: 'u1', email: 'rowan@family.test', kind: 'request', created: '2026-12-01T10:00:00Z', added: { homes: 1, events: 2, pictures: 1 }, candidates: [], details: { name: 'Rowan Linden', birthSurname: '', born: '1976', parents: 'Hal Voss', spouse: '', relation: 'A cousin' } };
-const queue = (requests: Json[]): Json => ({ selfConfirmed: [], requests, total: requests.length, more: null });
-async function identity(requests: Json[]): Promise<void> {
+const queue = (requests: Json[], selfConfirmed: Json[] = []): Json => ({ selfConfirmed, requests, total: requests.length, more: null });
+async function identity(requests: Json[], selfConfirmed: Json[] = []): Promise<void> {
   st.user = { ...st.user, sub: 'admin', isAdmin: true, settled: true, personId: 'mia' };
-  server['GET /api/admin/identity'] = queue(requests);
+  server['GET /api/admin/identity'] = queue(requests, selfConfirmed);
   v.adminIdentity(1); await settle();
 }
 const DECIDE = '/api/admin/identity/requests/r2/decision';
 
-test('a claim says what they have added, and is one tap: approve, or not them', async () => {
+const SELF = { sub: 'u1', email: 'rowan@family.test', name: 'Rowan Linden', personId: 'bea', personName: 'Bea Alder', since: '2026-12-01T10:00:00Z', birthYear: 1975, parents: ['Gus Alder'], added: { homes: 3, events: 0, pictures: 1, approved: 1 }, details: { name: 'Rowan Linden', birthSurname: '', born: '1976', parents: '' }, candidates: [] };
+const LINK = '/api/admin/users/u1/link';
+
+test('who linked themselves: who they say they are, how much they added, and yes in one tap', async () => {
+  await identity([], [SELF]);
+  assert.match(at(), /Rowan Linden \(rowan@family\.test\) says they are Bea Alder/);
+  assert.match(at(), /born 1975 · parents Gus Alder/);
+  assert.match(at(), /Has added 3 homes, 1 picture; 1 of them is approved already/);
+  assert.equal(page.el('idn-held').hidden, true);
+  server['POST ' + LINK] = { ok: true, personId: 'bea', linkStatus: 'confirmed' };
+  await press('Yes, that is them');
+  assert.deepEqual(posts(LINK), [{ confirm: true, personId: 'bea' }]);
+  assert.match(at(), /Rowan Linden is Bea Alder\./);
+});
+
+test('"Not them" asks once, says what happens, and what stays on the page', async () => {
+  await identity([], [SELF]);
+  server['POST ' + LINK] = { ok: true, personId: null, linkStatus: 'none', left: { personId: 'bea', approved: 1, changes: 2 } };
+  await press('Not them');
+  assert.match(page.text(page.el('dlg')), /The family record closes to them.*They keep everything/s);
+  page.el('dlg-ok').click(); await settle();
+  assert.deepEqual(posts(LINK), [{ unlink: true, personId: 'bea', unconfirmed: true }]);
+  assert.match(at(), /1 entry of theirs stays that an administrator had approved: remove it there if wrong\. And 2 changes they asked for there still wait/);
+});
+
+test('"They are someone else": added as a new person in one tap, or put on somebody in the tree', async () => {
+  await identity([], [SELF]);
+  await press('They are someone else');
+  assert.match(at(), /Who is Rowan Linden, if not Bea Alder\?/);
+  assert.throws(() => page.button('Decline'));
+  server['POST ' + LINK] = { ok: true, personId: 'rowan-linden', linkStatus: 'confirmed', left: { personId: 'bea', approved: 0, changes: 0 } };
+  await press('Add as a new person');
+  assert.deepEqual(posts(LINK), [{ add: { person: { name: 'Rowan Linden', sex: 'U', status: 'confirmed', born: { d: '1976' } } }, personId: 'bea' }]);
+  assert.match(at(), /Rowan Linden was added to the tree.*The family record is open to them/);
+
+  await identity([], [{ ...SELF, candidates: [{ personId: 'val', name: 'Val Linden', born: 1976, died: null, living: true, minor: false, parents: [], hasAccount: false, match: 'name-and-year' }] }]);
+  await press('They are someone else');
+  server['POST ' + LINK] = { status: 409, body: { error: 'link_changed', message: 'x' } };
+  await press('Link to this person');
+  assert.deepEqual(posts(LINK).at(-1), { set: 'val', from: 'bea', unconfirmed: true });
+  assert.match(at(), /That had been decided meanwhile/);
+});
+
+test('a claim that waits says what they have added, and is one tap: approve, or not them', async () => {
   const claim = { ...REQUEST, id: 'r1', kind: 'claim', details: CLAIM.details, claim: { personId: 'bea', name: 'Bea Alder', birthYear: 1975, parents: ['Gus Alder'], hasAccount: false } };
   await identity([claim]);
   assert.match(at(), /rowan@family\.test says they are Bea Alder/);
