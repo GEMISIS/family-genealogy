@@ -98,11 +98,11 @@ export const STORY_PICTURES_HELP = `A picture the record does not have goes in \
 export const STORY_PICTURES = (where: string): Record<string, unknown> => ({
   type: 'array',
   maxItems: MAX_WEB_FILES,
-  description: `New pictures ${where} shows, by their web address, each written \`![caption](upload:<ref>)\` there. They wait with it.`,
+  description: `New pictures ${where} shows as \`![caption](upload:<ref>)\`.`,
   items: {
     type: 'object',
     properties: {
-      ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: 'What the text shows it by.' },
+      ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: 'Its name in the text.' },
       ...PICTURE_PROPERTIES(),
     },
     required: ['ref', 'url', 'caption', 'page', 'credit'],
@@ -111,13 +111,13 @@ export const STORY_PICTURES = (where: string): Record<string, unknown> => ({
 });
 function PICTURE_PROPERTIES(): Record<string, unknown> {
   return {
-    url: { type: 'string', maxLength: MAX_ADDRESS, description: `The https address of the image file itself (JPEG, PNG or TIFF, at most ${MB} MB), not of a page that shows it.` },
+    url: { type: 'string', maxLength: MAX_ADDRESS, description: 'The image file itself (https; JPEG, PNG, TIFF), not a page.' },
     caption: { type: 'string', minLength: 3, maxLength: 400, description: 'What it shows.' },
     page: { type: 'string', maxLength: 2000, description: 'The web page it was found on.' },
-    credit: { type: 'string', minLength: 3, maxLength: 300, description: 'Who made or holds it, and on what terms.' },
-    date: { type: 'string', maxLength: 80, description: 'When it was made, as far as known ("about 1890").' },
-    place: { type: 'string', maxLength: 120, description: 'The town or village it shows.' },
-    people: PEOPLE_IDS(30, 'The ids of the people in it.'),
+    credit: { type: 'string', minLength: 3, maxLength: 300, description: 'Whose it is, on what terms.' },
+    date: { type: 'string', maxLength: 80, description: '"about 1890"' },
+    place: { type: 'string', maxLength: 120, description: 'Town or village.' },
+    people: PEOPLE_IDS(30, 'Ids of who is in it.'),
   };
 }
 
@@ -160,12 +160,12 @@ export const SCANS_HELP = `\`scans\` are scans of the document by their web addr
 export const SCANS = {
   type: 'array',
   maxItems: MAX_WEB_FILES,
-  description: `Scans of the document, by their web address, in the order of its pages. At most ${MAX_WEB_FILES} files a call.`,
+  description: 'Scans of the document on the web, in page order.',
   items: {
     type: 'object',
     properties: {
-      url: { type: 'string', maxLength: MAX_ADDRESS, description: `The https address of the file itself (JPEG, PNG, TIFF or PDF, at most ${MB} MB), not of a page that shows it.` },
-      description: { type: 'string', minLength: 3, maxLength: 80, description: 'What it is, in a few words ("Marlow register 1850 page 12"). It becomes the file\'s name.' },
+      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'The file itself (https; JPEG, PNG, TIFF, PDF), not a page.' },
+      description: { type: 'string', minLength: 3, maxLength: 80, description: '"Marlow register 1850 page 12"' },
     },
     required: ['url', 'description'],
     additionalProperties: false,

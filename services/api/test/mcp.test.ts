@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { BRANCH_CLOSED_MESSAGE } from '../src/core/research';
+import { HELP } from '../src/mcp/help';
 import { INSTRUCTIONS } from '../src/mcp/protocol';
 import { TOOLS, TOOL_BY_NAME } from '../src/mcp/tools';
 import type { Reply, TestApp } from './fixtures';
@@ -13,6 +14,7 @@ import { Client, ORIGIN, claim, fixtureRaw, goodSources, inviteFor, makeApp, sig
 const MODERN = '2026-07-28';
 const TOOL_NAMES = [
   'get_guidelines',
+  'get_help',
   'search_people',
   'get_person',
   'get_person_records',
@@ -53,6 +55,13 @@ const TOOL_NAMES = [
 ];
 const WRITE_TOOLS = ['update_person', 'add_person', 'propose_story', 'update_story', 'pitch_story', 'propose_journey', 'take_action', 'report_action', 'report_recheck', 'report_search'];
 const CHALLENGE = `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mcp"`;
+
+/** What an assistant has read by the time it calls a tool: its description, and the topic it is sent to. */
+const told = (name: string, topic: string): string => {
+  const { description } = TOOL_BY_NAME.get(name)!;
+  expect(description, name).toContain(`get_help {"topic": "${topic}"}`);
+  return `${description}\n${HELP[topic]!.text}`;
+};
 
 interface World {
   t: TestApp;
@@ -316,7 +325,7 @@ describe('protocol: the initialize handshake (2025-11-25 and earlier)', () => {
         instructions: INSTRUCTIONS,
       },
     });
-    for (const phrase of ['private family-history record', 'cite the source numbers', 'Never present a lead', 'is refused without one', 'until an administrator of the site approves it', 'get_research_scope', 'published obituaries, public records and what the family supplies', 'street addresses, phone numbers']) {
+    for (const phrase of ['private family-history record', 'cite source numbers', 'Never present a `lead`', 'is refused without one', 'waits for review and changes nothing until somebody agrees', 'get_research_scope', 'published obituaries, public records and what the family supplies', 'street addresses, phone numbers']) {
       expect(INSTRUCTIONS, phrase).toContain(phrase);
     }
     // generic on purpose: no site title, no names
@@ -414,7 +423,7 @@ describe('protocol: stateless requests (2026-07-28)', () => {
 
   it('states the rules of update_person and add_person plainly', async () => {
     for (const name of ['update_person', 'add_person']) {
-      const description = TOOLS.find((t) => t.name === name)!.description;
+      const description = told(name, name);
       for (const phrase of [
         'Every piece has its own `sources`',
         'a person outside the direct lines and the opened branches is refused (branch_closed), administrators included',
@@ -714,8 +723,8 @@ describe('tools', () => {
 
   it('propose_story: a draft waits for an administrator, who publishes it', async () => {
     const w = await world(fixtureRaw(), true);
-    const description = TOOLS.find((t) => t.name === 'propose_story')!.description;
-    for (const phrase of ['THIS DOES NOT PUBLISH ANYTHING', '`## ` a heading', '`> ` a quote', '![caption](picture:<picture id>)', '::person <person id>', '::place <place-to-visit id>', '::journey <journey id>', '[words](person:<person id>)', '[^12]', 'Sources are required', 'never street addresses']) {
+    const description = told('propose_story', 'stories');
+    for (const phrase of ['Nothing is published by this tool', '`## ` a heading', '`> ` a quote', '![caption](picture:<picture id>)', '::person <person id>', '::place <place-to-visit id>', '::journey <journey id>', '[words](person:<person id>)', '[^12]', 'Sources are required', 'never street addresses']) {
       expect(description, phrase).toContain(phrase);
     }
     const markdown = [
@@ -767,7 +776,7 @@ describe('tools', () => {
     expect(one).toMatchObject({ vessel: 'SS Marlow', summary: 'Abe took his household across.', stops: [{ place: 'Cork, Ireland', date: '3 Mar 1885' }], people: [{ id: 'abe', name: 'Abe Alder', role: 'head', age: '25' }, { id: 'val', role: 'traveller' }], sources: [{ n: 2, title: 'Census return', files: 0 }] });
     expect((await tool(w, 'get_journey', { id: 'nothing' })).isError).toBe(true);
 
-    const description = TOOLS.find((t) => t.name === 'propose_journey')!.description;
+    const description = told('propose_journey', 'journeys');
     for (const phrase of ['THIS DOES NOT CHANGE THE RECORD', 'Sources are required', 'never street addresses', 'research scope', '"people"', '"stops"', 'head | born-on-the-way']) expect(description.replace('traveller | ', ''), phrase).toContain(phrase);
     const journey = { title: 'Ned moves to York', kind: 'relocation', from: 'Leeds, England', to: 'York, England', depart: '1946', means: 'rail', people: [{ id: 'ned' }], src: [2] };
     expect((await tool(w, 'propose_journey', { journey, summary: 'Ned moved to York', sources: [] })).isError).toBe(true);
@@ -1104,18 +1113,19 @@ describe('tools for the pages beyond the tree', () => {
       expect(d, name).toContain('useful and expected');
       expect(d, name).toMatch(/[Ss]till nothing/);
     }
-    const rep = TOOLS.find((t) => t.name === 'report_recheck')!.description;
-    for (const phrase of ['THIS DOES NOT CHANGE THE RECORD', 'Sources are required', 'do not try to get past a login or a human check', 'a parent known only by surname and place is a lead']) expect(rep, phrase).toContain(phrase);
+    const rep = told('report_recheck', 'walls');
+    for (const phrase of ['THIS DOES NOT CHANGE THE RECORD', 'Sources are required', 'o not try to get past a login or a human check', 'a parent known only by surname and place is a lead']) expect(rep, phrase).toContain(phrase);
     expect(TOOLS.find((t) => t.name === 'get_wall')!.description).toContain('every one is only a lead');
-    for (const phrase of ['Where the trail stops', '"still nothing" is a good answer', 'Candidates in a wall\'s file are leads, never parents']) expect(INSTRUCTIONS, phrase).toContain(phrase);
+    for (const phrase of ['Where the trail stops', '"Still nothing" is a good answer']) expect(INSTRUCTIONS, phrase).toContain(phrase);
+    expect(rep).toContain('Candidates in a wall\'s file are leads, never parents');
   });
 
   it('says plainly which kinds an assistant can do and that reports wait for an administrator', async () => {
-    const list = TOOLS.find((t) => t.name === 'list_actions')!.description;
+    const list = `${TOOL_BY_NAME.get('list_actions')!.description}\n${HELP.actions!.text}`;
     for (const phrase of ['"free-online-retry"', 'an assistant can do this itself', 'need the person', 'must not claim to have done them']) expect(list, phrase).toContain(phrase);
-    const rep = TOOLS.find((t) => t.name === 'report_action')!.description;
-    for (const phrase of ['THIS DOES NOT CHANGE THE RECORD', 'waits in the queue until an administrator of the site has reviewed and approved it', 'Sources are required', 'the report is refused', 'Report only what was actually done and seen']) expect(rep, phrase).toContain(phrase);
-    for (const phrase of ['Help wanted', 'Never report something as done that was not done', 'waits for an administrator']) expect(INSTRUCTIONS, phrase).toContain(phrase);
+    const rep = told('report_action', 'actions');
+    for (const phrase of ['THIS DOES NOT CHANGE THE RECORD', 'it waits until an administrator of the site has approved it', 'Sources are required', 'the report is refused', 'Report only what was actually done and seen']) expect(rep, phrase).toContain(phrase);
+    for (const phrase of ['Help wanted', 'Never report something as done that was not done', 'waits for review']) expect(INSTRUCTIONS, phrase).toContain(phrase);
   });
 });
 

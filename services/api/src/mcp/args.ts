@@ -14,7 +14,7 @@ import type { Snapshot } from '../core/snapshot';
 import type { TreeIndex } from '../core/tree';
 import { fold, queryWords, squash, textMatches } from '../core/tree';
 import { isId } from '../core/validate';
-import type { ToolDefinition } from './shared';
+import type { ToolContext, ToolDefinition } from './shared';
 import { REQUEST_ID, once } from './once';
 import { ToolError, only } from './shared';
 
@@ -205,6 +205,21 @@ export function fitting(args: Record<string, unknown>, schema: Property): void {
   object(args, schema, '', 0);
 }
 
+/** Refusals that no help would put right: the call was well written, and something else stands in its way. Every other names the topic. */
+export const NOT_THE_CALL = new Set(['branch_closed', 'too_many_sets', 'too_many_changes', 'too_many_pending', 'too_many_uploads', 'too_many_searches', 'being_updated', 'already_pending', 'nothing_changes', 'changed_since', 'set_changed', 'in_progress', 'request_id_used', 'outcome_unknown', 'set_closed']);
+/** What is wrong with a source has a topic of its own beside the tool's. */
+const ABOUT_SOURCES = new Set(['source_required', 'invalid_source', 'told_before_their_time']);
+
+/** The same refusal with the topic of `get_help` that says how the call is written: a client that never read it learns of it here. */
+function pointing(tool: ToolDefinition, e: ToolError): ToolError {
+  const { help } = tool;
+  if (!help) return e;
+  const faults = (e.faults ?? [{ code: e.code, at: e.argument }]).filter((f) => !NOT_THE_CALL.has(f.code));
+  const topics = [...new Set(faults.flatMap((f) => [f.topic ?? (typeof help === 'string' ? help : help(f)), ...(ABOUT_SOURCES.has(f.code) ? ['sources'] : [])]))];
+  if (!topics.length) return e;
+  return new ToolError(`${e.message}\nHow this is written: get_help ${topics.map((t) => `{"topic": "${t}"}`).join(' and ')}.`, { code: e.code, argument: e.argument, faults: e.faults });
+}
+
 /**
  * The tool as it is called. A read tool's arguments are read leniently, and what was read differently is said in the
  * answer; then whatever the tool, they have to fit its schema before it runs.
@@ -215,15 +230,22 @@ export function asCalled(tool: ToolDefinition): ToolDefinition {
     ...tool,
     inputSchema,
     async run(sent, ctx) {
-      const { args, notes } = tool.readOnly ? normalizeArgs(sent, tool) : { args: sent, notes: [] };
-      fitting(args, inputSchema as Property);
-      if (!tool.readOnly) return tool.once ? once(ctx, tool.name, args, (rest) => tool.run(rest, ctx)) : tool.run(args, ctx);
-      const said: string[] = [];
-      const out = await tool.run(args, { ...ctx, note: (s: string) => said.push(s) } as typeof ctx);
-      const all = [...notes, ...said];
-      return all.length ? { ...out, argumentNotes: all } : out;
+      try {
+        return await called(sent, ctx);
+      } catch (e) {
+        throw e instanceof ToolError ? pointing(tool, e) : e;
+      }
     },
   };
+  async function called(sent: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>> {
+    const { args, notes } = tool.readOnly ? normalizeArgs(sent, tool) : { args: sent, notes: [] };
+    fitting(args, inputSchema as Property);
+    if (!tool.readOnly) return tool.once ? once(ctx, tool.name, args, (rest) => tool.run(rest, ctx)) : tool.run(args, ctx);
+    const said: string[] = [];
+    const out = await tool.run(args, { ...ctx, note: (s: string) => said.push(s) } as typeof ctx);
+    const all = [...notes, ...said];
+    return all.length ? { ...out, argumentNotes: all } : out;
+  }
 }
 
 /** Says, in the answer, how an argument was understood (only inside a read tool wrapped by `asCalled`). */

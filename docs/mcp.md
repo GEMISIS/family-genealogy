@@ -24,6 +24,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | Tool | What it does |
 |---|---|
 | `get_guidelines` | The house rules in under 500 words: what a good source is, how dates and places are written, living people, what gets declined, the steps, and the day's limits. An assistant reads it once before it sends anything. |
+| `get_help` | How to write a call, one topic at a time: the fields, the rules, the format of a story, examples (see "What an assistant reads, and when"). |
 | `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, nearest generation of your direct line first, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
 | `get_person` | One person's full profile: names, dates and places, the life story with its source marks, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites with the mark that cites it, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
 | `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
@@ -63,6 +64,38 @@ assistant, none of them changes the record. (An administrator's assistant can be
 
 Every person in a result comes with a link to their profile on the site. Lists are capped (for
 example 20 people per search, 200 per tree) and say `truncated: true` when there is more.
+
+### What an assistant reads, and when
+
+An assistant is given the server's instructions and the whole list of tools each time it connects, and every relative pays for
+that in every conversation. So they are short: what each tool is for, what it refuses that nobody would guess, and where the rest
+is. The rest is read once, when it is needed, with `get_help {"topic": …}`:
+
+| Topic | What it holds |
+|---|---|
+| `reading` | What the fields of the read tools mean: `status`, `rel`, `gen`, `side`, what each part of a profile is |
+| `research` | The steps, where research is allowed, the rules for everything that is sent, and what becomes of it |
+| `sources` | The kinds of source, each field, examples, and the warnings |
+| `update_person` | Every change to a page with its fields, what each cannot do without, new pictures, a whole example |
+| `records` | The structured `records` of `update_person` |
+| `add_person` | Somebody new: `relation`, and what happens with a namesake |
+| `stories` | The guide to stories, when a new version needs sources, the format, the marks, pictures |
+| `life_story` | The life story on a person's page |
+| `journeys` | The fields of a journey |
+| `actions` | Help wanted: which kinds an assistant can do, and how a report is written |
+| `walls` | Where the trail stops: the verdicts, the parts of a file, re-checks |
+| `searches` | Searches that found nothing, and what is weakest on a page |
+| `admin` | Review, accounts and invites, for an administrator's assistant |
+
+Without a topic it lists them. `get_guidelines` stays beside it: that is what a good finding is, this is how a call is written.
+
+The description of a tool that sends something names the topic to read before its first call. **An assistant that never reads it is told
+when it matters**: a refusal of a call that was not well written ends with the topic (`How this is written: get_help {"topic": "records"}.`),
+for each thing that is wrong with it. A refusal for another reason (a closed branch, a limit, something that waits already) does not.
+
+For whoever changes the tools: a topic is one entry of `HELP` in `services/api/src/mcp/help.ts`, and a tool's `help` names it. The tables of
+changes, entries and records are made from what the code checks. `npx tsx services/api/test/mcp-size.ts` prints what each tool
+costs, and `services/api/test/mcp-help.test.ts` fails when the list or the instructions grow past their budget.
 
 ### Whose family the words are about
 
@@ -145,15 +178,15 @@ What the site does with a source, by itself and without asking any other service
 - `dry_run: true`, on every tool that sends a finding, makes every check above and says what would be sent, refused or warned of. Nothing is sent, and
   pictures and scans are not fetched.
 - A refusal reads `Refused (code): what is wrong. Nothing was submitted. How to put it right.` Clients that read structured results find the same as
-  `refused: {code, argument, message}`. A limit says which it is, how much, and when there is room again.
+  `refused: {code, argument, message}`. A call that was not well written is told the topic of `get_help` to read. A limit says which it is, how much, and when there is room again.
 - `request_id`, a name the assistant chooses for a call, makes a call that is sent twice (no answer came, the client tried again) one change. It is
   remembered for a day, as a hash. A call that broke off is not repeated by itself: the assistant is told to look in `list_my_suggestions`.
 - An answer may carry `warnings`: `quote_not_found`, `address_not_checked`, `weak_source`, `replaces_sourced`, `uncited_passage`, `declined_before`.
 
 ### What a story is
 
-A story is not a person's page or the life story on it. Assistants are given this guide, in the
-server's instructions and in the tools that pitch and write (`STORY_GUIDE`):
+A story is not a person's page or the life story on it. Assistants are given this guide as the topic `stories` of
+`get_help`, which the instructions and the tools that pitch and write send them to (`STORY_GUIDE`):
 
 What a story is: a good read for its own sake (an event, a journey, a conflict, a mystery, a turning point, or a theme across several people), told start to finish. It does not have to be about one family member or one period. A person's life details (born, married, children, died) belong on that person's page and are not a story.
 
@@ -275,7 +308,7 @@ several pieces found together sent as one **set** that is reviewed as a before-a
    and the changes already waiting.
 2. `update_person` sends the set: a `summary` for the reviewer and the `changes`, each with its `sources`. The
    changes are the site's own (`fields`, `name-add`, `life-add`, `life-edit`, `connection-add`,
-   `journey-edit` and so on; the tool's description has the whole table). An edit names only what changes.
+   `journey-edit` and so on; `get_help {"topic": "update_person"}` has the whole table). An edit names only what changes.
    A name is changed in parts: `given` is the first name alone, `middle` the middle names in use now (a
    surname at birth kept as one included, "Ann Sedge"), `surname`, `suffix`, `nickname`; the name at birth
    is `birthMiddle` and `birthSurname`. `get_person` shows them under `names` (`middle`, `middleAtBirth`,

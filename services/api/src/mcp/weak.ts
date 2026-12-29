@@ -63,7 +63,7 @@ export const weakPointsTool: ToolDefinition = {
   name: 'list_weak_points',
   title: 'What is weakest on a person\'s page',
   readOnly: true,
-  description: 'The statements on one person\'s page that most need a source: none named, only an online tree, an index entry or somebody\'s word, a quotation that was not on its page, or records that disagree. The most important first, each with what kind of record would settle it, what was searched for it, and the update_person change that puts your source on it.',
+  description: 'The statements on one person\'s page that most need a source: none named, only an online tree, an index entry or somebody\'s word, a quotation that was not on its page, or records that disagree. The most important first, each with what kind of record would settle it, what was searched for it, and the update_person change that puts your source on it. More: get_help {"topic": "searches"}.',
   inputSchema: object(
     {
       id: PERSON_ID('Whose page.'),

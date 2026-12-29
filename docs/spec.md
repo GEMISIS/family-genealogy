@@ -719,6 +719,10 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `get_person_for_update {id, sections?, full?}` — the pieces of a page as `ProfileEditService.get` gives them, with their
   ids, sources, what a change does for this caller, and the changes waiting; about 15 kB, shortened when longer
 - `get_guidelines {}` — the house rules in under 500 words (`mcp/guidelines.ts`)
+- `get_help {topic?}` — how a call is written, by topic (`mcp/help.ts`: `{topic, text}`, or `{topics: {name: about}}` without one). The descriptions,
+  the schemas and `instructions` are read on every connection and are held to a budget (`test/mcp-help.test.ts`); tables, formats, the guide to
+  stories and examples are topics. A tool's `help` names its topic, and `asCalled` (`mcp/args.ts`) adds it to every refusal but those in
+  `NOT_THE_CALL` (a closed branch, a limit, a call sent twice, …), where the call itself was well written
 - `update_person {personId, summary, sources?, changes?, records?, dry_run?, request_id?}` — a set of `ProfileOp`s without `was`
   (`submitSet(…, {via: "mcp", asAdmin?, dryRun?})`), and structured records (`fact` suggestions) in the same set. A
   `life-edit` names only what changes. `picture-add` names the file by its web address, and a record may have
@@ -762,7 +766,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   proposal is a suggestion an administrator decides
 - `list_my_suggestions {}` — sets with what became of each piece, and single suggestions
   Server `instructions` tell the client: this is a private family record; cite source numbers; never
-  present leads as proven; suggestions need sources and are reviewed by an admin; check research scope first;
+  present leads as proven; suggestions need sources and are reviewed; check research scope first; where the help is;
   for living people and children use published obituaries, public records and what the family supplies, and
   never submit street addresses, phone numbers or material from people-search or social-media sites.
 
@@ -1351,7 +1355,7 @@ API surface for scope:
 - `GET /api/research/scope?personId=` → the same object; `GET /api/research/open` →
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
 - MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`
-  description states the rule so agents check scope before doing the research.
+  description and its topic state the rule so agents check scope before doing the research.
 - Who the consents open is worked out for everybody at once, for a record and a list of consents (`openedBy` in
   `core/tree.ts`), and each question is then a look: `list_under_researched` asks it of everybody it may list
   (`test/research-scope.test.ts` holds it to the rule as asked of one person at a time).
@@ -2145,7 +2149,7 @@ made on the family site. Dates written as `YYYY-MM-DD` are shown as written, not
 **MCP.** `list_actions`, `get_action` (with `scope`: whether each person it concerns is open for research),
 `take_action` (`release: true` hands it back), `report_action` (`deps.actions.report(..., {via:"mcp"})`: the same
 service, so sources are required and the scope rule holds; `attachments` are upload ids the family member made on
-the site, whose report form shows each file's reference). The descriptions and the server instructions say which
+the site, whose report form shows each file's reference). The descriptions and the topic `actions` of `get_help` say which
 kinds an assistant can do itself (`free-online-retry`; `sign-in-and-read` when its person is signed in), that
 every other kind needs the person, that nothing may be reported that was not done, and that every report waits
 for an administrator. An assistant cannot upload files, approve, set a status or edit an action.
@@ -2256,7 +2260,7 @@ matching help-wanted actions and the first records not yet searched) in place of
 block. The overview says how many lines end and how many are still open. Static mode: all of it, read-only.
 
 **MCP.** `list_walls`, `get_wall` (the file, with `scope`, the matching actions and the re-check reports) and
-`report_recheck` (`deps.walls.report(..., {via:"mcp"})`). The descriptions and the server instructions say that
+`report_recheck` (`deps.walls.report(..., {via:"mcp"})`). The descriptions and the topic `walls` of `get_help` say that
 re-running a wall's re-check items and reporting "still nothing" is useful and expected, that a search logged as
 "nothing" was made and must not be treated as untried, that candidates are leads and never parents, and that a
 login, payment or human-verification page is reported as `sign-in` or `blocked`, not worked around.

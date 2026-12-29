@@ -31,7 +31,7 @@ import { fold, queryWords, researchScope, searchText, squash, textMatches } from
 import { alternateField, hides, linkShown, partnershipShown } from '../db/hidden';
 import { note, resolvePerson } from './args';
 import { withStory } from './find';
-import { LOOK_FIRST, searchCount } from './searches';
+import { searchCount } from './searches';
 import { PERSON_ID, ToolError, object, profileUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 
@@ -402,25 +402,22 @@ export const UNDER_RESEARCHED_TOOL: ToolDefinition = {
   title: 'Find who needs more research',
   readOnly: true,
   description:
-    'Who to research next. "Under-researched" means the record on a person is thin for how much they matter: missing parents, dates or places, few or no sources, family links with no source, no life story or records, unproven or disputed facts, open help-wanted steps. People are ranked so that direct ancestors with findable records come first; an end of line already searched hard ranks lower. ' +
-    'By default it looks at the relatives of the family member you act for, skips the living, and lists only people you may send suggestions about. ' +
-    'Each row says why the person is listed (`reasons`, `alsoMissing`), what they are to the person ranked from (`relation`, left out when not connected), what the record does have (`known`) and what to call next (`next`). A status of "lead" or "probable" is not proven: say so. ' +
-    'After choosing someone, call get_person (its `gaps` list everything missing) and get_person_records before searching anywhere else; list_weak_points names each statement that needs a source. ' +
-    LOOK_FIRST,
+    'Who to research next: people whose record is thin for how much they matter (missing parents, dates or places, few sources, links with none, no life story), direct ancestors with findable records first. By default the relatives of the family member you act for, not the living, and only people open for research. ' +
+    'Each row has the `reasons`, what is `known` and the `next` call. A status of "lead" or "probable" is not proven: say so. Then get_person, whose `searchedBefore` says where not to look again, and list_weak_points.',
   inputSchema: object({
-    of: PERSON_ID('Rank within this person\'s family (a full name is read too). Default: the person linked to this account, else the whole record.'),
-    relation: { type: 'string', enum: ['ancestors', 'descendants', 'all'], description: 'Which side of that person\'s tree. Default ancestors.' },
-    direct_only: { type: 'boolean', description: 'true: only direct ancestors or descendants, no brothers, sisters, cousins or spouses. Default true when `of` is given.' },
-    branch: { type: 'string', maxLength: 80, description: 'Only this branch (id or name, see list_branches).' },
-    surname: { type: 'string', maxLength: 80, description: 'Only this surname, now or at birth.' },
-    born_after: { type: 'integer', minimum: 0, maximum: 2100, description: 'Only people born in or after this year.' },
-    born_before: { type: 'integer', minimum: 0, maximum: 2100, description: 'Only people born in or before this year.' },
-    place: { type: 'string', maxLength: 80, description: 'Only people whose birth, death, burial or home places hold these words.' },
-    missing: { type: 'array', maxItems: THIN_CODES.length, items: { type: 'string', enum: [...THIN_CODES] }, description: 'Only people with ALL of these reasons, for example ["parents","death-date"]. "birth-date" also covers a date that is only a year or an estimate.' },
-    in_scope_only: { type: 'boolean', description: 'Default true: only people open for research. false lists everyone; do not research a row with inScope false.' },
-    include_living: { type: 'boolean', description: 'Default false: living people are left out.' },
-    limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `How many to return. Default ${DEFAULT_LIMIT}, at most ${MAX_LIMIT}.` },
-    offset: { type: 'integer', minimum: 0, description: 'Skip this many. Default 0.' },
+    of: PERSON_ID('Rank within this person\'s family. Default: the member you act for.'),
+    relation: { type: 'string', enum: ['ancestors', 'descendants', 'all'], description: 'Default ancestors.' },
+    direct_only: { type: 'boolean', description: 'No siblings, cousins or spouses. Default true with `of`.' },
+    branch: { type: 'string', maxLength: 80, description: 'Id or name (list_branches).' },
+    surname: { type: 'string', maxLength: 80, description: 'Now or at birth.' },
+    born_after: { type: 'integer', minimum: 0, maximum: 2100, description: 'Year.' },
+    born_before: { type: 'integer', minimum: 0, maximum: 2100, description: 'Year.' },
+    place: { type: 'string', maxLength: 80, description: 'Words of a birth, death, burial or home place.' },
+    missing: { type: 'array', maxItems: THIN_CODES.length, items: { type: 'string', enum: [...THIN_CODES] }, description: 'Only people with ALL of these. "birth-date" covers an estimate too.' },
+    in_scope_only: { type: 'boolean', description: 'Default true. With false, do not research a row with inScope false.' },
+    include_living: { type: 'boolean', description: 'Default false.' },
+    limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Default ${DEFAULT_LIMIT}.` },
+    offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
   }),
   otherNames: SYNONYMS,
   otherWords: { missing: codeOf },

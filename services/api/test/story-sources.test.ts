@@ -13,6 +13,7 @@ import { importWorkspace } from '../src/db/importer';
 import { SCHEMA_DIR, migrate, readMigrations } from '../src/db/migrate';
 import { PgliteDb } from '../src/db/pglite';
 import { loadChapter, storyVersion } from '../src/db/story-writer';
+import { HELP } from '../src/mcp/help';
 import { TOOL_BY_NAME } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
 import { Client, fixtureRaw, inviteFor, makeApp, reimport, signInAdmin, signUpRelative, asAssistant } from './fixtures';
@@ -245,8 +246,9 @@ describe('a member\'s story with new sources', () => {
 describe('the assistants\' tools', () => {
   it('say how marks are written once, for the tools that write', () => {
     for (const phrase of ['`[^12]` is source number 12 of the record', '[^mill-deed]', '"ref": "mill-deed"']) {
-      expect(TOOL_BY_NAME.get('propose_story')!.description.split(phrase)).toHaveLength(2);
-      expect(TOOL_BY_NAME.get('update_story')!.description).not.toContain(phrase);
+      // (in what they read before they write, and not in the descriptions, which every assistant is given)
+      expect(HELP.stories!.text, phrase).toContain(phrase);
+      for (const name of ['propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description).toContain('get_help {"topic": "stories"}');
     }
   });
 
