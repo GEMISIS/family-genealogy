@@ -13,6 +13,7 @@ import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn 
 import { approveFirst } from './hand.ts';
 import { connectHtml, rightSwitch, wireConnect, wireRight } from './account-connect.ts';
 import { changeCard, profileOf } from './change-card.ts';
+import { howHtml } from './source-check.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
 import { againOf } from './send-dialog.ts';
@@ -754,6 +755,7 @@ A.suggestionBody = (s) => {
   const now = s.replaces ? { kind: s.kind, proposed: { journey: s.replaces, fact: s.replaces } } : null;
   const structured = drawn && now ? '<p class="fam-label">It changes this, as it is in the record now</p>' + (journeyDraftHtml(now) || factDraftHtml(now)) + '<p class="fam-label">As it would be</p>' + drawn : drawn;
   if (structured) { delete fields.journey; delete fields.places; delete fields.fact; delete fields.replaced; }
+  delete fields.cited; /* said in words where it is reviewed (source-check.ts) */
   const prop = A.flat(fields);
   /* a report on a help-wanted action: the answers to what it asked for, instead of the same words run together */
   let report = s.actionId ? '<p class="note">Report on <a href="#help-' + esc(s.actionId) + '">' + esc(s.actionTitle || s.actionId) + '</a></p>' + ((s.answers || []).length ? '<dl class="facts small answers">' + (s.answers || []).map((x) => { return '<dt>' + esc(x.item) + '</dt><dd>' + esc(x.answer) + '</dd>'; }).join('') + '</dl>' : '') : '';
@@ -764,7 +766,7 @@ A.suggestionBody = (s) => {
     idea + (draft ? '<div class="sto-draft" data-story-draft="' + esc(s.id) + '"></div>' : '') + structured +
     (prop.length ? '<dl class="facts small">' + prop.map((p) => { return '<dt>' + esc(p[0]) + '</dt><dd>' + esc(p[1]) + '</dd>'; }).join('') + '</dl>' : '') +
     /* a story shows its sources under its text, with their numbers */
-    (!draft && (s.sources || []).length ? '<p class="fam-label">Sources</p><ol class="sg-srcs">' + s.sources.map((x) => { const url = u.safeUrl(x.url); return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title || shortAddress(url, Infinity)) + '</a>' : esc(x.title || '')) + (x.citation ? '<span class="s">' + esc(x.citation) + '</span>' : '') + (url && x.title ? '<span class="s url">' + esc(shortAddress(url, Infinity)) + '</span>' : '') + (x.quote ? '<q>' + esc(x.quote) + '</q>' : '') + '</li>'; }).join('') + '</ol>' : '');
+    (!draft && (s.sources || []).length ? '<p class="fam-label">Sources</p><ol class="sg-srcs">' + s.sources.map((x) => { const url = u.safeUrl(x.url); return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title || shortAddress(url, Infinity)) + '</a>' : esc(x.title || '')) + (x.citation ? '<span class="s">' + esc(x.citation) + '</span>' : '') + (url && x.title ? '<span class="s url">' + esc(shortAddress(url, Infinity)) + '</span>' : '') + (x.quote ? '<q>' + esc(x.quote) + '</q>' : '') + howHtml(x) + '</li>'; }).join('') + '</ol>' : '');
 };
 A.personLink = (s) => {
   if (!s.personId) return '<span class="note">Not about one person</span>';

@@ -214,7 +214,7 @@ export async function withScans<T>(ctx: ToolContext, scans: unknown, own: unknow
   try {
     asked = readScans(scans);
   } catch (e) {
-    if (e instanceof ProfileError) throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
+    if (e instanceof ProfileError) throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`, { code: e.code, argument: 'scans' });
     throw e;
   }
   if (!asked.length) return run({});
@@ -222,7 +222,7 @@ export async function withScans<T>(ctx: ToolContext, scans: unknown, own: unknow
   let ids: string[] = [];
   const files = async (): Promise<unknown[]> => {
     const got = await ctx.deps.uploads.fetch(ctx.user, asked, Date.now() + FILES_MS);
-    if ('faults' in got) throw new ToolError(`Refused (invalid_file): nothing was submitted. ${got.faults.map((f) => `scans[${f.index}]: ${f.message}`).join(' ')}`);
+    if ('faults' in got) throw new ToolError(`Refused (invalid_file): nothing was submitted. ${got.faults.map((f) => `scans[${f.index}]: ${f.message}`).join(' ')}`, { code: 'invalid_file', argument: 'scans' });
     ids = got.ids;
     return [...(Array.isArray(own) ? own : own === undefined || own === null ? [] : [own]), ...ids];
   };

@@ -24,14 +24,12 @@ import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from 
 import { viewerOf } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import { searchSources } from '../core/snapshot';
-import { SuggestionError } from '../core/suggestions';
 import type { Relation, TreePerson } from '../core/tree';
 import { TREE_MAX_DOWN, TREE_MAX_UP, fold, relationship, squash, subtree } from '../core/tree';
 import { ACTION_KINDS, ACTION_STATUSES, ACTION_VALUES, SEARCH_RESULTS, WALL_VERDICTS } from '../core/types';
 import { listWalls } from '../core/walls';
 import type { SessionUser } from '../core/types';
 import { isId } from '../core/validate';
-import { MAX_ADDRESS } from '../core/web-files';
 import type { AppDeps } from '../deps';
 import { ADMIN_TOOLS } from './admin';
 import { asCalled, note, resolvePerson } from './args';
@@ -41,6 +39,8 @@ import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer
 import type { Section } from './person';
 import { PUBLISHED, getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
 import { SCANS, SCANS_HELP, withScans } from './web-files';
+import { DRY_RUN, DRY_SAID, FILE_OF_SCANS, SOURCES, refusal, sourcesOf, warnings } from './sources';
+import { guidelinesTool } from './guidelines';
 import { PEOPLE_IDS, PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { UNDER_RESEARCHED_TOOL } from './thin';
@@ -185,38 +185,13 @@ const ACTION_KIND_GUIDE =
   'Kinds: "free-online-retry" (a free web page to read again: an assistant can do this itself); "sign-in-and-read" (a record behind a free or paid sign-in: an assistant can do it only when the family member is signed in to that site in a browser the assistant is driving, or pastes what the page says); ' +
   '"order-online", "order-by-post", "subscription", "membership", "dna", "ask-family", "visit-in-person" and "phone-or-email" need the person: an assistant can explain the steps, draft the letter or the questions, and afterwards help write up what came back, but must not claim to have done them.';
 
-function refused(e: SuggestionError): never {
-  if (e.code === 'branch_closed') {
-    throw new ToolError(
-      `Refused (branch_closed): ${e.message} Nothing was submitted. Do not research this branch further and do not send this again. Tell the family member that research here has to be opened by someone in that branch; nobody, including administrators, can bypass this. list_open_branches shows where research is welcome.`,
-    );
-  }
-  throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
-}
-
-const SOURCES_SCHEMA: Record<string, unknown> = {
-  type: 'array',
-  minItems: 1,
-  maxItems: 20,
-  description: 'The evidence. At least one source must have a title and a url or a citation.',
-  items: {
-    type: 'object',
-    properties: {
-      title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
-      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'An http(s) link to the source.' },
-      citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
-      quote: { type: 'string', maxLength: 3000, description: 'The words in the source that support the claim.' },
-    },
-    required: ['title'],
-    additionalProperties: false,
-  },
-};
-
 // ---------------------------------------------------------------------------------------------
 // the tools
 // ---------------------------------------------------------------------------------------------
 
 const DEFINED: readonly ToolDefinition[] = [
+  guidelinesTool,
+
   {
     name: 'search_people',
     title: 'Search people',
@@ -739,12 +714,14 @@ const DEFINED: readonly ToolDefinition[] = [
     name: 'propose_journey',
     title: 'Propose a journey',
     readOnly: false,
+    sourced: { by: 'finding' },
+    once: true,
     description:
-      'Send a journey (an emigration, a move, a voyage, a military movement) to the family site in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "journey"; an administrator checks it, may edit it, and adds it or declines it. Say so to the user in plain words.\n' +
+      'Send a journey (an emigration, a move, a voyage, a military movement) to the family site in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "journey"; an administrator checks it, may edit it, and adds it or declines it. Say so to the user in plain words. The one exception: a family member who lets this assistant make changes without review; then it applies at once as their own change, and the answer says so.\n' +
       JOURNEY_FORMAT_HELP +
       '\n' +
       'The rules, which the server enforces:\n' +
-      '1. Sources are required. `sources` must hold at least one source with a `title` and either a `url` or a `citation` (the passenger list, the manifest, the land-entry record, the census pair that brackets a move). Put source numbers the record already has in `journey.src`.\n' +
+      '1. Sources are required: the passenger list, the manifest, the land-entry record, the census pair that brackets a move. One the record has already goes in `sources` by its number.\n' +
       '2. Everyone in `journey.people` must be a person in the record and in research scope: on a direct ancestral line, in a branch a family member has opened, or not attached to the living family\'s tree. Call get_research_scope first when unsure. If the server answers branch_closed, stop and tell the user why.\n' +
       '3. Places are towns or villages, never street addresses. Dates are given as the documents give them; leave out what is not known.\n' +
       `${SCANS_HELP}\n` +
@@ -756,31 +733,19 @@ const DEFINED: readonly ToolDefinition[] = [
         details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how sure the identification of the travellers is.' },
         set_id: { type: 'string', maxLength: 80, description: 'A set this family member sent with update_person in the last hour, of which something still waits: the journey joins it.' },
         scans: SCANS,
-        sources: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 20,
-          description: 'The evidence. At least one source must have a title and a url or a citation.',
-          items: {
-            type: 'object',
-            properties: {
-              title: { type: 'string', maxLength: 300 },
-              url: { type: 'string', maxLength: MAX_ADDRESS },
-              citation: { type: 'string', maxLength: 2000 },
-              quote: { type: 'string', maxLength: 3000 },
-            },
-            required: ['title'],
-            additionalProperties: false,
-          },
-        },
+        sources: SOURCES('The evidence.', { file: FILE_OF_SCANS }),
+        dry_run: DRY_RUN,
       },
       ['journey', 'summary', 'sources'],
     ),
     async run(args, ctx) {
       const batchId = text(args, 'set_id');
       try {
-        const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources: args.sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId, joins: true } : {}), ...how }));
+        const sources = sourcesOf(args.sources, 'sources', { scans: args.scans });
+        const dry = args.dry_run === true;
+        const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId, joins: true } : {}), ...how, ...(dry ? { dryRun: true } : {}) }));
         const j = (made.proposed?.journey ?? {}) as { title?: string; people?: unknown[] };
+        if (dry) return { dryRun: true, journey: j.title ?? '', travellers: Array.isArray(j.people) ? j.people.length : 0, outcome: ctx.user.assistantChanges ? 'applied at once' : 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
         return {
           id: made.id,
           status: made.status,
@@ -789,12 +754,11 @@ const DEFINED: readonly ToolDefinition[] = [
           journey: j.title ?? '',
           travellers: Array.isArray(j.people) ? j.people.length : 0,
           ...(made.attachments?.length ? { scans: made.attachments.length } : {}),
+          ...warnings(made.warnings),
           message: made.status === 'approved' ? PUBLISHED : 'The journey is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site.',
         };
       } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        if (e.code === 'branch_closed') throw new ToolError(`Refused (branch_closed): ${e.message} Nothing was submitted. Do not research this branch further and do not send this again.`);
-        throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
+        return refusal(e, ctx.deps.now(), e instanceof Error && 'code' in e && e.code === 'invalid_journey' ? 'journey' : undefined);
       }
     },
   },
@@ -804,7 +768,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List my suggestions',
     readOnly: true,
     description:
-      `What this family member has sent, on the site or through an assistant, and what became of it. \`sets\`: changes sent together (update_person), newest first, each with its summary, the page it is about, how many pieces were applied, wait or were declined, and every piece with its outcome and the reviewer's note. \`suggestions\`: what was sent on its own, with its status: "pending" (waiting), "approved" or "rejected", and the note when there is one. At most ${MY_SUGGESTIONS_MAX} suggestions are returned; \`truncated: true\` means there are older ones (\`setsTotal\` counts the sets). Check here before sending something again.`,
+      `What this family member has sent, on the site or through an assistant, and what became of it. \`sets\`: changes sent together (update_person), newest first, each with its summary, the page it is about, how many pieces were applied, wait or were declined, and every piece with its outcome. The \`note\` of a declined piece is the reviewer's reason: do not send the same again without something new. \`suggestions\`: what was sent on its own, with its status: "pending" (waiting), "approved" or "rejected", and the note when there is one. At most ${MY_SUGGESTIONS_MAX} suggestions are returned; \`truncated: true\` means there are older ones (\`setsTotal\` counts the sets). Check here before sending something again.`,
     inputSchema: object({}),
     async run(_args, ctx) {
       const all = (await ctx.deps.suggestions.listMine(ctx.user)).filter((s) => !s.setId);
@@ -1027,6 +991,7 @@ const DEFINED: readonly ToolDefinition[] = [
     name: 'take_action',
     title: 'Take a help-wanted action',
     readOnly: false,
+    sourced: { by: 'none', why: 'It says who does a task, and nothing about the family.' },
     description:
       'Marks an action as taken by the signed-in family member, so that two people do not order the same certificate. Do this only when the family member has said they will do it, or when it is a kind you can carry out yourself and are about to (`assistantCanDoIt` in list_actions). It changes nothing in the family record. One person holds an action at a time; if someone else has it you are told who. Pass `release: true` to hand it back.',
     inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'An action id from list_actions.' }, release: { type: 'boolean', description: 'true to hand the action back instead of taking it.' } }, ['id']),
@@ -1036,8 +1001,7 @@ const DEFINED: readonly ToolDefinition[] = [
         const a = args.release === true ? await ctx.deps.actions.release(ctx.user, id) : await ctx.deps.actions.take(ctx.user, id);
         return { ...actionBrief(ctx, a), message: args.release === true ? 'Handed back: the action is open for anyone again.' : 'Taken in the family member\'s name. When it is done, send what was found with report_action; the report waits for an administrator.' };
       } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        throw new ToolError(`Refused (${e.code}): ${e.message}`);
+        return refusal(e, ctx.deps.now(), 'id');
       }
     },
   },
@@ -1046,10 +1010,12 @@ const DEFINED: readonly ToolDefinition[] = [
     name: 'report_action',
     title: 'Report what was found on an action',
     readOnly: false,
+    sourced: { by: 'finding' },
+    once: true,
     description:
       'Send what came back from an action, in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD: the report is a suggestion that waits in the queue until an administrator of the site has reviewed and approved it. Say that plainly when you submit. ' +
       'The rules, which the server enforces as for every finding:\n' +
-      '1. Sources are required: `sources` needs at least one source with a `title` and a `url` or a full `citation` (for a certificate that came by post: the office, the certificate number and the date). Quote the words that matter.\n' +
+      '1. Sources are required (for a certificate that came by post, a `citation`: the office, the certificate number and the date). Quote the words that matter.\n' +
       '2. `answers` answer the action\'s `bringBack` items in order (see get_action); leave an item out by sending an empty string. Record names, dates and places exactly as written in the document, and say what could not be read. `details` is for anything else.\n' +
       '3. Research scope: the report is anchored on `personId`, which must be one of the people the action concerns (default: the first). If that person\'s branch is closed the report is refused; get_action shows `scope`.\n' +
       '4. Report only what was actually done and seen. Do not report an action of a kind you cannot carry out (ordering, visiting, telephoning, a DNA test, asking a relative) unless the family member did it and gave you the result.\n' +
@@ -1066,31 +1032,35 @@ const DEFINED: readonly ToolDefinition[] = [
           items: { type: 'string', maxLength: 3000 },
         },
         details: { type: 'string', maxLength: 6000, description: 'Anything else: how it was done, what was not found, how sure the reading is.' },
-        sources: SOURCES_SCHEMA,
+        sources: SOURCES('The evidence for what is reported.', { file: `${FILE_OF_SCANS} Or one of \`attachments\`, by its id.` }),
         attachments: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 80 }, description: 'Upload ids of files the family member attached on the site.' },
         scans: SCANS,
+        dry_run: DRY_RUN,
       },
       ['id', 'sources'],
     ),
     async run(args, ctx) {
       const id = text(args, 'id') ?? '';
-      const body: Record<string, unknown> = { answers: args.answers, details: args.details, sources: args.sources };
+      const dry = args.dry_run === true;
+      const body: Record<string, unknown> = { answers: args.answers, details: args.details };
       if (args.personId !== undefined && args.personId !== null) body.personId = args.personId;
       if (args.attachments !== undefined && args.attachments !== null) body.attachments = args.attachments;
       try {
-        const made = await withScans(ctx, args.scans, args.attachments, (how) => ctx.deps.actions.report(ctx.user, id, body, { via: 'mcp', ...how }));
+        body.sources = sourcesOf(args.sources, 'sources', { scans: args.scans, attached: args.attachments });
+        const made = await withScans(ctx, args.scans, args.attachments, (how) => ctx.deps.actions.report(ctx.user, id, body, { via: 'mcp', ...how, ...(dry ? { dryRun: true } : {}) }));
+        if (dry) return { dryRun: true, action: { id: made.action.id, title: made.action.title }, outcome: 'waits for an administrator', ...warnings(made.suggestion.warnings), message: DRY_SAID };
         return {
           id: made.suggestion.id,
           status: made.suggestion.status,
           action: { id: made.action.id, title: made.action.title, url: actionUrl(ctx.deps, made.action.id), status: made.action.state.status },
           person: made.suggestion.personId ? { id: made.suggestion.personId, name: made.suggestion.personName, url: profileUrl(ctx.deps, made.suggestion.personId) } : null,
           attachments: (made.suggestion.attachments ?? []).length,
+          ...warnings(made.suggestion.warnings),
           message:
             'The report is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site, or with list_my_suggestions.',
         };
       } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        return refused(e);
+        return refusal(e, ctx.deps.now());
       }
     },
   },
@@ -1193,12 +1163,14 @@ const DEFINED: readonly ToolDefinition[] = [
     name: 'report_recheck',
     title: 'Report the result of a re-check',
     readOnly: false,
+    sourced: { by: 'finding' },
+    once: true,
     description:
       'Send the result of looking again at an end of line, in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD: it is a suggestion that waits until an administrator of the site has reviewed and approved it, and research then logs it in the person\'s file. Say that plainly when you submit. ' +
       'Re-running a wall\'s `recheck` items and reporting "still nothing" is useful and expected: a dated note that a database was searched again and is still silent is exactly what these files are for, and it stops the next person repeating the search. Report every item you ran, one call each, whatever the result.\n' +
       '1. `item` is the number of the re-check item you ran (from get_wall); leave it out for a search that is not on the list, and describe it in `result`.\n' +
       '2. `outcome` is one of: "nothing" (searched, nothing new), "found" (something that bears on the person), "partial", "blocked" (the site refused), "sign-in" (it needs an account you do not have: do not try to get past a login or a human check), "not online". `result` says exactly what you searched (the terms, the pages) and what it showed.\n' +
-      '3. Sources are required, as for every suggestion: at least one with a `title` and a `url` or a full `citation`. For "nothing", the source is the database or page you searched, with the date.\n' +
+      '3. Sources are required. For "nothing", the source is the database or page you searched, `read` is "index", and `says` is what you searched for and that it was not there.\n' +
       '4. Research scope: the report is anchored on that person; if their branch is closed it is refused (get_wall shows `scope`).\n' +
       'If you found something, give the wording exactly as the record has it and do not present a candidate parent as proven: a parent known only by surname and place is a lead. ' +
       `${SCANS_HELP} ` +
@@ -1210,29 +1182,33 @@ const DEFINED: readonly ToolDefinition[] = [
         outcome: { type: 'string', enum: [...SEARCH_RESULTS], description: 'What came of it. Default "nothing".' },
         result: { type: 'string', minLength: 3, maxLength: 3000, description: 'What was searched and what it showed, including "nothing found".' },
         details: { type: 'string', maxLength: 6000, description: 'Anything else: how sure the reading is, what to try next.' },
-        sources: SOURCES_SCHEMA,
+        sources: SOURCES('What was searched or read.', { file: FILE_OF_SCANS }),
         scans: SCANS,
+        dry_run: DRY_RUN,
       },
       ['id', 'result', 'sources'],
     ),
     async run(args, ctx) {
       const id = text(args, 'id') ?? '';
-      const body: Record<string, unknown> = { result: args.result, sources: args.sources };
+      const dry = args.dry_run === true;
+      const body: Record<string, unknown> = { result: args.result };
       for (const k of ['item', 'outcome', 'details']) if (args[k] !== undefined && args[k] !== null) body[k] = args[k];
       try {
-        const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.walls.report(ctx.user, id, body, { via: 'mcp', ...how }));
+        body.sources = sourcesOf(args.sources, 'sources', { scans: args.scans });
+        const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.walls.report(ctx.user, id, body, { via: 'mcp', ...how, ...(dry ? { dryRun: true } : {}) }));
+        if (dry) return { dryRun: true, wall: { id, name: made.personName, url: wallUrl(ctx.deps, id) }, recheck: made.recheck ?? null, outcome: 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
         return {
           id: made.id,
           status: made.status,
           wall: { id, name: made.personName, url: wallUrl(ctx.deps, id) },
           recheck: made.recheck ?? null,
           ...(made.attachments?.length ? { scans: made.attachments.length } : {}),
+          ...warnings(made.warnings),
           message:
             'The re-check is saved and is waiting for review. Nothing has been added to the family record or to the person\'s file: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site, or with list_my_suggestions.',
         };
       } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        return refused(e);
+        return refusal(e, ctx.deps.now());
       }
     },
   },

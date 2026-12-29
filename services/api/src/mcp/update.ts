@@ -9,21 +9,23 @@
  * (core/removals.ts). What this file adds is the shape: ids to name, plain words for what happened, and for
  * a refused set what is wrong with each change and how to put it right.
  */
+import type { Warning } from '../core/cited';
 import type { SourceRef, ProfileEdit, SendOptions, SetResult, ChangeView, Outcome, LifeItem } from '../core/profile-changes';
 import { isLiving, recordSaysDied } from '../core/deaths';
 import { shownChanges } from '../core/hidden-changes';
-import { LIFE_EVENT_KINDS, MAX_SET_CHANGES, MAX_SOURCE_REFS, MAX_STORY_SOURCE_REFS, PROFILE_NAME_KINDS, ProfileError, stateOf } from '../core/profile-changes';
+import { LIFE_EVENT_KINDS, MAX_SET_CHANGES, MAX_SOURCE_REFS, MAX_STORY_SOURCE_REFS, PROFILE_NAME_KINDS, ProfileError, sourceRefs, stateOf } from '../core/profile-changes';
 import { JOURNEY_KINDS, JOURNEY_MEANS } from '../core/journeys';
 import { END_REASONS, PARENT_KINDS, PARTNER_KINDS, SIBLING_KINDS } from '../core/profile-links';
 import type { Snapshot } from '../core/snapshot';
-import type { SuggestionSource } from '../core/suggestions';
 import { MAX_SET_ROWS, SuggestionError, storyContext } from '../core/suggestions';
 import { StoryDraftError } from '../core/blocks';
 import { NARRATIVE_MAX } from '../core/narrative';
-import { LIFE_STORY, SOURCE_KEY_MAX, SOURCE_KEY_RE, validateStoryMd } from '../core/story-md';
+import { LIFE_STORY, validateStoryMd } from '../core/story-md';
 import type { LikelyPerson } from '../core/setup';
+import { candidatesFor, validateNewPerson } from '../core/tag-people';
+import { TagError } from '../db/tag-writer';
+import { yearIn } from '../db/records';
 import { isId, isPlainObject } from '../core/validate';
-import { MAX_ADDRESS } from '../core/web-files';
 import type { FactType, ReadFact } from '../db/facts';
 import { ASSOCIATION_KINDS, BATTLE_KINDS, DISPOSITIONS, ENDED_AS, FACTS, FactError, MILESTONE_KINDS, NAME_KINDS, OUTCOMES, PRESENCE, PROPOSABLE_FACTS, organizationIndex, readFact } from '../db/facts';
 import { selectIn } from '../db/sync';
@@ -33,7 +35,8 @@ import { noPerson, resolvePerson } from './args';
 import { SCOPE_EXPLANATION } from './person';
 import type { WebFile } from './web-files';
 import { FILES_MS, MAX_WEB_FILES, PICTURE_HELP, PICTURE_KEYS, SCANS_HELP, STORY_PICTURES_HELP, fetchFiles, notTooMany, peopleOpen, pictureOp, readScans, storyPictures } from './web-files';
-import { PERSON_ID, ToolError, lean, object, profileUrl, ref, shorten, siteUrl } from './shared';
+import { PEOPLE_IDS, PERSON_ID, ToolError, brief, lean, object, profileUrl, ref, shorten, siteUrl } from './shared';
+import { DRY_RUN, DRY_SAID, FIXES, SOURCES, refusal, sourcesOf, warnings } from './sources';
 import type { ToolContext, ToolDefinition } from './shared';
 
 type Args = Record<string, unknown>;
@@ -56,22 +59,6 @@ const THEIRS = 'The family member can keep or decline it themselves on the site 
 // refusals
 // ---------------------------------------------------------------------------------------------
 
-/** What to do about each refusal of one change. */
-const FIXES: Record<string, string> = {
-  source_required: 'Give `sources`, on the call or on this change.',
-  invalid_source: 'A source is {title, url}, {title, citation} or {n: a source number of the record}, each with an optional quote; one the life story marks as [^ref] has that `ref`.',
-  reason_required: 'Add `reason`: 3 to 300 characters saying why it should go.',
-  not_found: 'Read get_person_for_update again and use an id it gives.',
-  nothing_changes: 'Leave this change out.',
-  already_pending: 'Do not send it again. The family member can withdraw the waiting one under "My suggestions" on the site.',
-  duplicate_in_set: 'Keep one of the two.',
-  unusual_dates: 'Check the dates against the sources; if they are right, add "allowUnusual": true.',
-  already_married: 'Check the sources; if both are right, add "allowUnusual": true, or record how the earlier marriage ended.',
-  namesake_exists: 'Look at the people named first. If it is one of them, send "other": {"personId": …}; if it is truly someone else, add "allowDuplicate": true.',
-  street_address: 'Give the town or village only.',
-  branch_closed: 'Leave this person out: nobody in their branch has opened it for research.',
-};
-
 interface Fault {
   /** "changes[2]", "records[0]". */
   at: string;
@@ -88,20 +75,11 @@ function refusedSet(faults: readonly Fault[]): never {
     const people = Array.isArray(f.candidates) && f.candidates.length ? ` On record already: ${(f.candidates as LikelyPerson[]).slice(0, 5).map(lookalike).join('; ')}.` : '';
     return `- ${f.at} (${f.code}): ${f.message}${people}${FIXES[f.code] ? ` Fix: ${FIXES[f.code]}` : ''}`;
   });
-  throw new ToolError(`Refused (invalid_set): nothing was sent, because ${faults.length === 1 ? 'one entry' : `${faults.length} entries`} cannot be taken as sent (counted from 0). Correct and send the whole call again.\n${lines.join('\n')}`);
+  throw new ToolError(`Refused (invalid_set): nothing was sent, because ${faults.length === 1 ? 'one entry' : `${faults.length} entries`} cannot be taken as sent (counted from 0). Correct and send the whole call again.\n${lines.join('\n')}`, { code: faults.length === 1 ? faults[0]!.code : 'invalid_set', argument: faults[0]!.at });
 }
 
-/** A refusal of the whole call, in words the model can act on; anything unexpected is thrown on. */
-export function refusal(e: unknown): never {
-  if (!(e instanceof ProfileError) && !(e instanceof SuggestionError)) throw e;
-  if (e.code === 'branch_closed') {
-    throw new ToolError(`Refused (branch_closed): ${e.message} Nothing was submitted. Do not research this branch further and do not send this again. Tell the family member that research here has to be opened by someone in that branch; nobody, including administrators, can bypass this. list_open_branches shows where research is welcome.`);
-  }
-  throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.${FIXES[e.code] ? ` ${FIXES[e.code]}` : ''}`);
-}
-
-function faultsOf(e: unknown, place: (index: number) => string): Fault[] {
-  if (!(e instanceof ProfileError) || e.code !== 'invalid_set' || !Array.isArray(e.extra?.errors) || !e.extra.errors.length) return refusal(e);
+function faultsOf(ctx: ToolContext, e: unknown, place: (index: number) => string): Fault[] {
+  if (!(e instanceof ProfileError) || e.code !== 'invalid_set' || !Array.isArray(e.extra?.errors) || !e.extra.errors.length) return refusal(e, ctx.deps.now());
   return (e.extra.errors as { index: number; code: string; message: string; candidates?: unknown }[]).map((x) => ({ at: place(x.index), code: x.code, message: x.message, candidates: x.candidates }));
 }
 
@@ -111,48 +89,35 @@ function strictPerson(snap: Snapshot, v: unknown, key: string): string {
   return v;
 }
 
-// ---------------------------------------------------------------------------------------------
-// sources
-// ---------------------------------------------------------------------------------------------
-
-const UPDATE_SOURCES = (what: string, marked = false): Record<string, unknown> => ({
-  type: 'array',
-  minItems: 1,
-  maxItems: marked ? MAX_STORY_SOURCE_REFS : MAX_SOURCE_REFS,
-  description: `${what} Each is {title, url} (a link), {title, citation} (a full written reference when there is no link) or {n} (a source already in the record, by its number), with the words that support the claim in \`quote\`.`,
-  items: {
-    type: 'object',
-    properties: {
-      ...(marked ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: 'What the life story marks it by: `[^ref]`.' } } : {}),
-      title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
-      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'An http(s) link to it.' },
-      citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
-      n: { type: 'integer', minimum: 1, description: 'Instead of the above: the number of a source the record has.' },
-      quote: { type: 'string', maxLength: 3000, description: 'The words in the source that support the claim.' },
-    },
-    additionalProperties: false,
-  },
-});
-
 const isBlank = (v: unknown): boolean => v === undefined || v === null || (typeof v === 'string' && !v.trim());
 
-/** Sources as the tools take them → as a page's change takes them. What a value may hold is checked by the server's own reader. */
-function sourceRefs(v: unknown, where: string): SourceRef[] {
-  const bad = (m: string): never => {
-    throw new ProfileError(400, 'invalid_source', `${where}: ${m}`);
-  };
-  if (!Array.isArray(v) || !v.length || v.length > MAX_STORY_SOURCE_REFS) return bad(`give 1 to ${MAX_STORY_SOURCE_REFS} sources.`);
-  return v.map((raw, i): SourceRef => {
-    if (!isPlainObject(raw)) return bad(`source ${i} must be an object.`);
-    for (const k of Object.keys(raw)) if (!['ref', 'title', 'url', 'citation', 'n', 'quote'].includes(k)) bad(`source ${i} has an unknown field "${k.slice(0, 30)}".`);
-    const quote = { ...(isBlank(raw.quote) ? {} : { quote: raw.quote as string }), ...(isBlank(raw.ref) ? {} : { ref: raw.ref as string }) };
-    if (!isBlank(raw.n) && !isBlank(raw.ref)) return bad(`source ${i}: a source of the record is marked by its number, [^${String(raw.n).slice(0, 12)}], and has no ref.`);
-    if (!isBlank(raw.n)) return { kind: 'existing', n: raw.n as number, ...(isBlank(raw.quote) ? {} : { note: shorten(String(raw.quote), 590) }) };
-    if (!isBlank(raw.url) && !isBlank(raw.citation)) return bad(`source ${i}: give url or citation, not both (the wording that matters goes in quote).`);
-    if (!isBlank(raw.url)) return { kind: 'link', title: raw.title as string, url: raw.url as string, ...quote };
-    if (!isBlank(raw.citation)) return { kind: 'citation', title: raw.title as string, citation: raw.citation as string, ...quote };
-    return bad(`source ${i} needs a url, a citation, or n (the number of a source in the record).`);
-  });
+// ---------------------------------------------------------------------------------------------
+// someone of the same name
+// ---------------------------------------------------------------------------------------------
+
+/** Years between two births that may still be one: what an index, an age in a census and a register make of the same day. */
+const SAME_BIRTH = 10;
+
+/**
+ * Whether somebody new may be added although the record has people of that name: when each of them who may be the same
+ * by their year of birth is named in `not` (so somebody has looked), or none may. Throws ProfileError with those to look at.
+ */
+function anotherPerson(snap: Snapshot, person: Record<string, unknown>, not: unknown): boolean {
+  let read;
+  try {
+    read = validateNewPerson(person);
+  } catch (e) {
+    // (what is wrong with it is said where it is looked at)
+    if (e instanceof TagError) return false;
+    throw e;
+  }
+  const { namesakes, candidates } = candidatesFor(snap, read, new Set());
+  if (!namesakes.length) return false;
+  const born = yearIn(read.born);
+  const other = Array.isArray(not) ? not : [];
+  const open = namesakes.filter((c) => !other.includes(c.personId) && (born === null || c.born === null || Math.abs(c.born - born) <= SAME_BIRTH));
+  if (open.length) throw new ProfileError(409, 'namesake_exists', `The record has ${open.length === 1 ? 'somebody' : `${open.length} people`} of that name who may be the same person.`, { candidates: [...open, ...candidates.filter((c) => !open.includes(c) && !other.includes(c.personId))] });
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -169,7 +134,7 @@ export const OPS: Record<string, readonly string[]> = {
   'life-add': ['item'],
   'life-edit': ['id', 'item'],
   'life-remove': ['id', 'reason'],
-  'connection-add': ['relation', 'other', 'kind', 'start', 'end', 'coParentId', 'sharedParentIds', 'allowUnusual', 'allowDuplicate'],
+  'connection-add': ['relation', 'other', 'kind', 'start', 'end', 'coParentId', 'sharedParentIds', 'allowUnusual', 'notTheSameAs'],
   'connection-edit': ['relation', 'otherId', 'kind', 'start', 'end', 'allowUnusual'],
   'connection-remove': ['relation', 'otherId', 'reason'],
   'journey-edit': ['id', 'journey'],
@@ -197,7 +162,7 @@ const OPS_HELP = [
   '| fields | set header facts and texts: name, given (the first name alone), middle, surname, suffix, nickname, birthMiddle, birthSurname, sex (M, F, U), born and died {d, p}, buried {p, u: the grave\'s page}, living, narrative (the whole life story, see below), evidence, wall (what is still missing), changes (the research note), about (only on the family member\'s own page); an administrator also status and group | {"op":"fields","fields":{"born":{"d":"3 May 1850","p":"Marlow, Tarrow County"}}} |',
   `| name-add / name-remove | another name (${PROFILE_NAME_KINDS.join(', ')}) | {"op":"name-add","name":{"kind":"married","full":"Ada Voss"}} |`,
   `| life-add / life-edit / life-remove | a home, an event (kind: ${LIFE_EVENT_KINDS.join(', ')}) or work; an edit names only what changes | {"op":"life-add","item":{"type":"home","place":"Marlow","fromYear":1870,"toYear":1881}} |`,
-  `| connection-add | a parent, child (${PARENT_KINDS.join(', ')}), partner (${PARTNER_KINDS.join(', ')}; start {d, p}, end {d, reason: ${END_REASONS.join(', ')}}) or sibling (${SIBLING_KINDS.join(', ')}); someone on record, or "other":{"newPerson":{"name","born","died","sex"}} | {"op":"connection-add","relation":"parent","kind":"birth","other":{"personId":"given-surname-1820"}} |`,
+  `| connection-add | a parent, child (${PARENT_KINDS.join(', ')}), partner (${PARTNER_KINDS.join(', ')}; start {d, p}, end {d, reason: ${END_REASONS.join(', ')}}) or sibling (${SIBLING_KINDS.join(', ')}); someone on record, or "other":{"newPerson":{"name","born","died","sex"}} ("notTheSameAs": the ids of namesakes on record it is not) | {"op":"connection-add","relation":"parent","kind":"birth","other":{"personId":"given-surname-1820"}} |`,
   '| connection-edit / connection-remove | the kind or dates of a parent, partner or child link; or the link itself | {"op":"connection-edit","relation":"partner","otherId":"given-surname-1852","start":{"d":"1872"}} |',
   `| journey-edit / journey-leave / journey-remove | title, kind (${JOURNEY_KINDS.join(', ')}), from, to, depart, arrive, means (${JOURNEY_MEANS.join(', ')}), vessel, route, summary, and stops or people as whole lists; take this person off it; remove it for everyone | {"op":"journey-edit","id":"…","journey":{"vessel":"SS Marlow"}} |`,
   '| picture-add | a new picture of the person, by its web address (see "New pictures" below); `asPortrait`: true asks for it as the profile picture (own page, or an administrator) | {"op":"picture-add","url":"https://files.example.org/ada-rowan.jpg","caption":"Ada Rowan at the mill","page":"https://example.org/marlow-mill","credit":"Tarrow County Archive, public domain: taken about 1890","date":"about 1890","place":"Marlow","people":["given-surname-1852"]} |',
@@ -223,7 +188,7 @@ const RECORDS_HELP = [
   `- enslaved: name (as written) and/or description, sex, age, est_birth_year, held_by (a person id), record, date, place, valuation, disposition (${DISPOSITIONS.join(' | ')}), disposition_text, received_by or received_by_name, linked_person, note. Say what the record says, in its words; do not infer.`,
   '- alternate: a rival value: field (birth_date, birth_place, death_date, parents, name, …), value, preferred (what the record holds), note.',
   `- association: a tie to someone who is not close family: other (a person id) or other_name, kind (${ASSOCIATION_KINDS.join(' | ')}: what the other was to the person), date, note.`,
-  `Each may carry its own \`sources\`, a \`summary\` line and \`details\` for the reviewer, \`grade\` (confirmed, probable, lead), and \`scans\`. ${SCANS_HELP} When the record is kept and cites one source, they become pages of that source.`,
+  `Each carries its own \`sources\`, and may carry a \`summary\` line and \`details\` for the reviewer, \`grade\` (confirmed, probable, lead), and \`scans\`. ${SCANS_HELP} When the record is kept and cites one source, they become pages of that source.`,
 ].join('\n');
 
 /** One line of a life as an edit sends it: what is not named stays as it is; null empties it. */
@@ -239,14 +204,14 @@ function wholeLine(now: LifeItem, sent: Record<string, unknown>): Record<string,
 
 interface ReadChange {
   op: Record<string, unknown>;
-  sources?: SourceRef[];
+  sources: SourceRef[];
   note?: unknown;
   /** The new pictures of a life story (core/story-pictures.ts). */
   pictures?: Record<string, unknown>[];
 }
 
 /** One change as sent → as the page's own service takes it. The files it names by web address go to `files`. Throws ProfileError. */
-function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>, asAdmin: boolean, files: WebFile[]): ReadChange {
+function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>, asAdmin: boolean, files: WebFile[], shared: readonly SourceRef[], snap: Snapshot): ReadChange {
   const bad = (m: string): never => {
     throw new ProfileError(400, 'invalid_change', m);
   };
@@ -262,6 +227,10 @@ function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>
     const picture = pictureOp(flat, `changes[${i}]`);
     op = picture.op;
     files.push(picture.file);
+  }
+  if (name === 'connection-add') {
+    const { notTheSameAs, ...link } = op;
+    op = isPlainObject(link.other) && isPlainObject(link.other.newPerson) && anotherPerson(snap, link.other.newPerson, notTheSameAs) ? { ...link, allowDuplicate: true } : link;
   }
   const story = name === 'fields' && isPlainObject(op.fields) ? op.fields : {};
   if (!isBlank(pictures) && !(Array.isArray(pictures) && !pictures.length) && typeof story.narrative !== 'string') bad('`pictures` go with a life story (fields.narrative) that shows them. To add a picture to the page, send {"op":"picture-add", …}.');
@@ -284,7 +253,7 @@ function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>
     if (takes) for (const k of Object.keys(op.item)) if (!takes.includes(k)) bad(`item: ${type === 'event' ? 'an event' : type === 'work' ? 'work' : 'a home'} has no "${k.slice(0, 30)}". It takes: ${takes.join(', ')}.`);
     if (now) op.item = wholeLine(now, op.item);
   }
-  return { op, ...(shown.list.length ? { pictures: shown.list } : {}), ...(sources === undefined || sources === null ? {} : { sources: sourceRefs(sources, `changes[${i}]`) }), ...(note === undefined || note === null ? {} : { note }) };
+  return { op, ...(shown.list.length ? { pictures: shown.list } : {}), sources: sourcesOf(sources, 'sources', { shared }), ...(note === undefined || note === null ? {} : { note }) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -296,7 +265,7 @@ interface ReadRecord {
   summary: string;
   details: string;
   fact: Record<string, unknown>;
-  sources: SuggestionSource[];
+  sources: SourceRef[];
   /** The uploads of its scans, once they are fetched. */
   scans: string[];
   /** How many scans it was sent with. */
@@ -331,21 +300,12 @@ async function readRecord(ctx: ToolContext, snap: Snapshot, personId: string, ra
   if (personCol && ![personCol.f, personCol.c, ...(personCol.also ?? [])].some((k) => !isBlank(given[k]))) given[personCol.f] = personId;
 
   // sources of the record by number are cited by the record itself; the rest become sources when it is kept
-  const refs = own === undefined || own === null ? shared : sourceRefs(own, `records[${i}]`);
-  if (!refs.length) return bad('Say where this comes from.', 'source_required');
+  const sources = sourcesOf(own, 'sources', { shared, scans: sentScans });
+  if (!sources.length) return bad('Say in `sources` of this very record which source it rests on.', 'source_required');
+  sourceRefs(sources, undefined, true);
   const numbers = [given.src, given.source].flatMap((v) => (Array.isArray(v) ? v : [v])).filter((n) => !isBlank(n));
   delete given.source;
-  const sources: SuggestionSource[] = [];
-  for (const r of refs) {
-    if (r.kind === 'link') sources.push({ title: r.title, url: r.url, ...(r.quote ? { quote: r.quote } : {}) });
-    else if (r.kind === 'citation') sources.push({ title: r.title, citation: r.citation, ...(r.quote ? { quote: r.quote } : {}) });
-    else if (r.kind === 'existing') {
-      const s = snap.sourceByN.get(r.n) ?? bad(`Source ${String(r.n).slice(0, 12)} is not in the record.`, 'invalid_source');
-      if (!s.url && !s.says) bad(`Source ${r.n} has neither a link nor a written reference in the record: give this record another source as well.`, 'invalid_source');
-      sources.push(s.url ? { title: s.title, url: s.url } : { title: s.title, citation: s.says as string });
-      numbers.push(r.n);
-    }
-  }
+  for (const r of sources) if (r.kind === 'existing') numbers.push(snap.sourceByN.has(r.n) ? r.n : bad(`Source ${String(r.n).slice(0, 12)} is not in the record.`, 'invalid_source'));
   const src = [...new Set(numbers)];
   if (src.length) given.src = src;
 
@@ -415,17 +375,18 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   const sentChanges = (args.changes ?? []) as unknown[];
   const sentRecords = (args.records ?? []) as unknown[];
   if (!sentChanges.length && !sentRecords.length) throw new ToolError('Send `changes` (what changes on the page), `records` (structured records), or both. get_person_for_update shows what can be changed.');
+  const started = Date.now();
   let shared: SourceRef[];
   try {
-    shared = sourceRefs(args.sources, 'sources');
+    shared = sourceRefs(sourcesOf(args.sources, 'sources'), MAX_STORY_SOURCE_REFS, true);
   } catch (e) {
-    return refusal(e);
+    return refusal(e, deps.now(), 'sources');
   }
 
   // everything is read and checked first, so that all that is wrong is said at once and nothing goes half-way
   const faults: Fault[] = [];
   const fault = (at: string, e: unknown): void => {
-    if (!(e instanceof ProfileError)) throw e;
+    if (!(e instanceof ProfileError) && !(e instanceof SuggestionError)) throw e;
     faults.push({ at, code: e.code, message: e.message, candidates: e.extra?.candidates });
   };
   const editsLife = sentChanges.some((c) => isPlainObject(c) && (c.op === 'life-edit' || (isPlainObject(c.op) && c.op.op === 'life-edit')));
@@ -435,7 +396,7 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   const files: WebFile[] = [];
   for (const [i, raw] of sentChanges.entries()) {
     try {
-      const change = readChange(raw, i, life, asAdmin, files);
+      const change = readChange(raw, i, life, asAdmin, files, shared, snap);
       for (const people of [change.op.op === 'picture-add' ? change.op.people : [], ...(change.pictures ?? []).map((p) => p.people)]) await peopleOpen(ctx, snap, people);
       changes.push(change);
       places.push(i);
@@ -445,9 +406,13 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   }
   const records: ReadRecord[] = [];
   const orgId = sentRecords.length ? await organizationIndex(deps.db) : () => undefined;
+  const told: (Warning & { at: string })[] = [];
   for (const [i, raw] of sentRecords.entries()) {
     try {
-      records.push(await readRecord(ctx, snap, id, raw, i, shared, orgId, files));
+      const record = await readRecord(ctx, snap, id, raw, i, shared, orgId, files);
+      records.push(record);
+      // the store's own check of it, its sources with it, before anything of the set is written
+      if (!faults.length) told.push(...((await deps.suggestions.create(user, bodyOf(id, record), { via: 'mcp', dryRun: 'in-set' })).warnings ?? []).map((w) => ({ at: `records[${i}]`, ...w })));
     } catch (e) {
       fault(`records[${i}]`, e);
     }
@@ -455,21 +420,22 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   notTooMany(files.length);
   const at = (index: number) => `changes[${places[index] ?? index}]`;
   // a record that says they have died tells it by the sources it shares with the changes, too
-  const how = { ...sending(ctx), ...(records.some((r) => recordSaysDied(r.fact)) && (await isLiving(deps.db, id)) ? { death: true } : {}) };
+  const how = { ...sending(ctx), ...(records.some((r) => recordSaysDied(r.fact)) && (await isLiving(deps.db, id)) ? { death: true, deathOn: records.filter((r) => recordSaysDied(r.fact)).flatMap((r) => r.sources) } : {}) };
   const body = { summary: args.summary, changes, sources: shared };
   let planned: SetResult | null = null;
   if (changes.length && (dry || faults.length || records.length || files.length)) {
     try {
       planned = await deps.profileEdits.submitSet(user, id, body, { ...how, dryRun: true });
     } catch (e) {
-      faults.push(...faultsOf(e, at));
+      faults.push(...faultsOf(ctx, e, at));
     }
   }
   if (faults.length) return refusedSet(faults);
   if ((planned?.results.length ?? 0) + records.length > MAX_SET_ROWS) throw new ToolError(`These come to more than ${MAX_SET_ROWS} separate changes. Send them in two calls. Nothing was submitted.`);
 
   // the files last, when all the rest can be taken: every one of them, or nothing is sent
-  const until = Date.now() + FILES_MS;
+  // (what looking at the addresses of the sources took is taken off: the call has so long in all)
+  const until = started + FILES_MS;
   let fetched: string[] = [];
   if (!dry && files.length) {
     try {
@@ -477,7 +443,7 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
       if (got.faults.length) return refusedSet(got.faults);
       fetched = got.ids;
     } catch (e) {
-      return refusal(e);
+      return refusal(e, deps.now());
     }
   }
   try {
@@ -497,7 +463,7 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
           setId = sent.set.id;
         } else setId = await deps.profileEdits.openSet(user, { targetKind: 'person', targetId: id, summary, via: 'mcp' });
       } catch (e) {
-        const more = faultsOf(e, at);
+        const more = faultsOf(ctx, e, at);
         return refusedSet(more);
       }
     }
@@ -509,6 +475,8 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
     }
     const all = [...pieces, ...stored];
     const applied = all.filter((x) => !x.waits).length;
+    const before = await declinedBefore(ctx, id, pieces);
+    const said = [...(sent?.warnings ?? []).map(({ index, ...w }) => ({ at: at(index), ...w })), ...told, ...before];
     const bare = <T extends Said>({ waits: _waits, ...rest }: T) => rest;
     return {
       ...(dry ? { dryRun: true } : { set: setId }),
@@ -518,9 +486,10 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
       waiting: all.length - applied,
       ...(pieces.length ? { changes: pieces.map(bare) } : {}),
       ...(stored.length ? { records: stored.map(bare) } : {}),
+      ...warnings(said),
       ...(dry ? {} : { reviewAt: profileUrl(deps, id) }),
       message: dry
-        ? 'Nothing was sent or changed: this is what would happen. Send the same call without dry_run to do it.'
+        ? DRY_SAID
         : applied === 0
           ? `Sent as one set, to be reviewed together on the person's page. Nothing on the page has changed yet: tell the family member that it waits for the people named here. ${THEIRS} list_my_suggestions shows what becomes of it.`
           : !asAdmin
@@ -532,13 +501,25 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   }
 }
 
+/** What this family member has sent about the page before, in the same words, and somebody declined: with the reason, which is theirs to read. */
+async function declinedBefore(ctx: ToolContext, personId: string, pieces: readonly { change: number; what: string }[]): Promise<(Warning & { at: string })[]> {
+  if (!pieces.length) return [];
+  const rows = await ctx.deps.db.query<Row>("SELECT summary, note FROM fh.suggestion WHERE author_id = $1 AND person_id = $2 AND kind = 'profile' AND status = 'rejected' AND hidden_at IS NULL AND coalesce(decided_role, '') <> 'sender' ORDER BY created_at DESC LIMIT 200", [ctx.user.sub, personId]);
+  return pieces.flatMap((p) => {
+    const had = rows.find((r) => r.summary === p.what);
+    return had ? [{ at: `changes[${p.change}]`, code: 'declined_before' as const, message: `The same was sent before and declined${typeof had.note === 'string' && had.note ? `: “${had.note}”` : ', without a reason'}. Send it again only with something new, and say in \`note\` what that is.` }] : [];
+  });
+}
+
+const bodyOf = (personId: string, r: ReadRecord): Record<string, unknown> => ({ personId, kind: 'fact', summary: r.summary, details: r.details, sources: r.sources, fact: r.fact });
+
 /** Puts a record in the set, and for an administrator's assistant keeps it at once, as the changes beside it are. */
 async function sendRecord(ctx: ToolContext, personId: string, setId: string, r: ReadRecord): Promise<Said & { id?: string; why?: string }> {
   const { suggestions } = ctx.deps;
   const asAdmin = ctx.user.assistantAdmin === true;
   let id: string;
   try {
-    const made = await suggestions.create(ctx.user, { personId, kind: 'fact', summary: r.summary, details: r.details, sources: r.sources, fact: r.fact, ...(r.scans.length ? { attachments: r.scans } : {}) }, { via: 'mcp', batchId: setId });
+    const made = await suggestions.create(ctx.user, { ...bodyOf(personId, r), ...(r.scans.length ? { attachments: r.scans } : {}) }, { via: 'mcp', batchId: setId });
     id = made.id;
     // (its member lets it make changes: the store has published it)
     if (made.status === 'approved') return { outcome: AT_ONCE, waits: false, id };
@@ -766,10 +747,10 @@ export async function mySets(ctx: ToolContext): Promise<{ sets: Record<string, u
 
 const RULES =
   'What the server enforces, for everyone:\n' +
-  '1. `sources` are always required. No guesses, and no other online tree as proof; a lead is welcome when it is said to be one.\n' +
+  '1. Every piece has its own `sources`: which one says so. No guesses. An online tree, an index entry or an encyclopaedia never makes a statement "confirmed". What the family member told you is {"told": …}: only what they really said.\n' +
   '2. Research scope: a person outside the direct lines and the opened branches is refused (branch_closed), administrators included, and so is a change to an open page that names such a person: as a relative, a co-parent, a traveller, someone in a picture. (People not attached to the living family\'s tree, with nobody living connected to them, are in no branch, and open.) Check get_research_scope before researching.\n' +
   '3. Places are towns or villages, never street addresses. For living people and children, use published obituaries, public records and what the family supplies; nothing from people-search or social-media sites, and no telephone numbers.\n' +
-  '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (an administrator, the person, or a parent of a child), who keeps or declines each piece. Say so when you send it. When the account is an administrator\'s who lets this assistant act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture and everything with a scan does. The answer says which is which.';
+  '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (the family member themselves on their account page, or an administrator), who keeps or declines each piece. Say so when you send it. When the family member lets this assistant make changes without review, they apply at once as their own; a picture of somebody with an account still waits for that person. When the account is an administrator\'s who lets this assistant act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture and everything with a scan does. The answer says which is which.';
 
 const GET_FOR_UPDATE: ToolDefinition = {
   name: 'get_person_for_update',
@@ -797,24 +778,26 @@ const UPDATE_PERSON: ToolDefinition = {
   name: 'update_person',
   title: 'Update a person\'s page',
   readOnly: false,
+  sourced: { by: 'piece' },
+  once: true,
   description:
     'Send what was found about one person as ONE set of changes to their page, reviewed together as a before-and-after comparison. Call get_person_for_update first: it gives the ids, the values now and what is waiting already.\n' +
     `${RULES}\n` +
-    `\`changes\` (up to ${MAX_SET_CHANGES}) are objects with \`op\` and that op\'s fields; each may carry its own \`sources\` (instead of the call\'s; at most ${MAX_SOURCE_REFS}, for a life story ${MAX_STORY_SOURCE_REFS}) and a \`note\` for the reviewer:\n${OPS_HELP}\n` +
+    `\`changes\` (up to ${MAX_SET_CHANGES}) are objects with \`op\` and that op\'s fields; each carries its own \`sources\` (at most ${MAX_SOURCE_REFS}, for a life story ${MAX_STORY_SOURCE_REFS}; \`{"ref": "register"}\` points at one of the call\'s, and may add what it \`says\` about this fact) and may carry a \`note\` for the reviewer. A removal gives the source that shows the old statement to be wrong, or the numbered one that does not say it. A change of something the record has on a source needs a \`note\` saying why yours is better; the earlier value is kept:\n${OPS_HELP}\n` +
     'Dates are given as the documents give them ("about 1850", "1736/7"). In an edit send only what changes; null empties a value, which counts as a removal. `-remove`, `-leave` and `-untag` ops need a `reason`. \n' +
     `New pictures: ${PICTURE_HELP} At most ${MAX_WEB_FILES} files a call, pictures and scans together.\n` +
     `${STORY_HELP}\n${RECORDS_HELP}\n` +
-    'All or nothing: if any entry cannot be taken, nothing is sent and the answer lists each fault by its index and how to fix it. `dry_run: true` checks everything but the files, which it does not fetch, and says what would happen, without sending. Returns the set id, what became of each change, and `reviewAt`, the page where a person reviews it.',
+    'All or nothing: if any entry cannot be taken, nothing is sent and the answer lists each fault by its index and how to fix it. `dry_run: true` checks everything first. Returns the set id, what became of each change, `warnings` (a quotation that is not on its page, a source too weak for what it carries: correct it), and `reviewAt`, the page where a person reviews it.',
   inputSchema: object(
     {
       personId: PERSON_ID('Whose page.'),
       summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One or two sentences for the reviewer: what was found, and why it changes the page.' },
-      sources: UPDATE_SOURCES('Where it comes from: used for every change and record that brings none of its own.', true),
+      sources: SOURCES('Sources that more than one change rests on, or that a life story marks: each with a `ref`.', { ref: 'What a change points at it by ({"ref": "register"}), and a life story marks it by (`[^register]`).' }),
       changes: { type: 'array', maxItems: MAX_SET_CHANGES, items: { type: 'object', properties: { op: { type: 'string', enum: Object.keys(OPS) } }, required: ['op'], additionalProperties: { maxLength: NARRATIVE_MAX } }, description: `The changes, in the order they should be made (see the table above). A life story has at most ${NARRATIVE_MAX} characters, the other long texts 6000, a reason or a note 300.` },
       records: { type: 'array', maxItems: MAX_RECORDS, items: { type: 'object', properties: { type: { type: 'string', enum: [...PROPOSABLE_FACTS] } }, required: ['type'], additionalProperties: { maxLength: 10_000 } }, description: 'Structured records about the person, reviewed in the same set (see above).' },
-      dry_run: { type: 'boolean', description: 'true: check everything and say what would happen; nothing is sent.' },
+      dry_run: DRY_RUN,
     },
-    ['personId', 'summary', 'sources'],
+    ['personId', 'summary'],
   ),
   run: updatePerson,
 };
@@ -825,8 +808,10 @@ const ADD_PERSON: ToolDefinition = {
   name: 'add_person',
   title: 'Add someone new to the record',
   readOnly: false,
+  sourced: { by: 'finding' },
+  once: true,
   description:
-    'Add someone who is not in the record yet, with how they are related to someone who is. FIRST look for them with search_people (birth and married surnames, other spellings): the same person must not be added twice. If someone of that name is on record, nothing is sent and `candidates` lists who it may be; send `allowDuplicate: true` only after checking that it is truly someone else.\n' +
+    'Add someone who is not in the record yet, with how they are related to someone who is. FIRST look for them with search_people (birth and married surnames, other spellings): the same person must not be added twice. If someone of that name who may be the same by their year of birth is on record, nothing is sent and `candidates` lists who it may be: open each, and only when it is none of them send the call again with their ids in `notTheSameAs`.\n' +
     `${RULES}\n` +
     'The new person starts as "probable". Give the dates known here and add places, events and the rest with update_person once they are in the record. Returns whether they were added (with their id) or wait for an administrator.',
   inputSchema: object(
@@ -859,9 +844,10 @@ const ADD_PERSON: ToolDefinition = {
         required: ['personId', 'relation'],
         additionalProperties: false,
       },
-      sources: UPDATE_SOURCES('Where it comes from.'),
-      allowDuplicate: { type: 'boolean', description: 'true: someone of this name is on record, and this is another person.' },
+      sources: SOURCES('What shows that this person lived and how they are related.', { max: MAX_SOURCE_REFS }),
+      notTheSameAs: PEOPLE_IDS(20, 'The ids of the people of this name on record whom you have looked at, and who are somebody else.'),
       allowUnusual: { type: 'boolean', description: 'true: dates that look wrong (a parent of 11, a second open marriage) have been checked.' },
+      dry_run: DRY_RUN,
     },
     ['relation', 'sources'],
   ),
@@ -871,15 +857,18 @@ const ADD_PERSON: ToolDefinition = {
     const relation = args.relation as Args;
     const other = strictPerson(snap, relation.personId, 'relation.personId');
     const asAdmin = user.assistantAdmin === true;
+    const dry = args.dry_run === true;
     try {
+      const person = Object.fromEntries(PERSON_KEYS.flatMap((k) => (isBlank(args[k]) ? [] : [[k, args[k]]])));
       const body = {
-        ...Object.fromEntries(PERSON_KEYS.flatMap((k) => (isBlank(args[k]) ? [] : [[k, args[k]]]))),
+        ...person,
         link: { ...relation },
-        sources: sourceRefs(args.sources, 'sources'),
-        allowDuplicate: args.allowDuplicate === true,
+        sources: sourcesOf(args.sources, 'sources'),
+        allowDuplicate: anotherPerson(snap, person, args.notTheSameAs),
         allowUnusual: args.allowUnusual === true,
       };
-      const sent = await deps.profileEdits.addPerson(user, body, sending(ctx));
+      const sent = await deps.profileEdits.addPerson(user, body, { ...sending(ctx), ...(dry ? { dryRun: true } : {}) });
+      if (dry) return { dryRun: true, what: sent.change.summary, relatedTo: ref(ctx, snap, other), outcome: sent.applied ? AT_ONCE : asAdmin ? ON_SITE : WAITS[sent.change.needs ?? 'admin'], ...warnings(sent.warnings), message: DRY_SAID };
       const made = sent.personId ? ref(ctx, await deps.tree.get(), sent.personId) : null;
       return {
         added: sent.applied,
@@ -888,6 +877,7 @@ const ADD_PERSON: ToolDefinition = {
         ...(made ? { person: made } : {}),
         relatedTo: ref(ctx, snap, other),
         outcome: sent.applied ? AT_ONCE : asAdmin ? ON_SITE : WAITS[sent.change.needs ?? 'admin'],
+        ...warnings(sent.warnings),
         ...(sent.applied ? {} : { reviewAt: profileUrl(deps, other) }),
         message: sent.applied
           ? 'Added ' + (asAdmin ? 'with the administrator\'s rights' : 'as the family member\'s own change') + ', as "probable". Continue with get_person_for_update and update_person for places, events and the rest.'
@@ -899,11 +889,12 @@ const ADD_PERSON: ToolDefinition = {
           added: false,
           sent: false,
           why: 'Someone of this name is in the record already. Nothing was sent.',
-          candidates: (e.extra.candidates as LikelyPerson[]).map((c) => lean({ ...ref(ctx, snap, c.personId), alsoKnownAs: c.also, born: c.born, died: c.died, living: c.living || undefined, parents: c.parents, match: c.match })),
-          next: 'Open each with get_person. If it is one of them, use update_person (connection-add with "other": {"personId": …} for the family link). If it is someone else, send this again with allowDuplicate: true.',
+          code: e.code,
+          candidates: (e.extra.candidates as LikelyPerson[]).map((c) => ({ ...brief(ctx, snap, snap.index.light[snap.index.pos.get(c.personId) as number]!), ...lean({ alsoKnownAs: c.also, match: c.match }) })),
+          next: 'Open each with get_person. If it is one of them, use update_person (connection-add with "other": {"personId": …} for the family link). If it is none of them, send this again with the ids of those of the same name in notTheSameAs.',
         };
       }
-      return refusal(e);
+      return refusal(e, deps.now());
     }
   },
 };

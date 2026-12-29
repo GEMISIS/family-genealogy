@@ -18,7 +18,7 @@ import { HIGHLIGHT_KINDS } from '../src/mcp/highlights';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureActions, fixtureCopies, fixtureMedia, fixturePeople, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, lendRights, makeApp, reimport, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, PASSWORD, fixtureActions, fixtureCopies, fixtureMedia, fixturePeople, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, lendRights, makeApp, reimport, signIn, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 const self = [{ kind: 'self', note: 'Zannote of how I know' }];
 const register = [{ kind: 'link', url: 'https://example.org/register', title: 'Register' }];
@@ -146,6 +146,7 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
 };
 /** The same for the tools that only read. */
 const TOOL_READS: Record<string, ((people: string[]) => Record<string, unknown>[]) | null> = {
+  get_guidelines: () => [{}],
   search_people: () => [{ query: 'zan', limit: 50 }, { place: 'zan' }, { hasStory: true, limit: 50 }, { hasPictures: true, limit: 50 }, { travelled: true, limit: 50 }, { query: 'alder', limit: 50 }, { within: 'kit', limit: 50 }, { war: 'any' }], get_person: (p) => p.map((id) => ({ id, full: true })), get_person_records: (p) => p.map((id) => ({ id, sections: ['work', 'service', 'milestones', 'homes', 'events', 'journeys', 'names', 'disputed', 'ties', 'pictures', 'places', 'links', 'notes'] })),
   get_person_for_update: (p) => p.map((id) => ({ id, full: true })), get_ancestors: (p) => p.map((id) => ({ id })), get_descendants: (p) => p.map((id) => ({ id })), list_highlights: () => [{ limit: 40 }, ...HIGHLIGHT_KINDS.map((kind) => ({ kind, limit: 40 }))], find_relationship: (p) => p.slice(1).map((b) => ({ a: p[0], b })),
   list_branches: () => [{}, { branch: 'alder' }], search_sources: () => [{ query: 'zan' }, { query: 'census' }, { numbers: [1, 2, 5] }], list_open_questions: () => [{}, { branch: 'alder' }], birthplaces: () => [{ scope: 'all' }], get_research_scope: (p) => [{ id: p[0] }], list_open_branches: () => [{}], list_journeys: () => [{}], get_journey: () => [{ id: 'zan-voyage' }],
@@ -174,7 +175,7 @@ async function readAll(w: World, people: string[]): Promise<Map<string, string>>
   const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
   for (const [name, asked] of Object.entries(TOOL_READS)) {
     for (const args of asked?.(people) ?? []) {
-      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
       out.set(`tool ${name} ${JSON.stringify(args)}`, JSON.stringify(r.body));
     }
   }
@@ -614,7 +615,7 @@ describe('a number is of what may be seen', () => {
       return { sets: sets.length, setsTotal, total };
     };
     const send = async (personId: string) => {
-      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: { personId, summary: 'What the register says', sources: goodSources, changes: [{ op: 'fields', fields: { evidence: 'Read there.' } }] } } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
+      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: asAssistant('update_person', { personId, summary: 'What the register says', sources: goodSources, changes: [{ op: 'fields', fields: { evidence: 'Read there.' } }] }) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
       expect(r.body.result.isError, r.body.result.content[0].text).toBe(false);
     };
     for (const id of ['gus', 'abe']) await send(id);
@@ -699,7 +700,7 @@ describe('the kinds without a page', () => {
     const w = await world('approve-first');
     const helper = (await w.admin.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
     await lendRights(w.admin);
-    const tool = async (token: string, name: string, args: Record<string, unknown> = {}): Promise<string> => JSON.stringify((await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result);
+    const tool = async (token: string, name: string, args: Record<string, unknown> = {}): Promise<string> => JSON.stringify((await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result);
     // one of every kind a member sends, by who may decide it: an administrator, or bea, whose page two of them are about
     const user = (await w.t.app.deps.bearerUser({ method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${w.token}` }, cookies: {}, body: null }))!;
     const { set, results } = await w.t.app.deps.profileEdits.submitSet(user, 'bea', { summary: 'Her homes', sources: self, changes: [{ op: { op: 'life-add', item: { type: 'home', place: 'Qhidhome' } } }, { op: { op: 'life-add', item: { type: 'home', place: 'Harwell' } } }] }, { via: 'web' });
@@ -1032,7 +1033,7 @@ describe('what follows from a hidden field', () => {
     ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
     ok(await w.lee.patch('/api/me', { researchConsent: true }));
     const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
-    const tool = (name: string, args: Record<string, unknown>) => new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+    const tool = (name: string, args: Record<string, unknown>) => new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
     const story = (more: Record<string, unknown>) => ({ kind: 'story', summary: 'A story', details: '', sources: goodSources, story: { title: 'The walk', markdown: 'They walked.', ...more } });
     const journey = (people: unknown[], more: Record<string, unknown> = {}) => ({ op: 'journey-edit', id: 'zan-voyage', journey: { people, ...more }, was: {} });
     const naming: Record<string, (id: string) => Promise<{ status: number; body: unknown }>> = {
@@ -1112,8 +1113,8 @@ describe('what a story and a life story show and name', () => {
   const listed = async (w: World) => (await w.t.db.query<{ person_id: string }>("SELECT person_id FROM fh.story_person WHERE story_slug = 'the-alders' AND in_list ORDER BY position")).map((r) => r.person_id);
   const story = async (c: Client) => (await c.get('/api/stories/the-alders')).body;
   const life = async (c: Client) => (await c.get('/api/people/gus/profile')).body.texts.narrative.value as string;
-  const tool = async (w: World, name: string, args: unknown) => {
-    const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
+  const tool = async (w: World, name: string, args: Record<string, unknown>) => {
+    const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
     expect(r.body.result.isError, JSON.stringify(r.body).slice(0, 400)).toBeFalsy();
     return r.body.result.structuredContent ?? JSON.parse(r.body.result.content[0].text);
   };
@@ -1163,9 +1164,9 @@ describe('what a story and a life story show and name', () => {
     ok(await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve' }));
     expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The whole end.'), hero: 'm-zan' });
     const read = await tool(w, 'get_story', { slug: 'the-alders' });
-    const made = await tool(w, 'update_story', { slug: 'the-alders', version: read.version, summary: 'The end again', edits: [{ old_text: 'The whole end.', new_text: 'The end.' }], sources: goodSources });
+    const made = await tool(w, 'update_story', { slug: 'the-alders', version: read.version, summary: 'The end again', edits: [{ old_text: 'The whole end.', new_text: 'The end.[^1]' }], sources: goodSources });
     ok(await w.admin.post(`/api/admin/suggestions/${made.id}/decision`, { decision: 'approve' }));
-    expect((await stored(w)).story).toEqual({ body_md: TEXT, hero: 'm-zan' });
+    expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The end.[^1]'), hero: 'm-zan' });
     // the life story, by an administrator and by a member
     w.t.advance(1000);
     ok(await change(w.admin, 'gus', fieldChange('narrative', READ, READ.replace('The end.', 'The very end.')), register));
@@ -1173,7 +1174,7 @@ describe('what a story and a life story show and name', () => {
     await kept(w, 'gus', fieldChange('narrative', READ.replace('The end.', 'The very end.'), READ), register);
     expect((await stored(w)).life).toBe(TEXT);
     for (const x of HIDE) ok(await w.admin.post('/api/admin/unhide', x));
-    expect(await stored(w)).toEqual(was);
+    expect(await stored(w)).toEqual({ ...was, story: { ...(was.story as object), body_md: TEXT.replace('The end.', 'The end.[^1]') } });
     expect((await story(w.lee)).hero).toBe('m-zan');
   });
 
@@ -1254,7 +1255,7 @@ describe('a family link that is hidden is not told of to someone who proposes it
       if (without) await w.t.db.execute(gone);
       w.t.app.deps.tree.invalidate();
       const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
-      const tool = async (dry: boolean) => plain(await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: { personId: 'gus', summary: 'What the register says', sources: goodSources, changes: [op], ...(dry ? { dry_run: true } : {}) } } }, { csrf: false, origin: null, cookies: false, headers }));
+      const tool = async (dry: boolean) => plain(await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: asAssistant('update_person', { personId: 'gus', summary: 'What the register says', sources: goodSources, changes: [op], ...(dry ? { dry_run: true } : {}) }) } }, { csrf: false, origin: null, cookies: false, headers }));
       const asked = [await tool(true), await tool(false)];
       const site = await change(w.bea, 'gus', op, register);
       return { w, site, all: [...asked, plain(site), plain(await w.lee.get('/api/suggestions'))] };

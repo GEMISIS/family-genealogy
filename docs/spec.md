@@ -714,17 +714,42 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `get_research_scope {personId}` / `list_open_branches {}` — see "Research scope and consent"
 - `get_person_for_update {id, sections?, full?}` — the pieces of a page as `ProfileEditService.get` gives them, with their
   ids, sources, what a change does for this caller, and the changes waiting; about 15 kB, shortened when longer
-- `update_person {personId, summary, sources, changes?, records?, dry_run?}` — a set of `ProfileOp`s without `was`
+- `get_guidelines {}` — the house rules in under 500 words (`mcp/guidelines.ts`)
+- `update_person {personId, summary, sources?, changes?, records?, dry_run?, request_id?}` — a set of `ProfileOp`s without `was`
   (`submitSet(…, {via: "mcp", asAdmin?, dryRun?})`), and structured records (`fact` suggestions) in the same set. A
   `life-edit` names only what changes. `picture-add` names the file by its web address, and a record may have
   `scans` ("Files an assistant names by their web address"). Not offered: the `paragraph-…` ops. A refusal is a tool result with
   `isError: true` carrying the service's code and message (`branch_closed` with the full explanation; `invalid_set` with
   each fault by its index and how to correct it)
-- `add_person {name | given, middle, surname, …, relation: {personId, relation, …}, sources, allowDuplicate?}` — `addPerson`; a
-  namesake on record is answered with `candidates` and nothing is sent
+- `add_person {name | given, middle, surname, …, relation: {personId, relation, …}, sources, notTheSameAs?, dry_run?, request_id?}` — `addPerson`; a
+  namesake on record who may be the same by their year of birth (within ten years, or one of the two not known) is answered with
+  `candidates` and nothing is sent, until the call names them in `notTheSameAs`
 - for a connection with `assistantAdmin` only: `list_review_queue`, `get_review_set`, `decide_review`, `list_accounts`,
   `link_account`, `set_account_disabled`, `list_invites`, `create_invite`, `revoke_invite` — see "Change sets, and what an
   assistant may do"
+- **Every change through an assistant cites a source** (`core/cited.ts`; the owner's rule of 28 Dec 2026). It is held in the core and
+  not in the tools: `profileEdits.submit`, `submitSet` and `addPerson` (`cite`) and `suggestions.create` (`assistantSources`), for
+  `via: "mcp"` alone, with `asAdmin` or without, whether the change waits or applies. `docs/mcp.md`, "Every change says where it comes
+  from", has the rule and the kinds as a member reads them.
+  - A piece of a set takes nothing from the set's `sources`: it has its own, or points at one (`{ref}`, resolved by `mcp/sources.ts`). `400
+    source_required` otherwise, `400 mark_required` for a text that marks nothing of what it adds. What a change states is `STATES`, one answer for every kind of change; what a tool sends is `sourced` of
+    its definition (`mcp/shared.ts`), and `test/mcp-sourced.test.ts` fails for a writing tool without one.
+  - A `SourceRef` or a suggestion's source sent this way has `says` and `read` (`record | image | transcription | index`; `fh.source.read_as`
+    once it is in the record, as `record | image | transcript | index-entry`) besides what every source has, `file`, `told` (the day) and
+    `tradition` where they apply, and `check`. None of these is read from anybody who types on the site.
+  - `told` is a family statement ("Told by …"): whose and when are the server's. `400 told_before_their_time` when somebody it is about died
+    before the member was born (or was born more than 110 years before them) and it is not marked `tradition`.
+  - `check: {address: "opened" | "not-checked", why?, quote?: "found" | "not-found"}` is what `core/source-checks.ts` saw: all the addresses of a
+    call at once within 5 s, at most 8 a call and `COPIES_PER_DAY` (30, `ADMIN_COPIES_PER_DAY` 300) a day, each noted as `web-file-fetched` in the
+    change log first. Nothing is kept of the page (the saved copy is made when the source joins the record). What was seen is
+    remembered for a day in the table of what expires, under hashes. An address with the first and last name of somebody living is
+    not asked for.
+  - `change.cited` / `proposed.cited`, worked out by the server: `ceiling` (`probable | lead`: the most its sources carry; a grade above it is lowered to
+    it, a line of a life starts at it), `replaces: [{what, has, sources, rival?}]` (what the record has on a source; `400 why_needed` without a
+    `note`; a name and the dates and places of birth and death stay as rival values with their sources), `uncited` (how passages without a mark
+    begin). Served to whoever reviews the piece, as `cited` of a change to a page and in `after` of any other piece.
+  - Refusals of the tools have `structuredContent.refused: {code, argument?, message}`; the log has the code alone. `request_id` (`mcp/once.ts`) is
+    kept for a day as hashes, with the ids of what was sent.
 - `pitch_story {pitch, why, people?, draws_on?, opening?, related_story?}` / `list_story_pitches {}` /
   `propose_story {title, markdown, summary, sources, pitchId?, …}` / `update_story {slug, version, summary,
   markdown | edits:[{old_text, new_text}], title?, sources?: [{ref?, title, url?, citation?, quote?}], pictures?: [{ref, url, caption, page, credit, …}], …}` — story ideas and stories as one markdown document; each write
@@ -4770,12 +4795,13 @@ session by `PATCH /api/me/connections/{id}` / `/api/me/tokens/{id}` `{changes: b
 renewal, gone with the connection, and read at every use. It is not on the consent page. The page asks before it is turned on, and once more for an app at an address
 the site does not know. Each change of it is in the audit trail (`assistant-changes-changed`) and giving it is emailed to the account
 (`assistant-changes-connection`). It does not go with the administrator role. With it a bearer caller has `assistantChanges`, and the tools send `{via: 'mcp', asMember: true}`: what they
-send does what the member's own hand would, and no more. Under `approve-first` it does nothing.
+send does what the member's own hand would, and no more. It stays `via: "mcp"` all the way, so the rule that every piece cites a source
+holds before anything is applied (`400 source_required`). Under `approve-first` it does nothing.
 
 **A member keeps or declines what their own assistant sent** and still waits. `GET /api/me/assistant-changes` → `{sets}` lists it, `GET
 /api/review/sets/{ref}` opens it in the same dialog as every review, and `POST /api/me/approvals/decisions` answers, a piece at a time; a
 decline needs no reason. What is kept is then the member's own change by hand (`decided_role = 'member'` or `'self'`, `detail.assistant` in the log), so a picture of
-somebody with an account goes on to them. In a browser session only: an assistant cannot answer for its member. A member nobody has confirmed keeps what is about their own page only.
+somebody with an account goes on to them. A report that somebody with an account has died, and what was sent on the same source, is left to an administrator (`ask_administrator`, `needs_administrator`). In a browser session only: an assistant cannot answer for its member. A member nobody has confirmed keeps what is about their own page only.
 
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).

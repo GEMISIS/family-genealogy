@@ -8,6 +8,7 @@ import { lifeChangeRows, lifeChangeWords } from './profile-life-core.ts';
 /* the server's own reading and putting together of names: pure, with no imports of its own */
 import { birthMiddleOf, composeName, holdsWords, nameAtBirth, parseName, sameName, wordsBefore } from '../../services/api/src/core/name-parts.ts';
 import { LONG_LINK, SOURCE_LIMITS } from './story-sources.ts';
+import type { Cited, SourceHow } from './source-check.ts';
 import type { LightPerson, Media, Source, VisitEntry } from './types.ts';
 
 /* ---------- the shapes ---------- */
@@ -382,7 +383,9 @@ export interface ProfileChangeItem {
   before: unknown;
   after: unknown;
   sources: SourceRef[];
-  sourceLines: { title: string; url?: string; citation?: string; quote?: string; ref?: string }[];
+  sourceLines: ({ title: string; url?: string; citation?: string; quote?: string; ref?: string } & SourceHow)[];
+  /** sent through an assistant: what its sources can carry, and what it replaces that rests on one */
+  cited?: Cited;
   /** the sender’s reason for a removal (served only to those concerned with the change) */
   reason?: string;
   created: string;

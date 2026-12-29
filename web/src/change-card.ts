@@ -15,6 +15,7 @@ import { lifeChangePicture, lifeChangePictureSize } from './profile-life-core.ts
 import type { ProfileChangeItem } from './profile-core.ts';
 import { linksChanged, storyRows } from './story-card.ts';
 import { addressLine } from './review-links.ts';
+import { citedHtml, howHtml, howList, howWords } from './source-check.ts';
 
 const esc = u.esc;
 
@@ -57,16 +58,18 @@ export function sourcesHtml(item: ProfileChangeItem, folded?: boolean): string {
   const all = item.sourceLines || [], put = item.lifeStory ? item.lifeStory.sources.added.map((n) => item.lifeStory!.refs.sources[n]?.title) : [];
   /* those a life story cites are listed with it already, with their numbers (story-card.ts) */
   const lines = item.lifeStory ? all.filter((l) => !l.ref && !put.includes(l.title)) : all;
-  if (all.length && !lines.length) return '';
+  const drawn = item.lifeStory ? howList(all.filter((l) => !lines.includes(l))) : '';
+  if (all.length && !lines.length) return drawn;
   /* a picture from the web says where it was found: that is its source */
   if (!lines.length && lifeChangePicture(item) && !!item.after && typeof item.after === 'object' && 'page' in item.after) return '';
   if (!lines.length) return item.state === 'waiting' && !item.removal && !lifeChangePicture(item) && !/remov|taken/i.test(item.summary) ? '<p class="note">No source was given.</p>' : '';
   const list = '<ul>' + lines.map((l) => {
     const url = u.safeUrl(l.url);
     /* the title is the sender's own label: the address says where it really goes */
-    return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(l.title) + '</a>' + addressLine(url) : '<span>' + esc(l.title) + '</span>') + (l.citation && !/^Source \d+$/.test(l.citation) ? '<small>' + esc(l.citation) + '</small>' : '') + (l.quote ? '<q>' + esc(l.quote) + '</q>' : '') + '</li>';
+    return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(l.title) + '</a>' + addressLine(url) : '<span>' + esc(l.title) + '</span>') + (l.citation && !/^Source \d+$/.test(l.citation) ? '<small>' + esc(l.citation) + '</small>' : '') + (l.quote ? '<q>' + esc(l.quote) + '</q>' : '') + howHtml(l) + '</li>';
   }).join('') + '</ul>';
-  return folded ? '<details class="cc-src cc-fold"><summary>How they know: ' + (lines.length === 1 ? '1 source' : lines.length + ' sources') + '</summary>' + list + '</details>' : '<div class="cc-src"><p class="cc-l">How they know</p>' + list + '</div>';
+  /* folded, but not over something that wants a second look (source-check.ts) */
+  return folded ? '<details class="cc-src cc-fold"' + (lines.some((l) => howWords(l).some((m) => m.warn)) ? ' open' : '') + '><summary>How they know: ' + (lines.length === 1 ? '1 source' : lines.length + ' sources') + '</summary>' + list + '</details>' + drawn : '<div class="cc-src"><p class="cc-l">How they know</p>' + list + '</div>' + drawn;
 }
 /** What else there is to know before deciding: a death report, why, their own word only, and who has agreed or is still to answer. */
 export function changeDetails(item: ProfileChangeItem, mode: CardMode): string {
@@ -75,7 +78,7 @@ export function changeDetails(item: ProfileChangeItem, mode: CardMode): string {
   const expected = mode === 'admin' && item.state === 'waiting' && item.needs !== 'admin' && item.expected.length ? '<p class="cc-expect">Also waiting for ' + esc(item.expected.map((p) => p.name).join(' and ')) + ' to answer. Your decision settles it.</p>' : '';
   return (item.deathReport ? '<p class="cc-mark cc-death">A death report: it goes to the administrators only, and ' + esc(first(item.person) || 'the person') + ' is not told.</p>' : '') +
     (item.reason ? '<p class="cc-reason">Why: “' + esc(item.reason) + '”</p>' : '') +
-    (item.unverified ? '<p class="cc-mark">Unverified: their own word, with no record behind it.</p>' : '') + agreed + expected;
+    (item.unverified ? '<p class="cc-mark">Unverified: their own word, with no record behind it.</p>' : '') + citedHtml(item.cited) + agreed + expected;
 }
 /** The part of the page before and after, how they know, and who has agreed (no header, no buttons). */
 export function changeBody(item: ProfileChangeItem, o: CardOptions): string {

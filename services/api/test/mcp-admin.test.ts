@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ASSISTANT_INVITES_PER_DAY } from '../src/core/accounts';
 import { TOOLS } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, ORIGIN, fixtureRaw, goodSources, inviteFor, lendRights, makeApp, seedAccount, sentToWait, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, ORIGIN, fixtureRaw, goodSources, inviteFor, lendRights, makeApp, seedAccount, sentToWait, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const ADMIN_TOOLS = ['list_review_queue', 'get_review_set', 'decide_review', 'list_accounts', 'link_account', 'set_account_disabled', 'list_invites', 'create_invite', 'revoke_invite'];
@@ -29,7 +29,7 @@ async function rpc(t: TestApp, token: string, method: string, params: Record<str
   return (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method, params }, { csrf: false, origin: null, cookies: false, headers })).body.result;
 }
 async function tool(w: { t: TestApp }, token: string, name: string, args: Record<string, unknown> = {}): Promise<{ data: any; isError: boolean; text: string }> {
-  const result = await rpc(w.t, token, 'tools/call', { name, arguments: args });
+  const result = await rpc(w.t, token, 'tools/call', { name, arguments: asAssistant(name, args) });
   return { data: result.isError ? undefined : result.structuredContent, isError: result.isError, text: result.content[0].text };
 }
 const listed = async (t: TestApp, token: string): Promise<string[]> => (await rpc(t, token, 'tools/list', {})).tools.map((x: any) => x.name);
@@ -164,7 +164,7 @@ describe('the review queue', () => {
 
   it('never publishes a story: a draft waits for a person who has read it, while an idea for one may be accepted', async () => {
     const w = await world();
-    const draft = (await tool(w, w.plain, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
+    const draft = (await tool(w, w.plain, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.[^1]', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
     const idea = (await tool(w, w.plain, 'pitch_story', { pitch: 'A swarm left the hives and two families spent a week quarrelling over it.', why: 'Both families wanted the bees, and only one could keep them.' })).data;
     expect(draft.status).toBe('pending');
     expect(idea.status).toBe('pending');

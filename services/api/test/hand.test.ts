@@ -15,6 +15,8 @@ import type { RawData, SessionUser } from '../src/core/types';
 import { routes } from '../src/router';
 
 const register = [{ kind: 'link', url: 'https://example.org/register/12', title: 'Parish register' }];
+/** The same as an assistant sends it (core/cited.ts): what it says, and how it was read. */
+const cited = [{ ...register[0], says: 'What it says of them', read: 'record' }];
 
 function raw(): RawData {
   const base = fixtureRaw();
@@ -111,7 +113,7 @@ async function assistant(w: World, changes: boolean): Promise<SessionUser> {
   return (await w.t.app.deps.tokens.verifyBearer(made.token)) as SessionUser;
 }
 const sendBy = async (w: World, user: SessionUser, x: Case, id: string) =>
-  w.t.app.deps.profileEdits.submitSet(user, id, { summary: 'What the register says', changes: [{ op: await x.op(w, id), sources: register }] }, { via: 'mcp', ...(user.assistantChanges ? { asMember: true } : {}) });
+  w.t.app.deps.profileEdits.submitSet(user, id, { summary: 'What the register says', changes: [{ op: await x.op(w, id), sources: cited, note: 'The register is the better source' }] }, { via: 'mcp', ...(user.assistantChanges ? { asMember: true } : {}) });
 
 /** Every route a member writes to: where its rows are, or why it changes nothing of the record. */
 const WRITES: Record<string, string> = {
@@ -363,6 +365,28 @@ describe('a death', () => {
     // nor of oneself
     expect((await w.lee.post('/api/people/lee/profile/changes', { op: { op: 'fields', fields: { living: false }, was: { living: true } }, sources: register })).body.error).toBe('ask_administrator');
   });
+
+  it('of somebody with an account is told by nothing else either: not by a record, nor by what an assistant sent on the same source', async () => {
+    const w = await world();
+    await w.t.db.execute("UPDATE fh.account SET link_state = 'confirmed' WHERE person_id = 'bea'");
+    w.t.app.deps.forgetUser((await w.bea.get('/api/me')).body.user.sub);
+    ok(await w.bea.patch('/api/me', { researchConsent: true }));
+    const notice = [{ kind: 'link', url: 'https://example.org/notices/7', title: 'Notice', says: 'What it says of her', read: 'record' }];
+    const fact = { type: 'milestone', kind: 'other', title: 'Funeral at Millbrook', people: ['bea'], person: 'bea', date: '2024' };
+    const sent = await w.lee.post('/api/suggestions', { kind: 'fact', summary: 'Her funeral', personId: 'bea', sources: goodSources, fact });
+    expect([sent.status, sent.body.error]).toEqual([403, 'ask_administrator']);
+    expect(await page(w.lee, 'bea')).not.toContain('Funeral at Millbrook');
+    // without the right: the home comes from the notice of her death, so the member cannot put it on her page either
+    const user = await assistant(w, false);
+    const set = await w.t.app.deps.profileEdits.submitSet(user, 'bea', { summary: 'What the notice says', changes: [{ op: { op: 'fields', fields: { died: { d: '3 May 2024' } } }, sources: notice }, { op: { op: 'life-add', item: line }, sources: notice }] }, { via: 'mcp' });
+    expect(set.results.map((r) => [r.outcome, r.needs])).toEqual([['waiting', 'admin'], ['waiting', 'admin']]);
+    const kept = (await w.lee.post('/api/me/approvals/decisions', { decisions: set.results.map((r) => ({ id: r.id, decision: 'keep' })) })).body.results;
+    expect(kept.map((r: { outcome: string }) => r.outcome)).toEqual(['refused', 'refused']);
+    expect(await page(w.bea, 'bea')).not.toMatch(/Tarrow|3 May 2024|notices\/7/);
+    // with it, nothing of the two is taken
+    await expect(w.t.app.deps.profileEdits.submitSet(await assistant(w, true), 'bea', { summary: 'What the notice says', changes: [{ op: { op: 'fields', fields: { died: { d: '3 May 2024' } } }, sources: notice }, { op: { op: 'life-add', item: { ...line, place: 'Dunmere, England' } }, sources: notice }] }, { via: 'mcp', asMember: true })).rejects.toThrow();
+    expect(await page(w.bea, 'bea')).not.toMatch(/Dunmere|3 May 2024/);
+  });
 });
 
 describe('the switch', () => {
@@ -394,10 +418,34 @@ describe('the switch', () => {
   it('nothing an assistant says of itself counts: without the right it cannot ask to be taken as its member’s hand, nor answer for them', async () => {
     const w = await world();
     const user = await assistant(w, false), edits = w.t.app.deps.profileEdits;
-    await expect(edits.submitSet(user, 'gus', { summary: 'What it says', changes: [{ op: { op: 'life-add', item: line }, sources: register }] }, { via: 'mcp', asMember: true })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(edits.submitSet(user, 'gus', { summary: 'What it says', changes: [{ op: { op: 'life-add', item: line }, sources: cited }] }, { via: 'mcp', asMember: true })).rejects.toMatchObject({ code: 'forbidden' });
     const sent = await sendBy(w, user, CASES['life-add'] as Case, 'gus');
     await expect(w.t.app.deps.suggestions.decide(user, sent.results[0].id, { decision: 'approve' }, { via: 'mcp', as: 'hand' })).rejects.toMatchObject({ code: 'forbidden' });
     await expect(w.t.app.deps.suggestions.decide(user, sent.results[0].id, { decision: 'approve' }, { via: 'mcp' })).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('the right does not take the place of a source: without one nothing is applied, with one it is, as made through that assistant', async () => {
+    const w = await world();
+    const user = await assistant(w, true), { profileEdits, suggestions } = w.t.app.deps;
+    const set = (sources: unknown[], shared: unknown[] = []) => profileEdits.submitSet(user, 'gus', { summary: 'What it says', sources: shared, changes: [{ op: { op: 'life-add', item: line }, sources }] }, { via: 'mcp', asMember: true });
+    const record = (sources: unknown[]) => suggestions.create(user, { personId: 'gus', kind: 'fact', summary: 'His work', sources, fact: { type: 'occupation', person: 'gus', title: 'Beekeeper' } }, { via: 'mcp' });
+    const before = [await page(w.bea, 'gus'), (await w.t.db.query('SELECT id FROM fh.suggestion')).length];
+    const said = async (p: Promise<unknown>): Promise<string> => p.then(() => 'taken', (e) => JSON.stringify([e.code, e.extra?.errors?.map((x: { code: string }) => x.code)]));
+    expect(await said(set([]))).toContain('source_required');
+    // (nor does one given for the set stand for the piece's own)
+    expect(await said(set([], cited))).toContain('source_required');
+    expect(await said(record([]))).toContain('source_required');
+    expect(await said(profileEdits.addPerson(user, { name: 'Hal Linden', sources: [] }, { via: 'mcp', asMember: true }))).toContain('source_required');
+    expect([await page(w.bea, 'gus'), (await w.t.db.query('SELECT id FROM fh.suggestion')).length]).toEqual(before);
+    expect((await w.admin.get('/api/admin/changes/new')).body.count).toBe(0);
+    // sourced, each applies at once, and says which assistant it came through
+    expect((await set(cited)).results.map((r) => r.outcome)).toEqual(['applied']);
+    expect((await record(cited)).status).toBe('approved');
+    expect(await page(w.bea, 'gus')).toContain('Tarrow');
+    expect(await w.t.db.query("SELECT via, status, decided_role FROM fh.suggestion WHERE person_id = 'gus'")).toEqual(Array(2).fill({ via: 'mcp', status: 'approved', decided_role: 'member' }));
+    const log = (await w.admin.get('/api/admin/changes?members=1')).body.changes;
+    expect(log.length).toBeGreaterThan(1);
+    for (const e of log) expect(e).toMatchObject({ assistant: 'Helper', member: true });
   });
 
   it('an unconfirmed member’s assistant changes their own page and no other, with the right or without', async () => {

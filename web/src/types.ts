@@ -6,6 +6,7 @@
 import type { StartAncestor } from './ancestry.ts';
 import type { Tie } from './kinship.ts';
 import type { LifeStoryRefs } from './profile-core.ts';
+import type { SourceHow } from './source-check.ts';
 
 // ---------------------------------------------------------------------------------------------
 // people
@@ -1064,7 +1065,7 @@ export interface PersonDetail {
 export type SuggestionKind = 'correction' | 'addition' | 'new-person' | 'photo' | 'story' | 'journey' | 'fact' | 'other';
 export type SuggestionStatus = 'pending' | 'approved' | 'rejected';
 
-export interface SuggestionSource {
+export interface SuggestionSource extends SourceHow {
   title: string;
   url?: string;
   citation?: string;

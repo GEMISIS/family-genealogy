@@ -30,6 +30,10 @@ export interface ToolDefinition {
   otherWords?: Record<string, (word: string) => string>;
   /** False for the tools that send, take or change something. */
   readOnly: boolean;
+  /** For every tool that is not `readOnly`: what stands behind what it sends. */
+  sourced?: Sourced;
+  /** It sends something that should not be there twice: it takes a `request_id` (once.ts). */
+  once?: true;
   /** Listed for, and answered to, an administrator's assistant only (`user.assistantAdmin`): mcp/admin.ts. */
   adminOnly?: true;
   /** It can take away access or turn something down: the client is told (`destructiveHint`), so that it can ask first. */
@@ -37,11 +41,22 @@ export interface ToolDefinition {
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>>;
 }
 
-/** A refusal or a mistake in the arguments, told to the model as a tool result with `isError`. */
+/**
+ * How what a writing tool sends says where it comes from (core/cited.ts holds it to that; test/mcp-sourced.test.ts
+ * fails for a tool that does not say). `piece`: each change of a call has sources of its own. `finding`: the call is one
+ * finding, and has them. `text`: the text marks them. `none`: it states nothing about the family, and `why` says so.
+ */
+export type Sourced = { by: 'piece' | 'finding' | 'text' } | { by: 'none'; why: string };
+
+/** A refusal or a mistake in the arguments, told to the model as a tool result with `isError`: in words, and as a code and the argument it is about. */
 export class ToolError extends Error {
-  constructor(message: string) {
+  readonly code: string;
+  readonly argument?: string;
+  constructor(message: string, told: { code?: string; argument?: string } = {}) {
     super(message);
     this.name = 'ToolError';
+    this.code = told.code ?? /^Refused \(([a-z_]+)\)/.exec(message)?.[1] ?? 'invalid_argument';
+    if (told.argument) this.argument = told.argument;
   }
 }
 

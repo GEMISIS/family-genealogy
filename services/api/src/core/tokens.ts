@@ -249,6 +249,8 @@ export class GrantEndedError extends Error {
 }
 
 export interface TokenServiceDeps {
+  /** False where members' changes wait (`memberChanges: 'approve-first'`): the right to make changes without review does nothing then. */
+  changesHold?: boolean;
   kv: KV;
   now: () => number;
   /** Loads the account behind a `sub`; null when it is missing, unconfirmed or disabled. `fresh`: its row is read again, whatever is cached. */
@@ -542,7 +544,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
         await kv.update(item.pk, item.sk, { lastUsed: iso(t) }).catch(() => undefined);
         if (item.kind === 'access' && item.pair) await kv.update(item.pair, 'META', { lastUsed: iso(t) }).catch(() => undefined);
       }
-      return { ...user, isAdmin: false, assistantAdmin: right && user.assistantAdmin, assistantChanges: changes, assistant: item.clientName || item.clientHost || item.label || 'an assistant' };
+      return { ...user, isAdmin: false, assistantAdmin: right && user.assistantAdmin, assistantChanges: changes && deps.changesHold !== false, assistant: item.clientName || item.clientHost || item.label || 'an assistant' };
     },
   };
 }

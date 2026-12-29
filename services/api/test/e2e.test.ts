@@ -9,7 +9,7 @@ import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import { totpNow } from '../src/core/totp';
 import type { TestApp } from './fixtures';
-import { ADMIN_EMAIL, Client, ORIGIN, PASSWORD, claim, fixturePeople, fixtureRaw, goodSources, inviteFor, makeApp, reimport, secondFactor, signIn, signInAdmin, signUpRelative, withStory } from './fixtures';
+import { ADMIN_EMAIL, Client, ORIGIN, PASSWORD, claim, fixturePeople, fixtureRaw, goodSources, inviteFor, makeApp, reimport, secondFactor, signIn, signInAdmin, signUpRelative, withStory, agentSources } from './fixtures';
 
 async function inviteFrom(admin: Client, body: Record<string, unknown> = {}): Promise<string> {
   const r = await admin.post('/api/admin/invites', { personId: 'bea', expiresDays: 7, ...body });
@@ -895,9 +895,9 @@ describe('research consent gates suggestions', () => {
 
     const adminUser = (await admin.get('/api/me')).body.user;
     expect(adminUser.isAdmin).toBe(true);
-    await expect(deps.suggestions.create(adminUser, suggestion('hal'), { via: 'mcp' })).rejects.toMatchObject({ status: 403, code: 'branch_closed', message: BRANCH_CLOSED_MESSAGE });
+    await expect(deps.suggestions.create(adminUser, { ...suggestion('hal'), sources: agentSources }, { via: 'mcp' })).rejects.toMatchObject({ status: 403, code: 'branch_closed', message: BRANCH_CLOSED_MESSAGE });
     await cousin.patch('/api/me', { researchConsent: true });
-    const made = await deps.suggestions.create(adminUser, suggestion('hal'), { via: 'mcp' });
+    const made = await deps.suggestions.create(adminUser, { ...suggestion('hal'), sources: agentSources }, { via: 'mcp' });
     expect(made).toMatchObject({ status: 'pending', via: 'mcp', personId: 'hal' });
     // no tool a relative's assistant is offered approves, decides, invites or touches an account; and none at all, an
     // administrator's included, hides, removes, merges or undoes anything, or answers for someone's consent

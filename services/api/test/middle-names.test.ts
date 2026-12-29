@@ -12,7 +12,7 @@ import { SCHEMA_DIR, migrate, readMigrations } from '../src/db/migrate';
 import { PgliteDb } from '../src/db/pglite';
 import type { Row } from '../src/db/types';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, inviteFor, lendRights, makeApp, seededDatabase, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureRaw, inviteFor, lendRights, makeApp, seededDatabase, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 const register = [{ title: 'Marriage register', url: 'https://example.org/register/7' }];
 type Changes = Record<string, Record<string, unknown>>;
@@ -207,7 +207,7 @@ describe('finding people, and assistants', () => {
     await lendRights(w.admin);
     const tool = async (name: string, args: Record<string, unknown>) => {
       const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
       expect(r.body.result?.isError, JSON.stringify(r.body).slice(0, 400)).toBeFalsy();
       return r.body.result.structuredContent;
     };

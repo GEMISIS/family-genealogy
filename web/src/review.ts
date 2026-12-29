@@ -20,6 +20,8 @@ import { api, enc, store } from './store.ts';
 import { familyLinesReady, linked, namesOnCards } from './admin-names.ts';
 import { placesReady } from './placefield.ts';
 import { changeDetails, nowWords, rowsHtml, sourcesHtml } from './change-card.ts';
+import { citedHtml, howList } from './source-check.ts';
+import type { Cited } from './source-check.ts';
 import { linksChanged } from './story-card.ts';
 import { DECLINE_REASONS, reasonProblem, sentWhen } from './profile-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
@@ -81,7 +83,10 @@ function suggestionOf(i: OtherItem, s: Suggestion | undefined): Suggestion {
 }
 /** What such a piece says, as HTML: the one place that draws it. (A proper before and after for a story goes here;
     `drawnOther` is called once it is on the page.) */
-function otherBody(i: OtherItem, s: Suggestion): string { return storyCardBody(s) || A.suggestionBody(s); }
+function otherBody(i: OtherItem, s: Suggestion): string {
+  const story = storyCardBody(s), cited = citedHtml(i.after && typeof i.after.cited === 'object' ? (i.after.cited as Cited) : undefined);
+  return cited + (story ? story + howList(i.sources as Suggestion['sources']) : A.suggestionBody(s));
+}
 function drawnOther(el: HTMLElement, s: Suggestion): void {
   if (typeof v.storyDrafts === 'function') v.storyDrafts(el, [s]);
   if (s.status === 'pending') storyReviews(el, [s]);
