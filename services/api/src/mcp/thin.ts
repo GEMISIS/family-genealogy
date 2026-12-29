@@ -31,6 +31,7 @@ import { fold, queryWords, researchScope, searchText, squash, textMatches } from
 import { alternateField, hides, linkShown, partnershipShown } from '../db/hidden';
 import { note, resolvePerson } from './args';
 import { withStory } from './find';
+import { searchCount } from './searches';
 import { PERSON_ID, ToolError, object, profileUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 
@@ -340,6 +341,7 @@ async function run(args: Record<string, unknown>, ctx: ToolContext): Promise<Rec
   for (const f of found) for (const r of f.reasons) summary[r.code] = (summary[r.code] ?? 0) + 1;
 
   const shown = found.slice(offset, offset + limit);
+  const tried = await ctx.deps.searches.counts(shown.map((f) => idx.people[f.i]!.id));
   // to the anchor, in the words the other lists use (lower case here), or nothing; with no anchor, the record's own (to the root children)
   const from = viewerOf(snap, anchorId);
   const relations = shown.map((f) => {
@@ -360,7 +362,7 @@ async function run(args: Record<string, unknown>, ctx: ToolContext): Promise<Rec
       const next = [`get_person ${p.id}`];
       if (wall) next.push(`get_wall ${p.id}`);
       if (action) next.push(`get_action ${action}`);
-      if (has('unsourced-link') || has('records-disagree')) next.push(`get_person_records ${p.id}`);
+      if (has('unsourced-link') || has('records-disagree') || has('few-sources')) next.push(`list_weak_points ${p.id}`);
       const also = f.reasons.slice(full).map((r) => r.code);
       return {
         id: p.id,
@@ -371,9 +373,9 @@ async function run(args: Record<string, unknown>, ctx: ToolContext): Promise<Rec
         status: p.status ?? 'unknown',
         score: f.score,
         scoreParts: f.parts,
-        reasons: f.reasons.slice(0, full).map(({ code, text }) => ({ code, text })),
+        reasons: f.reasons.slice(0, full).map(({ code, text }) => ({ code, text: text.replace(/\d+(?= searches logged)/, String(tried.get(p.id)?.searched ?? 0)) })),
         ...(also.length ? { alsoMissing: also } : {}),
-        known: `sources ${sourceCount[f.i]}, story ${sets.story.has(p.id) ? 'yes' : 'no'}, parents ${Math.min(2, idx.parents[f.i]!.length)}/2${sets.records.has(p.id) ? ', has records' : ''}`,
+        known: `sources ${sourceCount[f.i]}, story ${sets.story.has(p.id) ? 'yes' : 'no'}, parents ${Math.min(2, idx.parents[f.i]!.length)}/2${sets.records.has(p.id) ? ', has records' : ''}${tried.has(p.id) ? `, searched before: ${searchCount(tried.get(p.id)!)}` : ''}`,
         inScope: f.inScope,
         next: next.slice(0, 3),
       };
@@ -401,7 +403,7 @@ export const UNDER_RESEARCHED_TOOL: ToolDefinition = {
   readOnly: true,
   description:
     'Who to research next: people whose record is thin for how much they matter (missing parents, dates or places, few sources, links with none, no life story), direct ancestors with findable records first. By default the relatives of the family member you act for, not the living, and only people open for research. ' +
-    'Each row has the `reasons`, what is `known` and the `next` call. A status of "lead" or "probable" is not proven: say so.',
+    'Each row has the `reasons`, what is `known` and the `next` call. A status of "lead" or "probable" is not proven: say so. Then get_person, whose `searchedBefore` says where not to look again, and list_weak_points.',
   inputSchema: object({
     of: PERSON_ID('Rank within this person\'s family. Default: the member you act for.'),
     relation: { type: 'string', enum: ['ancestors', 'descendants', 'all'], description: 'Default ancestors.' },

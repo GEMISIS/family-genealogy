@@ -433,6 +433,14 @@ moved to the moment it is stopped), `stopped_at`, `stopped_by`. No foreign keys:
 and who made it. Index (`created_by`, `preview_until`). Rows are never deleted: once the preview is over a row is
 only a pointer for members. A preview is one lookup by `token_hash` with the maker's `account.status`.
 
+**`record_search`** (migration 022; its index is 023) — a search for a person that found nothing, so that nobody repeats it: `id`
+(`rs-…`), `person_id` (not a foreign key: a search never holds a person back), `same_key` (a hash of the place and the terms, whatever
+their spelling and order), `place`, `url` (as given, never fetched), `terms`, `result` (nothing, nothing new), `coverage` (first page,
+every result, gap in the collection), `questions` (`jsonb`: what it was to answer), `note`, `searched_on` (the last day), `times`,
+`runs` (`jsonb`: the last 50 reports, `{on, at, by, via}`; `by` is an account id, whose name is read from the account while there is one).
+Unique index (`person_id`, `same_key`). It goes with the person and follows a merge (`db/searches.ts`); it outlives the account.
+Written by the site only, never by an import. `core/searches.ts`.
+
 **`change_log`** — `id` (time-ordered), `at`, `account_id`, `actor` (account, import, script),
 `table_name`, `row_id`, `action`, `before`, `after` (`jsonb`: the whole record before and after),
 `suggestion_id`, `reason`, `detail` (`member: true` for what a member changed, `assistant`: the name of the assistant it came

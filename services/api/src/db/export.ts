@@ -8,8 +8,8 @@
  */
 import type { Queryable, Row } from './types';
 
-/** Every table of the schema with the columns that order it (its primary key). */
-export const EXPORT_TABLES: readonly { table: string; key: readonly string[] }[] = [
+/** Every table of the schema with the columns that order it (its primary key). `since`: the migration that made it, for one that may not be applied yet when this runs. */
+export const EXPORT_TABLES: readonly { table: string; key: readonly string[]; since?: string }[] = [
   { table: 'schema_migration', key: ['version'] },
   { table: 'tree_version', key: ['id'] },
   { table: 'branch', key: ['id'] },
@@ -61,6 +61,7 @@ export const EXPORT_TABLES: readonly { table: string; key: readonly string[] }[]
   { table: 'identity_request', key: ['id'] },
   { table: 'contribution', key: ['id'] },
   { table: 'share_link', key: ['id'] },
+  { table: 'record_search', key: ['id'], since: '022' },
   { table: 'change_log', key: ['id'] },
 ];
 
@@ -87,6 +88,9 @@ export async function exportTable(q: Queryable, table: string, key: readonly str
   return { rows: lines.length, ndjson: lines.length ? `${lines.join('\n')}\n` : '' };
 }
 
+/** The migrations this database has. */
+export const appliedTo = async (q: Queryable): Promise<Set<string>> => new Set((await q.query<{ version: string }>('SELECT version FROM fh.schema_migration')).map((r) => r.version));
+
 export interface ExportResult {
   prefix: string;
   tables: Record<string, number>;
@@ -102,7 +106,10 @@ export async function exportAll(q: Queryable, put: (key: string, body: string, c
   const prefix = `${opts.prefix.replace(/\/+$/, '')}/${opts.date}/`;
   const tables: Record<string, number> = {};
   let bytes = 0;
-  for (const { table, key } of EXPORT_TABLES) {
+  const applied = await appliedTo(q);
+  for (const { table, key, since } of EXPORT_TABLES) {
+    // (not in the export then, nor in its manifest)
+    if (since && !applied.has(since)) continue;
     const { rows, ndjson } = await exportTable(q, table, key);
     await put(`${prefix}${table}.ndjson`, ndjson, 'application/x-ndjson');
     tables[table] = rows;

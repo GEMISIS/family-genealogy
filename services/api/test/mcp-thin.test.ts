@@ -62,7 +62,7 @@ describe('list_under_researched', () => {
     expect(codes(abe)).toEqual(expect.arrayContaining(['parents', 'possible-parent', 'no-sources', 'no-story']));
     expect(abe.reasons.find((r: { code: string }) => r.code === 'parents').text).toContain('open-good');
     expect(abe.next).toEqual(expect.arrayContaining(['get_person abe', 'get_wall abe']));
-    expect(abe.known).toBe('sources 0, story no, parents 0/2');
+    expect(abe.known).toBe('sources 0, story no, parents 0/2, searched before: 2 searches, last 2026-03-02');
     expect(row(data, 'sam').next).toContain('get_action act-read-register');
     const gus = row(data, 'gus');
     expect(codes(gus)).not.toContain('no-sources');

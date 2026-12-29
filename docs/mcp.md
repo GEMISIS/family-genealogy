@@ -59,6 +59,8 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `list_walls` | The ends of line: everyone whose parents are not known, with a verdict and how much has been searched. |
 | `get_wall` | The file for one of them: what is known, the records that exist, every search and its result, and the re-check list. |
 | `report_recheck` | Send the result of running a re-check again, including "still nothing", to the review queue. |
+| `report_search` | Record a search that found nothing, so that nobody repeats it. Kept at once ("Searches that found nothing", below). |
+| `list_weak_points` | The statements on one person's page that most need a source, why, and the change that puts one on each ("What is weakest on a page", below). |
 
 Every person in a result comes with a link to their profile on the site. Lists are capped (for
 example 20 people per search, 200 per tree) and say `truncated: true` when there is more.
@@ -82,6 +84,7 @@ is. The rest is read once, when it is needed, with `get_help {"topic": …}`:
 | `journeys` | The fields of a journey |
 | `actions` | Help wanted: which kinds an assistant can do, and how a report is written |
 | `walls` | Where the trail stops: the verdicts, the parts of a file, re-checks |
+| `searches` | Searches that found nothing, and what is weakest on a page |
 | `admin` | Review, accounts and invites, for an administrator's assistant |
 
 Without a topic it lists them. `get_guidelines` stays beside it: that is what a good finding is, this is how a call is written.
@@ -139,6 +142,7 @@ to be wrong, or the numbered source that does not say it. (People who type on th
 | `update_person` | every change (`changes[n].sources`) and every record (`records[n].sources`); a new picture is its own evidence (its page and credit), and taking a picture off the site, choosing the profile picture and the member's own About state no fact |
 | `add_person`, `propose_journey`, `report_action`, `report_recheck` | the finding as a whole |
 | `propose_story`, `update_story`, and the life story of `update_person` | the text: a mark after each sentence that states a fact. An addition without any mark is refused (`mark_required`); passages without one are named to the assistant and to the reviewer (a program cannot tell which sentences state a fact) |
+| `report_search` | nothing: it says where somebody looked, and that nothing new was there. The place searched is its source |
 | `pitch_story`, `take_action`, `decide_review`, `link_account`, `set_account_disabled`, `create_invite`, `revoke_invite` | nothing: they state nothing about the family |
 
 A source is one of four things, and anything else is refused with what to send:
@@ -247,6 +251,52 @@ search logged as "nothing" was made), never to present a candidate parent as pro
 a login, payment or human-check page as "needs a sign-in" or "blocked" rather than try to get past
 it. Each report needs a source (for "nothing": the database searched, with the date) and waits for
 an administrator like everything else.
+
+### Searches that found nothing
+
+`get_person` has `searchedBefore`: where that person was looked for in vain, by place and newest first, each with the terms that were tried, the
+day, what came of it, how thorough it was and who looked. The searches in the file of an end of line are among them. `list_under_researched` and
+`list_walls` say it in a few words ("7 searches, last 2026-12-07").
+
+`report_search` adds one. It is **kept at once, without review**, also for an assistant that may only suggest: it states nothing about the family. It
+is shown on the person's page as yours, "through an assistant". You can take it out there, and so can an administrator.
+
+```json
+{ "personId": "ada-rowan-1850", "where": "Tarrow County marriage index, 1840 to 1870", "url": "https://example.org/marriages",
+  "terms": "Ada Rowan, Rowen, 1868 to 1875", "result": "nothing", "coverage": "every result", "questions": ["marriage"],
+  "note": "The years 1871 and 1872 are missing." }
+```
+
+| Argument | What it is |
+|---|---|
+| `where`, `terms` | the place searched, and the names, spellings, years and places tried |
+| `url` | the address of the place. It is kept as given; the site never opens it |
+| `result` | `nothing`, or `nothing new` when all it showed is on record already |
+| `date` | the day of the search, today when left out |
+| `coverage` | `first page`, `every result`, or `gap in the collection` (it has nothing for those years) |
+| `questions` | what it was to answer: `name`, `parents`, `birth`, `marriage`, `death`, `burial`, `children`, `home`, `event`, `work`, `service`, `journey` |
+| `note` | what the search could not cover |
+
+The same place and terms again are the same search, however they are written: it counts one more, and the answer says `alreadyOnRecord` with when it was
+made before. **Something that was found is refused** (`found_something`): it is a finding, and goes to `update_person` with its source. A search that
+could not be made is not reported. Research scope holds as everywhere, and one member can report 150 searches a day.
+
+### What is weakest on a page
+
+`list_weak_points {"id": "ada-rowan-1850"}` names the statements on the page that need a source, the most important first (12 at a time; `more` and
+`next` for the rest):
+
+```json
+{ "statement": "birth", "says": "Born 3 May 1850, Marlow",
+  "why": [{ "code": "weak-source", "say": "Rests only on an online family tree." }], "src": [41],
+  "searchedFor": { "count": "2 searches, last 2026-12-07", "where": ["Marlow register index"] },
+  "fix": { "op": "fields", "fields": { "born": { "d": "3 May 1850", "p": "Marlow" } }, "sources": [{ "ref": "found" }] } }
+```
+
+`why` is one or more of `records-disagree`, `quote-not-found`, `no-source`, `weak-source`, and `not-named`: the page as a whole cites sources, and nobody has said which one
+is for this statement (`maybeIn` has them). `wouldSettle` says for each kind of statement what sort of record would do. `fix` goes into the `changes`
+of `update_person`, with the record in its `sources` under the `ref` "found" (`howToFix` shows the whole call). It sends the statement back as it
+stands, so only the source is added; when the record says something else, change the value in it.
 
 ### Updating a person
 

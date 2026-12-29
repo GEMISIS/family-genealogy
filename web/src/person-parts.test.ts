@@ -19,7 +19,7 @@ test('on a phone: the tree, the family, the story, the life, and the sources las
 
 test('in a wide window the document is as it was: the main column, then the family and the line of descent', () => {
   assert.deepEqual(order(pageBody(false, parts(), '<i>family</i>', '<i>tree</i>')),
-    ['about', 'story', 'stories', 'record', 'wall', 'help', 'service', 'life', 'records', 'pictures', 'visit', 'sources', 'note', 'family', 'tree']);
+    ['about', 'story', 'stories', 'record', 'wall', 'help', 'searches', 'service', 'life', 'records', 'pictures', 'visit', 'sources', 'note', 'family', 'tree']);
 });
 
 test('a part the person has none of leaves nothing behind', () => {

@@ -193,13 +193,20 @@ async function serviceWhere(q: Queryable, where: string, params: unknown[]): Pro
 
 export const serviceOf = (q: Queryable, personId: string) => serviceWhere(q, 'r.person_id = $1', [personId]);
 
+/** The names of one person, once each: the record's own "also known as" is left out where the same name stands beside it with a source or a kind of its own. */
+export const onceEach = <T extends Row>(rows: readonly T[]): T[] => {
+  const words = (r: Row) => String(r.full_text).trim().toLowerCase();
+  const own = new Set(rows.filter((r) => r.origin !== 'record').map(words));
+  return rows.filter((r) => r.origin !== 'record' || !own.has(words(r)));
+};
+
 /** The other names a person goes by, each with its kind and source: the record's own "also known as" and those recorded beside it. */
 export async function namesOf(q: Queryable, snap: Snapshot, personId: string): Promise<{ id: string; kind: string; given: string; surname: string; full: string; fromYear: number | null; src: number[]; origin: string }[]> {
   if (!snap.index.pos.has(personId) || hides(snap.hidden, personId, 'aka')) return [];
   const rows = await q.query<Row>('SELECT id, kind, given, surname, full_text, from_year, source_id, other_source_ids, origin, position FROM fh.person_name WHERE person_id = $1 ORDER BY position, id', [personId]);
   const shown = await visibleSources(q, rows.flatMap((r) => [r.source_id, ...(Array.isArray(r.other_source_ids) ? r.other_source_ids : [])]));
   const order = (r: Row) => (r.kind === 'birth' ? 0 : r.origin === 'record' ? 1 : 2);
-  return rows
+  return onceEach(rows)
     .sort((a, b) => order(a) - order(b))
     .map((r) => ({ id: String(r.id), kind: String(r.kind), given: text(r.given), surname: text(r.surname), full: String(r.full_text), fromYear: num(r.from_year), src: [r.source_id, ...(Array.isArray(r.other_source_ids) ? r.other_source_ids : [])].filter((s) => shown.has(String(s))).map(n), origin: String(r.origin) }));
 }

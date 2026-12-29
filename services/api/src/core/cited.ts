@@ -234,21 +234,33 @@ export const WEAK_SITES: readonly { host: RegExp; path?: RegExp; ceiling: Ceilin
 /** Kinds of the record's own sources that are the same (fh.source.kind). */
 const WEAK_KINDS: Record<string, Ceiling> = { 'compiled-tree': 'lead', 'archive-index': 'probable' };
 
-const weakSite = (address: string | null | undefined): Ceiling | null => {
+/** Why a source is no record by itself, in words: what it is. */
+export interface Weakness { ceiling: Ceiling; what: string }
+const weakSite = (address: string | null | undefined): Weakness | null => {
   if (!address || !URL.canParse(address)) return null;
   const { hostname, pathname } = new URL(address);
-  return WEAK_SITES.find((s) => s.host.test(hostname.toLowerCase()) && (!s.path || s.path.test(pathname.toLowerCase())))?.ceiling ?? null;
+  const site = WEAK_SITES.find((s) => s.host.test(hostname.toLowerCase()) && (!s.path || s.path.test(pathname.toLowerCase())));
+  return site ? { ceiling: site.ceiling, what: site.what } : null;
 };
+const AN_INDEX: Weakness = { ceiling: 'probable', what: 'an index entry, not the record itself' };
+
+/** Of the record's own sources, those that are weak, by number: the one place that says so of a stored source. */
+export async function weakSources(q: Queryable, numbers: readonly number[]): Promise<Map<number, Weakness>> {
+  const rows = numbers.length ? await selectIn<{ number: number; url: string | null; kind: string | null; read_as: string | null }>(q, 'SELECT number, url, kind, read_as FROM fh.source', 'number', [...new Set(numbers)]) : [];
+  return new Map(rows.flatMap((s): [number, Weakness][] => {
+    const kind = WEAK_KINDS[s.kind ?? ''];
+    const weak = kind ? { ceiling: kind, what: kind === 'lead' ? 'an online family tree' : AN_INDEX.what } : (weakSite(s.url) ?? (s.kind === 'family-statement' ? { ceiling: 'probable' as const, what: 'a family member\'s word' } : s.read_as === READ_AS_STORED.index ? AN_INDEX : null));
+    return weak ? [[Number(s.number), weak]] : [];
+  }));
+}
 
 /** The most that a piece resting on these sources can be graded: what the best of them carries. Null: `confirmed` is open to it. */
 export async function ceilingOf(q: Queryable, refs: readonly SourceRef[]): Promise<Ceiling | null> {
-  const numbers = refs.flatMap((r) => (r.kind === 'existing' ? [r.n] : []));
-  const rows = numbers.length ? await selectIn<{ number: number; url: string | null; kind: string | null; read_as: string | null }>(q, 'SELECT number, url, kind, read_as FROM fh.source', 'number', numbers) : [];
+  const known = await weakSources(q, refs.flatMap((r) => (r.kind === 'existing' ? [r.n] : [])));
   const each = refs.map((r): Ceiling | null => {
     if (r.kind === 'self') return r.tradition ? 'lead' : 'probable';
-    if (r.kind !== 'existing') return weakSite(r.kind === 'link' ? r.url : null) ?? (r.read === 'index' ? 'probable' : null);
-    const s = rows.find((x) => Number(x.number) === r.n);
-    return !s ? null : (WEAK_KINDS[s.kind ?? ''] ?? weakSite(s.url) ?? (s.kind === 'family-statement' || s.read_as === READ_AS_STORED.index ? 'probable' : null));
+    if (r.kind !== 'existing') return weakSite(r.kind === 'link' ? r.url : null)?.ceiling ?? (r.read === 'index' ? 'probable' : null);
+    return known.get(r.n)?.ceiling ?? null;
   });
   return !each.length || each.includes(null) ? null : each.includes('probable') ? 'probable' : 'lead';
 }

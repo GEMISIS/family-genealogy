@@ -995,7 +995,39 @@ export interface WallDetail {
   wall: Wall;
   reports: ReportView[];
   actions: ActionBrief[];
+  /** API only: the searches reported on the site, beside the file's own. */
+  searches?: SearchMade[];
 }
+
+/** One search that was made for a person (services/api/src/core/searches.ts): reported on the site, in the file of an end of line, or a re-check on its way there. */
+export interface SearchMade {
+  from: 'site' | 'file' | 'recheck';
+  where: string;
+  url?: string;
+  terms: string;
+  result: string;
+  /** yyyy-mm-dd, the last time ('' where a file does not say). */
+  date: string;
+  times: number;
+  coverage?: string;
+  questions?: string[];
+  note?: string;
+  by?: string;
+  assistant?: true;
+  inFile?: true;
+  waiting?: true;
+  id?: string;
+  mine?: true;
+  removable?: true;
+}
+export interface SearchTrail {
+  /** False while the site is being updated: none can be added. */
+  ready: boolean;
+  /** Newest first. */
+  searches: SearchMade[];
+}
+/** What a member sends of a search that found nothing (`POST /api/people/{id}/searches`). */
+export interface SearchInput { where: string; url?: string; terms: string; result: string; date?: string; coverage?: string; questions?: string[]; note?: string }
 
 /** What a member sends to report a re-check: an ordinary suggestion. */
 export interface RecheckInput {
@@ -1047,6 +1079,8 @@ export interface PersonDetail {
   actions: ActionBrief[];
   /** When this person is an end of line, the short form of their file. */
   wall: PersonWall | null;
+  /** API only: where they were looked for in vain. */
+  searches?: SearchTrail;
   /** API only. */
   research?: ResearchScope;
   /** API only: how the person is tied to whoever is looking (`as`); `cast`: everyone its Family part and `tie` name. */

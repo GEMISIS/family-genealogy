@@ -86,6 +86,7 @@ export const LEFT_TABLES: Record<string, string> = {
   hidden_field: 'no text of the record',
   source_file: 'files, by the names they have',
   source_fetch: 'addresses that were asked',
+  record_search: 'history: where somebody looked and for what, as they wrote it then',
   schema_migration: 'the migrations',
   tree_version: 'a counter',
   media_journey: 'links alone',

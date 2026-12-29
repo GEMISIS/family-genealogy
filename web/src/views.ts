@@ -31,7 +31,7 @@ import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
 import type { PersonExtras } from './life-api.ts';
-import type { ActionBrief, CopyKind, HomeAnswer, LightPerson, Media, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
+import type { ActionBrief, CopyKind, HomeAnswer, LightPerson, Media, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, SearchTrail, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
 
 /** The filters of the People page, kept while the record is open so the list comes back as it was left. */
 export interface PeopleFilter {
@@ -401,7 +401,7 @@ async function leadNumber(id: string): Promise<void> {
 }
 type DrawAgain = Awaited<ReturnType<typeof v.lifeAgain>>;
 function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAgain): void {
-  renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit, again);
+  renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit, again, r.searches);
   /* a name or a year of birth corrected since the address was made (by the page itself, or by somebody else) is a new
      address: the page goes there, without a step in the history */
   nav.tidy(nav.route());
@@ -457,7 +457,7 @@ interface StepLine {
   kind: string | undefined;
   sub: string;
 }
-function renderPerson(p: Person, srcs: Source[], media: Media[], research: ResearchScope | null, service: ServiceEntry[], visit: VisitEntry[], actions: ActionBrief[], wall: PersonWall | null, shown: number, extras: PersonExtras | null, own: PersonOwn | null, askedEdit: boolean, again?: DrawAgain): void {
+function renderPerson(p: Person, srcs: Source[], media: Media[], research: ResearchScope | null, service: ServiceEntry[], visit: VisitEntry[], actions: ActionBrief[], wall: PersonWall | null, shown: number, extras: PersonExtras | null, own: PersonOwn | null, askedEdit: boolean, again?: DrawAgain, trail?: SearchTrail): void {
   const S: Record<number, Source> = {}; srcs.forEach((s) => { S[s.n] = s; });
   /* "Edit my profile": the member's own page only, online (profile-edit.ts); another page's edit address shows the page, and says why */
   const ownPage = st.api && !!st.user && st.user.personId === p.id;
@@ -564,6 +564,8 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     record: facts(p) ? '<section id="ps-record"><h2 class="h3">The record</h2>' + facts(p, fieldCites) + '</section>' : '',
     wall: p.wall ? wallNote(p.wall) : '',
     help: wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '',
+    /* where they were looked for in vain (searches.ts): its place, filled once the page is drawn */
+    searches: st.api ? '<div class="p-searched" id="p-searched"></div>' : '',
     service: service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '',
     life: withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys(),
     /* other names, records that disagree, ties to other people, the people a household enslaved (records.ts) */
@@ -612,6 +614,8 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     v.linkEvidence(u.el('p-fam'), { person: p, sources: S, cites, seq: shown });
   }
   if (records && extras && !sameNames) v.personRecords(u.el('p-records'), { person: p, extras, sources: S, cites, seq: shown });
+  const looked = u.$('p-searched');
+  if (looked) v.searched(looked, p.id, trail);
   if (fieldNums.length) u.main.querySelectorAll<HTMLElement>('[data-fs]').forEach((m) => { m.hidden = !statementOnly((m.dataset.fs || '').split(' ').map(Number), S); });
   if (ownPage && !again) profileApi.waiting(true).then((n) => { const pr = u.$('pe-prompt'); if (!A.current(shown) || !pr || !n) return; pr.innerHTML = esc(promptWords(n)) + ' <a href="#approvals">Look at them</a>'; pr.hidden = false; });
   if (again) editButton(); else if (edit) setEditing(true);

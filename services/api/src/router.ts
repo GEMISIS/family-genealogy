@@ -33,6 +33,7 @@ import { meRoutes } from './routes/me';
 import { peopleRoutes } from './routes/people';
 import { pictureRoutes } from './routes/pictures';
 import { profileRoutes } from './routes/profile';
+import { searchRoutes } from './routes/searches';
 import { setupRoutes } from './routes/setup';
 import { handleShareLink, shareRoutes } from './routes/shares';
 import { suggestionRoutes } from './routes/suggestions';
@@ -43,7 +44,7 @@ import { open } from './routes/types';
 const healthRoutes: Route[] = [open('GET', '/api/health', async () => json(200, { ok: true }))];
 
 // `oauthSiteRoutes`: GET /api/auth/next (where to go after signing in; set by /oauth/authorize)
-export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...ownSignInRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...peopleRoutes, ...pictureRoutes, ...lookupRoutes, ...familyRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
+export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...ownSignInRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...peopleRoutes, ...pictureRoutes, ...lookupRoutes, ...familyRoutes, ...profileRoutes, ...searchRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
 
 /**
  * What an account that waits for an administrator to say who it is reaches beside its setup: its own name, and its own

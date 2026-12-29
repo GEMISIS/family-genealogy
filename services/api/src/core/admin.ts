@@ -18,6 +18,7 @@ import { mergeNarrative } from './narrative';
 import { servedNarrative } from '../db/narrative';
 import { PART_ROW_COLUMNS, derivedBirthOf, partIsSet, partMark, planNameParts, storedParts } from '../db/name-parts';
 import { comparable, planPeople } from '../db/people-writer';
+import { mergeSearches } from '../db/searches';
 import { marksOf } from '../db/site-fields';
 import type { LinkRow, PartnershipRow, SourceRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, SOURCE_COLUMNS, partnershipIdOf, sourceIdOf, sourceOf, sourceRow, splitName, yearIn } from '../db/records';
@@ -226,6 +227,8 @@ function slug(name: string): string {
 }
 
 const BY_MEMBER = "(detail ->> 'member') = 'true'";
+/** What the badge of new changes leaves out: a search that found nothing (core/searches.ts) says nothing of the family to look through. */
+const SAYS_NOTHING = "table_name <> 'record_search'";
 const seenKey = (sub: string): string => `LOGSEEN#${sub}`;
 export const NEW_CHANGES_COUNTED = 99;
 export const NEW_CHANGES_DAYS = 30;
@@ -574,6 +577,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
           await run('accounts', 'UPDATE fh.account SET person_id = $2 WHERE person_id = $1');
           await q.execute('UPDATE fh.person SET relation_via_id = $2 WHERE relation_via_id = $1', [fromId, into]);
           await run('suggestions', 'UPDATE fh.suggestion SET person_id = $2 WHERE person_id = $1');
+          const searches = await mergeSearches(q, fromId, into, at);
+          if (searches) n.searches = searches;
           // --- the kept row takes what it lacked; the other name is remembered as "also known as"
           const fill = ['given_names', 'surname', 'birth_surname', 'birth_date', 'birth_year', 'birth_place', 'birth_place_id', 'birth_country', 'birth_region', 'birth_place_then', 'birth_place_quality', 'death_date', 'death_year', 'death_place', 'death_place_id', 'burial_place', 'memorial_url', 'burial_place_id', 'lived', 'evidence', 'summary', 'biography', 'research_note', 'change_note', 'branch_id', 'side'];
           const [a, b] = [(await q.query<Row>('SELECT * FROM fh.person WHERE id = $1', [into]))[0], (await q.query<Row>('SELECT * FROM fh.person WHERE id = $1', [fromId]))[0]];
@@ -1207,7 +1212,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
       const mark = await deps.kv.get<{ pk: string; sk: string; upTo: string }>(seenKey(admin.sub), 'META');
       const from = mark?.upTo ?? changeId(now() - NEW_CHANGES_DAYS * 86_400_000).slice(0, 9);
       // (the newest of them only: the ids are in the order of time, so that no more is read than there is to count)
-      const rows = await db.query<{ what: string }>(`SELECT coalesce(suggestion_id, id) AS what FROM fh.change_log WHERE id > $1 AND ${BY_MEMBER} AND action <> 'undo' AND undone_at IS NULL ORDER BY id DESC LIMIT $2`, [from, NEW_CHANGES_COUNTED * 5]);
+      const rows = await db.query<{ what: string }>(`SELECT coalesce(suggestion_id, id) AS what FROM fh.change_log WHERE id > $1 AND ${BY_MEMBER} AND ${SAYS_NOTHING} AND action <> 'undo' AND undone_at IS NULL ORDER BY id DESC LIMIT $2`, [from, NEW_CHANGES_COUNTED * 5]);
       return { count: Math.min(NEW_CHANGES_COUNTED, new Set(rows.map((r) => r.what)).size), seen: mark?.upTo ?? null };
     },
 

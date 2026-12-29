@@ -52,6 +52,8 @@ import type { PartSizes } from './core/parts';
 import type { PlacesOptions, PlacesSummary } from './core/tree';
 import { birthplaces } from './core/tree';
 import type { SessionUser } from './core/types';
+import type { SearchService } from './core/searches';
+import { createSearchService } from './core/searches';
 import type { WallService } from './core/walls';
 import { createWallService } from './core/walls';
 import type { UploadService } from './core/uploads';
@@ -168,6 +170,7 @@ export interface AppDeps {
   actions: ActionService;
   /** "Where the trail stops": a wall with its re-check reports, and filing a re-check (through `suggestions`). */
   walls: WallService;
+  searches: SearchService;
   /** Attachments: presigned uploads into quarantine, and who may fetch them. */
   uploads: UploadService;
   /** What an administrator does to the record directly. Only `adminOnly` routes may call it. */
@@ -316,6 +319,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   const facts = createFactAdmin({ db, tree, now, log });
   const actions = createActionService({ kv, docs, tree, suggestions, now, log });
   const walls = createWallService({ tree, suggestions, log });
+  const searches = createSearchService({ db, kv, tree, research, walls, now, log });
 
   const forgetUser = (sub: string): void => {
     accounts.delete(sub);
@@ -361,6 +365,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     suggestions,
     actions,
     walls,
+    searches,
     uploads,
     admin,
     setup,

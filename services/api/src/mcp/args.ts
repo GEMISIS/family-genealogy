@@ -206,7 +206,7 @@ export function fitting(args: Record<string, unknown>, schema: Property): void {
 }
 
 /** Refusals that no help would put right: the call was well written, and something else stands in its way. Every other names the topic. */
-export const NOT_THE_CALL = new Set(['branch_closed', 'too_many_sets', 'too_many_changes', 'too_many_pending', 'too_many_uploads', 'already_pending', 'nothing_changes', 'changed_since', 'set_changed', 'in_progress', 'request_id_used', 'outcome_unknown', 'set_closed']);
+export const NOT_THE_CALL = new Set(['branch_closed', 'too_many_sets', 'too_many_changes', 'too_many_pending', 'too_many_uploads', 'too_many_searches', 'being_updated', 'already_pending', 'nothing_changes', 'changed_since', 'set_changed', 'in_progress', 'request_id_used', 'outcome_unknown', 'set_closed']);
 /** What is wrong with a source has a topic of its own beside the tool's. */
 const ABOUT_SOURCES = new Set(['source_required', 'invalid_source', 'told_before_their_time']);
 

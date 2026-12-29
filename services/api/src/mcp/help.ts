@@ -11,6 +11,7 @@ import { KINDS_HELP, READ_HELP } from '../core/cited';
 import { JOURNEY_FORMAT_HELP } from '../core/journeys';
 import { STORY_MD_HELP } from '../core/story-md';
 import { FACTS, PROPOSABLE_FACTS } from '../db/facts';
+import { AS_IT_STANDS, SEARCHES_HELP } from './searches';
 import { ToolError, object } from './shared';
 import type { ToolDefinition } from './shared';
 import { STORY_GUIDE, STORY_TOOLS_HELP } from './stories';
@@ -100,7 +101,7 @@ const READING = [
 ].join('\n');
 
 const RESEARCH = [
-  'To research one person: list_under_researched or search_people to choose them; get_research_scope; get_person, whose `gaps` say what is missing, unsourced, disputed or due for another look; get_person_records for what is behind the page; then look outside. When you have something, get_person_for_update gives the pieces of the page with their ids and what is waiting already, and update_person sends everything you found about them as one set, with its sources. add_person is for someone not in the record yet; propose_journey for a journey.',
+  'To research one person: list_under_researched or search_people to choose them; get_research_scope; get_person, whose `gaps` say what is missing, unsourced, disputed or due for another look, and whose `searchedBefore` says where not to look again; list_weak_points for the statements that need a source; get_person_records for what is behind the page; then look outside. When you have something, get_person_for_update gives the pieces of the page with their ids and what is waiting already, and update_person sends everything you found about them as one set, with its sources. add_person is for someone not in the record yet; propose_journey for a journey.',
   '',
   'Where research is allowed. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one) and on people not attached to the living family\'s tree (neither they nor anyone connected to them by family links, even possible ones, is living), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. That opens it for that person, their ancestors, their descendants, and the husbands and wives of any of those.',
   'get_research_scope returns `open`, `reason` ("direct-line", "consented", "unattached" or "closed"), `explanation`, and for a consented branch `openedBy`. If a branch is closed, stop and tell the family member; someone in that branch has to open it. Nobody, including administrators, can bypass this.',
@@ -148,7 +149,7 @@ const WALLS_TEXT = [
   'get_wall: what is known and how (`known`); where and when they lived, with the jurisdictions then and now (`where`; `placed: false` means they cannot be placed yet); the records that exist for that place and time, who holds them and how they can be reached (`records`: free online, sign-in, subscription, film or archive only, lost, unknown); the search log (`searched`: date, where, how, link, and the result); what has not been searched yet (`notYetSearched`); `candidates` (possible parents: every one is only a lead, never state them as parents); the `verdict` and why; and the re-check list (`recheck`, numbered: the exact searches worth repeating when new material goes online, with what would count as news). Also the children through whom the family descends, the help-wanted actions that name the same person, whether research on this person is open (`scope`), and the re-check reports already made. In the list, `stale: true` means not checked for more than six months, and `counts` describe every wall, whatever the filter.',
   '',
   'Re-running a wall\'s re-check items and reporting "still nothing" is useful and expected: a dated note that a database was searched again and is still silent is exactly what these files are for, and it stops the next person repeating the search. Report every item you ran with report_recheck, one call each, whatever the result.',
-  '1. `item` is the number of the re-check item you ran (from get_wall); leave it out for a search that is not on the list, and describe it in `result`.',
+  '1. `item` is the number of the re-check item you ran (from get_wall); leave it out for a search that is not on the list, and describe it in `result` (one that found nothing is quicker told with report_search, which waits for nobody).',
   '2. `outcome` is one of: "nothing" (searched, nothing new), "found" (something that bears on the person), "partial", "blocked" (the site refused), "sign-in" (it needs an account you do not have: do not try to get past a login, payment or human check), "not online". `result` says exactly what you searched (the terms, the pages) and what it showed.',
   '3. Sources are required. For "nothing", the source is the database or page you searched, `read` is "index", and `says` is what you searched for and that it was not there.',
   '4. Research scope: the report is anchored on that person; if their branch is closed it is refused (get_wall shows `scope`).',
@@ -194,7 +195,7 @@ export const HELP: Readonly<Record<string, HelpTopic>> = {
   reading: { about: 'what the fields of the read tools mean', text: READING },
   research: { about: 'the steps, where research is allowed, the rules for everything you send, and what becomes of it', text: RESEARCH },
   sources: { about: 'the kinds of source and how each is written', text: SOURCES_TEXT },
-  update_person: { about: 'every change to a page, with its fields', text: [SET_HELP, RULES, OPS_HELP, FIELDS_OF_OPS, ITEMS_HELP, `New pictures: ${PICTURE_HELP}`, LIFE_STORY_HELP, `Example: ${EXAMPLE}`, KINDS_HELP].join('\n') },
+  update_person: { about: 'every change to a page, with its fields', text: [SET_HELP, RULES, AS_IT_STANDS, OPS_HELP, FIELDS_OF_OPS, ITEMS_HELP, `New pictures: ${PICTURE_HELP}`, LIFE_STORY_HELP, `Example: ${EXAMPLE}`, KINDS_HELP].join('\n') },
   records: { about: 'the structured `records` of update_person, with their fields', text: [RECORDS_HELP, RECORDS_NEED, 'Example: "records":[{"type":"milestone","kind":"office","title":"Elected sheriff","date":"1871","place":"Tarrow","sources":[{"n":12}]}]', KINDS_HELP].join('\n') },
   add_person: { about: 'somebody new: `relation`, namesakes', text: ADD_PERSON_TEXT },
   stories: { about: 'the family\'s guide to stories, the format, marks and pictures', text: [STORY_GUIDE, '', STORY_TOOLS_HELP, '', STORY_MD_HELP, '', `New pictures: ${STORY_PICTURES_HELP} ${PICTURE_HELP}`, '', KINDS_HELP].join('\n') },
@@ -202,6 +203,7 @@ export const HELP: Readonly<Record<string, HelpTopic>> = {
   journeys: { about: 'the fields of a `journey`', text: JOURNEYS_TEXT },
   actions: { about: 'help wanted: kinds, reports', text: ACTIONS_TEXT },
   walls: { about: 'where the trail stops: verdicts, re-checks', text: WALLS_TEXT },
+  searches: { about: 'where somebody was looked for in vain, and what on a page is weakest', text: SEARCHES_HELP },
   admin: { about: 'review, accounts and invites, for an administrator\'s assistant', text: ADMIN_TEXT },
 };
 

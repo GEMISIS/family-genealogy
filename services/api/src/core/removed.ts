@@ -24,6 +24,7 @@ import { dropIds, touchesOf, without } from './hidden-changes';
 import type { Entry } from './kept-log';
 import { ENTRY, blankEntries, earlierIds, plainDetail, scrubLog } from './kept-log';
 import { lifespanOf } from './lifespan';
+import { forgetSaid } from './searches';
 import type { Person } from './types';
 import { isPlainObject } from './validate';
 
@@ -116,6 +117,7 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
   const { people } = await loadPeopleFull(q, [id]);
   const person = people.get(id);
   if (!person) return false;
+  await forgetSaid(q, id, field, at);
   const joins = field === 'spouses' || (PARENT_FIELDS as readonly string[]).includes(field);
   const joinedBefore = joins ? await joinedNow(q) : null;
   const story = field === 'summary' || field === 'bio';
@@ -345,6 +347,7 @@ const ABOUT = ['person', 'person_id', 'subject', 'subject_id', 'child_id', 'pare
 /** Every row about them, and what is kept of them elsewhere. Returns how many rows of each kind went. */
 export async function removePerson(q: Queryable, id: string, ctx: RemovalContext): Promise<Record<string, number>> {
   const plan = new Plan();
+  await forgetSaid(q, id, null, isoOf(ctx));
   const counts = await planDeletePerson(q, plan, id);
   await blankChanges(q, new Set([`person:${id}`]), id, ctx, { drop: new Set([id]) });
   await plan.applyIn(q, { actor: ctx.actor, nowMs: ctx.nowMs });

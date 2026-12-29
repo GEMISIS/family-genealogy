@@ -35,7 +35,7 @@ import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
 import { GONE_MEMBER, authorNameOf, typedName } from './author-name';
 import { deathsReported, holderSaidDead, isLiving } from './deaths';
 import type { DecidedBy, NoticeService, ProfileMessage } from './notices';
-import { organizationsById } from './facts';
+import { onceEach, organizationsById } from './facts';
 import type { NameNow } from './name-fields';
 import { NAME_MAX, isBirthNameKey, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields, readOldGiven } from './name-fields';
 import type { AnyNamePart, NameParts } from './name-parts';
@@ -919,11 +919,17 @@ function storyWords(was: unknown, now: string | null): string {
 
 export function summaryOf(op: ProfileOp, names?: Names): string {
   const cut = (s: string) => (s.length > 120 ? `${s.slice(0, 117)}…` : s);
+  // (a link, a journey or a service record sent back as it was is sent for its source)
+  const asItWas = (now: Record<string, unknown>, was: unknown): boolean => isPlainObject(was) && Object.keys(now).length > 0 && Object.entries(now).every(([k, v]) => k in was && same(v, was[k]));
+  const said = (s: string) => cut(s.replace(/^Change (.)/, (_m, c: string) => `A source for what stands. ${c.toUpperCase()}`));
+  if (op.op === 'journey-edit' && asItWas({ ...op.journey }, op.was)) return said(lifeSummary(op));
+  if (op.op === 'service-edit' && asItWas({ ...op.service }, op.was)) return said(lifeSummary(op));
   if (isLifeOp(op)) return cut(lifeSummary(op));
   switch (op.op) {
     case 'connection-add':
     case 'connection-edit':
     case 'connection-remove':
+      if (op.op === 'connection-edit' && op.kind && !op.start && !op.end && asItWas({ kind: op.kind }, op.was)) return said(connectionSummary(op, names?.page ?? 'this person', names?.who ?? (() => null), names?.pageLife));
       return cut(connectionSummary(op, names?.page ?? 'this person', names?.who ?? (() => null), names?.pageLife));
     case 'person-add':
       return cut(`New person: ${op.person.name}`);
@@ -946,6 +952,8 @@ export function summaryOf(op: ProfileOp, names?: Names): string {
       if (f.status !== undefined) parts.push(`How sure the record is: ${f.status}`);
       if (f.group !== undefined) parts.push(f.group ? `Branch: ${f.group}` : 'Branch removed');
       if (f.about !== undefined) parts.push(f.about ? 'About changed' : 'About removed');
+      // (what is sent as it was is sent for its source: `sourcedAsItIs`)
+      if (sourcedAsItIs({ op, sources: [{ kind: 'self' }] })) return cut(`A source for what stands. ${parts.join('; ')}`);
       return cut(parts.join('; '));
     }
     case 'name-add':
@@ -955,6 +963,7 @@ export function summaryOf(op: ProfileOp, names?: Names): string {
     case 'life-add':
       return cut(op.item.type === 'home' ? `Added a home: ${placeText(op.item.place)}` : op.item.type === 'work' ? `Added work: ${op.item.title}` : `Added a life event: ${op.item.title}`);
     case 'life-edit':
+      if (op.was && sameLine(op.item, op.was)) return cut(`A source for what stands. ${op.item.type === 'home' ? `Home: ${placeText(op.item.place)}` : `${op.item.type === 'work' ? 'Work' : 'Life event'}: ${op.item.title ?? placeText(op.item.place)}`}`);
       return cut(op.item.type === 'home' ? `Changed a home: ${placeText(op.item.place)}` : `Changed ${op.item.type === 'work' ? 'work' : 'a life event'}: ${op.item.title ?? placeText(op.item.place)}`);
     case 'life-remove':
       return 'Removed a line of the life';
@@ -1178,6 +1187,14 @@ export async function lifeRows(q: Queryable, personId: string, viewer: { sub: st
 /** A line as `was` compares it: only what the editor shows. */
 const lineValue = (i: LifeItem): Record<string, unknown> => ({ type: i.type, kind: i.kind, title: i.title, date: i.date, end: i.end, fromYear: i.fromYear, toYear: i.toYear, place: i.place, text: i.text, organization: i.organization, ...(i.outcome !== undefined ? { outcome: i.outcome, detail: i.detail } : {}), ...(i.sector !== undefined ? { sector: i.sector } : {}) });
 
+/** Whether an edit of a line sends back what it says: it is sent for its source. (An event of My story has one text, which is its title too.) */
+function sameLine(item: LifeItemIn, line: Record<string, unknown>): boolean {
+  const now = { ...item, place: item.place === undefined ? undefined : placeText(item.place) } as Record<string, unknown>;
+  if (!same(line.text, line.title) && !same(now.text, line.text)) return false;
+  return ['kind', 'title', 'date', 'end', 'place', 'organization', ...(item.type === 'home' ? ['fromYear', 'toYear'] : [])].every((k) => same(now[k], line[k]) || (k === 'kind' && now[k] === undefined) || (k === 'title' && item.type === 'home'))
+    && ['outcome', 'detail', 'sector'].every((k) => now[k] === undefined || same(now[k], line[k]));
+}
+
 // ---------------------------------------------------------------------------------------------
 // sources
 // ---------------------------------------------------------------------------------------------
@@ -1335,6 +1352,19 @@ export async function planKeepCitations(q: Queryable, plan: Plan, personId: stri
 /** What each field of a page is cited as (`citation.field`). */
 const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', middle: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', birthMiddle: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
 
+/** The fields a source can be added to without changing them: not the texts, whose sources stand in them or are given with them. */
+const STATED: ReadonlySet<string> = new Set(['born', 'died', 'buried', 'name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthSurname', 'birthMiddle', 'sex']);
+/**
+ * Whether a `fields` change says what the page said to its sender already, and brings a source: then it is that source, for what
+ * stands there. (One whose value has come to be there since it was sent changes nothing, as before.)
+ */
+function sourcedAsItIs({ op, sources }: ProfileChange): boolean {
+  if (op.op !== 'fields' || !sources.length) return false;
+  const sent = Object.entries(op.fields);
+  const part = (k: string, v: unknown, of: unknown): unknown => (k in PART_FIELDS && isPlainObject(v) && isPlainObject(of) ? Object.fromEntries(PART_FIELDS[k as 'born'].filter((x) => x in of).map((x) => [x, v[x] ?? null])) : v);
+  return sent.length > 0 && sent.every(([k, v]) => STATED.has(k) && v !== 'U' && norm(part(k, v, v)) !== null && canonical(norm(part(k, v, v))) !== '{}' && alike(k, part(k, op.was[k], v), part(k, v, v)));
+}
+
 /**
  * Plans one change to one person's page in `plan`, checking it against the page as it is now
  * (`was`: 409 changed_since when it has moved on, nothing to do when it holds the change already).
@@ -1386,7 +1416,21 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     const todo = keys.filter((k) => !alike(k, pick(fieldNow(current, k), k), proposed(k)));
     for (const k of todo) if (!ctx.acceptCurrent && !alike(k, pick(fieldNow(current, k), k), pick(wasOf(k, op.was[k]), k))) moved[k] = fieldNow(current, k);
     if (Object.keys(moved).length) refuse(409, 'changed_since', 'This part of the page has changed since you opened it. Look at it again.', { now: moved });
-    if (!todo.length) return { ...result, noop: true };
+    if (!todo.length) {
+      const stands = sourcedAsItIs(change) ? [...new Set(keys.map((k) => CITED_AS[k] as string))] : [];
+      if (!stands.length) return { ...result, noop: true };
+      const src = await planSources(q, plan, change.sources, ctx, statement);
+      let cites = 0;
+      for (const field of stands) {
+        const had = await q.query<Row>('SELECT source_id FROM fh.citation WHERE person_id = $1 AND field = $2', [id, field]);
+        for (const n of src.numbers.filter((x) => !had.some((r) => r.source_id === sourceIdOf(x)))) {
+          const row: Row = { id: `f:${id}:${field}:${n}`, source_id: sourceIdOf(n), person_id: id, field, note: src.notes.get(n) ?? null, position: had.length + cites++ };
+          plan.insert(CITE_FIELD_SPEC, row);
+          plan.log({ table: 'citation', rowId: String(row.id), action: 'create', before: null, after: row, suggestionId: ctx.suggestionId });
+        }
+      }
+      return { ...result, fields: keys, sources: src.numbers, noop: !cites };
+    }
     result.fields = todo;
     const story = todo.includes('narrative');
     // the text as the record is now, then with its new sources by number; its new pictures join the gallery
@@ -1541,6 +1585,17 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
 
   if (op.op === 'name-add') {
     const src = await planSources(q, plan, change.sources, ctx, statement);
+    // a name that was added before is not added twice: its source joins the others of it
+    const there = (await q.query<Row>("SELECT id, full_text FROM fh.person_name WHERE person_id = $1 AND kind = $2 AND origin <> 'record' ORDER BY position, id", [id, op.name.kind])).find((r) => same(r.full_text, op.name.full));
+    const stored = there ? await loadFact(q, FACTS.name, { id: String(there.id) }) : null;
+    if (stored) {
+      const more = src.numbers.filter((n) => !stored.src.includes(n));
+      if (!more.length) return { ...result, noop: true };
+      const again: ReadFact = { spec: FACTS.name, row: { ...stored.row }, src: [...stored.src], places: new Map(), orgs: new Map(), people: [id], dropped: [] };
+      attachSources(again, more);
+      await planFact(q, plan, again, { origin: 'site', suggestionId: ctx.suggestionId, stored });
+      return { ...result, fields: ['names'], sources: src.numbers, made: [String(there?.id)] };
+    }
     const fact = factOrRefuse('name', { person: id, kind: op.name.kind, full: op.name.full, ...(op.name.fromYear !== undefined ? { from_year: op.name.fromYear } : {}) }, snap, id, newFactId(FACTS.name, nowMs));
     attachSources(fact, src.numbers);
     await planFact(q, plan, fact, { origin: 'site', suggestionId: ctx.suggestionId, stored: null });
@@ -1656,7 +1711,8 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (stored) {
     // what the page's form did not send stays as it was; an administrator's edit, or one a document supports, keeps how sure the record is
     for (const [column, given] of type === 'milestone' ? ([['outcome', item.outcome], ['detail', item.detail]] as const) : ([['sector', item.sector]] as const)) if (given === undefined) fact.row[column] = stored.row[column] ?? null;
-    if (ctx.sourceOptional || (change.sources.length > 0 && !src.statementOnly && !change.cited?.ceiling)) fact.row.grade = stored.row.grade;
+    // (and one sent back as it stands, for its source alone, is no less sure for having one more)
+    if (ctx.sourceOptional || (change.sources.length > 0 && !src.statementOnly && !change.cited?.ceiling) || (existing && sameLine(item, lineValue(existing.item)))) fact.row.grade = stored.row.grade;
   }
   await planFact(q, plan, fact, { origin: 'site', suggestionId: ctx.suggestionId, stored, contributedBy: ctx.accountId });
   // a line of the research's structured files, once changed here, is the site's: that import leaves it alone from now on
@@ -2484,7 +2540,7 @@ const wasFor = (fields: Record<string, unknown>, was: Record<string, unknown>): 
  * A `fields` change of several facts as one change each, so that a reviewer can keep one and not another:
  * the name and its parts stay together (with the name at birth, which says how they are read), the dates and
  * places of birth, death and burial are apart, and what the page says already is left out. Any other change
- * is one piece. Empty: nothing would change.
+ * is one piece. When all of it is what the page says, and it brings a source, it is a source for that. Empty: nothing would change.
  */
 export function splitPieces(change: ProfileChange, current: CurrentFields): ProfileChange[] {
   const { op } = change;
@@ -2508,6 +2564,11 @@ export function splitPieces(change: ProfileChange, current: CurrentFields): Prof
       if (!(part in value) || same((current[k as 'born'] as Record<string, unknown>)[part], value[part])) continue;
       piece({ [k]: { [part]: value[part], ...(part === 'p' && value.cc ? { cc: value.cc, ...(value.rg ? { rg: value.rg } : {}) } : {}) } });
     }
+  }
+  // nothing differs, and it brings a source: that is what it is sent for
+  if (!out.length && sourcedAsItIs({ ...change, op: { ...op, was: Object.fromEntries(keys.map((k) => [k, fieldNow(current, k)])) } })) {
+    if (naming.length) piece(Object.fromEntries(naming.map((k) => [k, sent[k]])));
+    for (const k of keys) if (!naming.includes(k)) piece({ [k]: sent[k] });
   }
   return out;
 }
@@ -2770,7 +2831,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const reportsDeath = lives && !hand;
     // (by hand it is a change like any other, except of somebody with an account: that is an administrator's to record)
     const deathKept = lives && hand && (mine || holder);
-    const names = hidden.has('aka') ? [] : (await db.query<Row>('SELECT id, kind, full_text, from_year, source_id, other_source_ids, origin FROM fh.person_name WHERE person_id = $1 ORDER BY position, id', [personId])).map((n) => {
+    const names = hidden.has('aka') ? [] : onceEach(await db.query<Row>('SELECT id, kind, full_text, from_year, source_id, other_source_ids, origin FROM fh.person_name WHERE person_id = $1 ORDER BY position, id', [personId])).map((n) => {
       const sourcesN = [n.source_id, ...(Array.isArray(n.other_source_ids) ? n.other_source_ids : [])].filter((x): x is string => typeof x === 'string').map((x) => Number(x.slice(1)));
       const research = n.origin === 'record' || n.origin === 'import';
       // the record's own names are removed with an administrator's check; those of the research's structured files and titles are not offered

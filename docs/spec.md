@@ -661,9 +661,11 @@ Help wanted and attachments (details under "Help wanted")
 
 Where the trail stops (details under that heading)
 - `GET /api/walls?verdict=&branch=&open=1&stale=1&q=&limit=&offset=` → `{built, counts, total, walls:[brief…]}`;
-  `GET /api/walls/{personId}` → `{wall, reports, actions}`; `POST /api/walls/{personId}/recheck`
+  `GET /api/walls/{personId}` → `{wall, reports, actions, searches}`; `POST /api/walls/{personId}/recheck`
   `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`. The list is at most 1,000 a
   request: the app reads on by `offset` until `total`, up to 20,000, and the page says when it stops short.
+- `GET /api/people/{id}/searches` → `{ready, searches}`; `POST /api/people/{id}/searches` `{where, terms, result, url?, date?, coverage?, questions?, note?}`
+  → `{applied: true, search, before}`; `DELETE /api/searches/{id}` → `{removed: "all" | "mine"}` ("Searched before")
 - `GET /api/people/{id}/profile` and `POST /api/people/{id}/profile/changes`: a page as its editor reads it, and a change
   to it ("Edit profile", below). `GET /api/people/{id}` also carries `about` and `fieldSources` (same section).
 - `GET /api/people/{id}` also carries `wall` (brief, or null); `GET /api/actions/{id}` also carries `walls:[{id,name,verdict}]`
@@ -711,6 +713,8 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   `take_action {id, release?}` / `report_action {id, personId?, answers?, details?, sources, attachments?, scans?}` — see "Help wanted"
 - `list_walls {verdict?, branch?, openOnly?, stale?, query?, limit?, offset?}` / `get_wall {id}` /
   `report_recheck {id, item?, outcome?, result, details?, sources, scans?}` — see "Where the trail stops"
+- `report_search {personId, where, terms, result, url?, date?, coverage?, questions?, note?}` — see "Searched before"
+- `list_weak_points {id, limit?, offset?}` — see "What is weakest on a page"
 - `get_research_scope {personId}` / `list_open_branches {}` — see "Research scope and consent"
 - `get_person_for_update {id, sections?, full?}` — the pieces of a page as `ProfileEditService.get` gives them, with their
   ids, sources, what a change does for this caller, and the changes waiting; about 15 kB, shortened when longer
@@ -2260,6 +2264,60 @@ block. The overview says how many lines end and how many are still open. Static 
 re-running a wall's re-check items and reporting "still nothing" is useful and expected, that a search logged as
 "nothing" was made and must not be treated as untried, that candidates are leads and never parents, and that a
 login, payment or human-verification page is reported as `sign-in` or `blocked`, not worked around.
+
+## Searched before (owner, 28 Dec 2026)
+
+Where somebody looked for a person and found nothing, or only what the record has already, is kept so that nobody looks there again.
+Server: `core/searches.ts` (what a search is, who may report one, how it is shown), `db/searches.ts` (its rows), `mcp/searches.ts`,
+`routes/searches.ts`. Web: `web/src/searches.ts`, the dialog in `send-dialog.ts`. Table `fh.record_search` (migration 022, its index 023).
+Tests: `test/searches.test.ts`, `web/src/searches.test.ts`.
+
+- **It applies at once, whoever reports it.** A search that found nothing states no fact about the family, so there is nothing to
+  review and no source to ask for: the place searched is its source. That holds for an assistant without the right to make changes, and
+  under `memberChanges: "approve-first"`. It is in the change log (`record_search`; `member`, `assistant`), and the number of new
+  changes an administrator is shown leaves it out.
+- **It never carries a finding.** `result` is `nothing` or `nothing new`. `found` and `partial` are refused (`400 found_something`) with
+  where a finding goes; a search that could not be made (blocked, a sign-in) is none (`400 invalid_search`).
+- **Who**: an assistant within research scope (`403 branch_closed`), as for every finding; by hand a member an administrator has confirmed,
+  on any page, and anybody on their own (`403 link_unconfirmed`). `SEARCHES_PER_DAY` for one account, by hand and by assistant together
+  (`429 too_many_searches`), beside the allowances of findings.
+- **The same search is one row**: the same person, place and terms, whatever the capitals, accents, marks and the order of the terms
+  (`searchKey`). Reported again it counts one more, takes the later day and that report's words, and the answer says `before: {times, last}`.
+- **Taking one out**: an administrator takes out all of it, a member their own reports (the row goes with the last). What the change log
+  kept of the words goes too.
+- **With the file of an end of line.** The file is the research's and comes with the workspace: nothing here writes into it. Both
+  are read together (`trailOf`): `get_person` (`searchedBefore`), `get_wall` (`searched`), `list_walls`, `list_under_researched`, `GET /api/walls`
+  and the person's page count and show a search whichever has it, once where both do. A re-check (`report_recheck`) is shown
+  to whoever may see that report until the file has been gone over since.
+- **What is hidden is not told**: a search whose words name a hidden person, or say what a hidden field of this person says (its value, the rival ones, and
+  what it said before it was changed on the site), is left out for everybody, and not counted. It goes for good when that is removed for good.
+- **An address** is kept as given and never opened. Logs have counts, never words.
+- It goes with the person, follows a merge (the same search of both becomes one), and outlives the account ("A member").
+- **Before migration 022** reads say `ready: false` and nothing was searched; a report is answered `503 being_updated`.
+- **Web**: "What has been searched" on a person's page, after "Where the trail stops" and "Help wanted": nothing when there is none, folded to one line when
+  there are more than three. "I looked somewhere and found nothing" there, and "A search that found nothing" under "Add to this page", open one dialog.
+
+## What is weakest on a page (owner, 28 Dec 2026)
+
+`list_weak_points` names, for one person, each statement of the page that needs a source: `core/weak.ts`, `mcp/weak.ts`; test
+`test/weak-points.test.ts`. Read-only. It judges nothing by itself: the statements are those of `ProfileEditService.get`, so what is hidden is not there.
+
+| Code | The statement |
+|---|---|
+| `records-disagree` | has a rival value on record that nobody has turned down |
+| `quote-not-found` | was last changed with a quotation that was not on its page (`core/source-checks.ts`) |
+| `no-source` | has no source, and neither has the page (a link: neither person's entry) |
+| `weak-source` | rests only on weak sources (`weakSources` in `core/cited.ts`, the list behind `ceilingOf`) |
+| `not-named` | has no source of its own; the page as a whole, or the entries of the two people of a link, cite some (`maybeIn`) |
+
+The name and the parents come first, then birth, marriage, death and burial, the children, and the life; of one kind, the weakest first. Each
+has what it says, why, its sources, the searches made for it, and `fix`: the change of `update_person` that puts a source on it. There is no `fix`
+where a change of it waits, the member may not change the page, or the branch of the person (or of the one at the other end of a link) is closed.
+
+**A source for what stands.** A change that sends a statement back as it is, with a source it does not have, adds that source and changes
+nothing else. It was so for a line of the life and a family link; it is now for the name, sex, birth, death and burial (`sourcedAsItIs`), a
+journey, a military service record, and a name that is on the page already (`name-add`). A line keeps how sure the record is of it. Nothing is changed
+(`nothing_changes`) when the source is cited for it already, or none is sent. The change is worded "A source for what stands."
 
 
 
@@ -3936,6 +3994,7 @@ No migration.
 | A picture, a portrait, or a name on a picture, for somebody **without** an account, or oneself | at once | own page, at once | waits | as its member's hand | at once |
 | The same for somebody **with** an account | waits for them or an administrator | `403` | waits | waits for them or an administrator | at once |
 | That somebody has died | at once; with an account: `403 ask_administrator` | `403` | waits | as its member's hand | at once |
+| A search that found nothing ("Searched before") | at once | own page, at once; else `403` | at once | at once | at once |
 | Removing a person from the tree | not offered | not offered | not offered | not offered | at once |
 
 - **At once** means: applied in the request, shown to everyone, `200 {applied: true}`, stored as a suggestion of the member's own

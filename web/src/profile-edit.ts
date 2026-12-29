@@ -30,6 +30,7 @@ import { ENTRY_KEY, lifeChipKey } from './profile-life-core.ts';
 import type { DecisionInput } from './types.ts';
 import { personDialog, personPicker } from './personfield.ts';
 import { freeDialog, journeyDialog, recordDialog } from './send-dialog.ts';
+import { lookedDialog } from './searches.ts';
 import { storyEditing } from './profile-story.ts';
 import { leaveSheet, sheetOpen } from './story-sheet.ts';
 import { candidateIds } from './person-match.ts';
@@ -1024,7 +1025,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (rules.child && rules.child.canAdd) items.push(['conn:child', 'A child'], ['conn:sibling', 'A brother or sister']);
     }
     if (lifeEd.canAddPicture()) items.push(['ple:picture', 'A picture']);
-    items.push(['ask:journey', 'A journey they made'], ['ask:record', 'A record that says something different']);
+    items.push(['ask:journey', 'A journey they made'], ['ask:record', 'A record that says something different'], ['looked', 'A search that found nothing']);
     const rest = unshown();
     /* links the Family panel does not draw (a foster or adoptive link the index leaves out): reached from here */
     const loose = conns().filter((c) => c.person && (c.editable || c.removable) && !anchorOf('conn:' + c.relation + ':' + c.person.id));
@@ -1050,6 +1051,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
     }
     /* a journey and a rival record go to an administrator from a dialog of their own (send-dialog.ts) */
     if (k.indexOf('ask:') === 0) { after((o0) => { (k === 'ask:journey' ? journeyDialog : recordDialog)(o0); }); return; }
+    /* a search that found nothing shows at once, in its own place on the page (searches.ts) */
+    if (k === 'looked') { after((o0) => { lookedDialog(o0.personId, o0.opener, o0.done); }); return; }
     if (k.indexOf('add:') === 0) { begin({ key: k.slice(4) as SectionKey, item: 'new', remove: false, back: 'pe-add', at: 'new' }); return; }
     if (k === 'para:new') { begin({ key: 'para', item: 'new', remove: false, back: 'pe-add', at: 'new' }); return; }
     const f = FACTS.find((x) => x.key === k);

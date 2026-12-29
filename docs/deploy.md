@@ -857,6 +857,10 @@ Migration 020 (the address of an emailed invitation: two empty columns) goes the
 deploy**. The code before it does not mind the columns. Should the new code be there first, everything goes on as usual, but the Invites page
 offers no invitation by email until the script has been run.
 
+Migrations 022 and 023 (searches that found nothing: a table and its index) go in either order: before the deploy the older code does not mind them,
+and until they are in, the new code shows no searches and answers "The site is being updated" to whoever reports one. Everything else
+works meanwhile, the nightly export included.
+
 Migration 010 (the life story as one document): run `npx tsx scripts/db-migrate.ts`, then deploy, then
 `npx tsx scripts/import-workspace.ts`, which fills `fh.person.narrative`. In that order: the new code needs
 the column, and code from before it would change `summary` and `biography` under a filled one. Until the

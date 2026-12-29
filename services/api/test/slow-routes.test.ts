@@ -105,6 +105,7 @@ const BODIES: Record<string, unknown[]> = {
   'POST /api/actions': [...each({ title: 'Read the register', question: 'Who was she?', kind: 'free-online-retry', value: 'high', steps: ['Read it'] }, ['title', 'question', 'kind', 'why', 'cost', 'time']), { title: 'Read the register', question: 'Who was she?', kind: 'free-online-retry', steps: [T] }],
   'POST /api/actions/:id/notes': each({}, ['text']),
   'POST /api/actions/:id/report': [{ answers: [T], sources: goodSources }, { answers: ['x'], details: T, sources: goodSources }],
+  'POST /api/people/:id/searches': each({ where: 'Tarrow register', terms: 'Alder', result: 'nothing' }, ['where', 'url', 'terms', 'result', 'date', 'coverage', 'note']),
   'POST /api/walls/:id/recheck': each({ result: 'Nothing found', sources: goodSources }, ['result', 'outcome', 'details']),
 };
 /** Written to with nothing but the address. */
