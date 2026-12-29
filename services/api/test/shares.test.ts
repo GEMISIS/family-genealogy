@@ -125,7 +125,7 @@ describe('what a preview says', () => {
 
   it('a place to visit: its name, where it is and the first sentence of what it is, its picture', async () => {
     const { member } = await world();
-    expect((await make(member, 'place', 'v1')).preview).toEqual({ title: 'Grave of Gus Alder', description: 'Hillside Cemetery · Harwell, Washington State. A flat marker by the c. 1900 gate, cut by Mr. J. Stone.', image: true });
+    expect((await make(member, 'place', 'v1')).preview).toEqual({ title: 'Grave of Gus Alder', description: 'Hillside Cemetery · Harwell, Washington. A flat marker by the c. 1900 gate, cut by Mr. J. Stone.', image: true });
     // its picture is not in the record: the card
     expect((await make(member, 'place', 'v2')).preview).toMatchObject({ title: 'The regiment’s monument', image: false });
   });

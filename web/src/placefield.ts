@@ -4,8 +4,8 @@
 
      Country           a list: the countries the family record's places are in first (the most used one is
                        chosen to begin with), then every country
-     State or region   a list where the country has one (US states with "Washington State" and "Washington,
-                       D.C.", Canadian provinces, the parts of the UK); a short box elsewhere
+     State or region   a list where the country has one (US states with "Washington, D.C.",
+                       Canadian provinces, the parts of the UK); a short box elsewhere
      Town or city      a box, offering the record's own towns in that country and region: picking one uses the
                        record's own name for it (and its county)
      County            optional, for the United States, the United Kingdom and Ireland

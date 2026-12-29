@@ -18,6 +18,7 @@ import { selectIn } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
 import type { PersonBrief, Snapshot } from './snapshot';
 import { briefById } from './snapshot';
+import { searchedAs } from './washington';
 
 export const VISIBILITIES = ['family'] as const;
 
@@ -418,7 +419,7 @@ export interface EnslavedQuery {
 export async function enslavedSearch(q: Queryable, snap: Snapshot, query: EnslavedQuery): Promise<{ total: number; records: EnslavedOut[] }> {
   const rows = await q.query<Row>(`SELECT ${ENSLAVED_COLUMNS} FROM fh.enslaved_record WHERE hidden_at IS NULL ORDER BY record_year NULLS LAST, position, id`);
   const words = fold(query.q ?? '').split(/[^a-z0-9]+/).filter(Boolean);
-  const placeWords = fold(query.place ?? '').split(/[^a-z0-9]+/).filter(Boolean);
+  const placeWords = fold(searchedAs(query.place ?? '')).split(/[^a-z0-9]+/).filter(Boolean);
   const found = rows.filter((r) => {
     if (query.holder && r.held_by_person_id !== query.holder) return false;
     if (query.person && r.held_by_person_id !== query.person && r.received_by_person_id !== query.person && r.linked_person_id !== query.person) return false;

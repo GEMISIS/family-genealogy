@@ -53,6 +53,7 @@ import { squareIn } from './square';
 import type { TagService } from './tags';
 import type { SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
+import { placeWritten } from './washington';
 import { WAITING_LIMITS, holdPlace, isProvisional, notProvisional, placeOfAccount } from './waiting';
 
 export class StoryError extends Error {
@@ -218,8 +219,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
 
   function placeOf(v: unknown, user: SessionUser): { text: string | null; id: string | null; name: string } {
     if (v === undefined || v === null || v === '') return { text: null, id: null, name: '' };
-    const text = asText(v, { max: 120, noAngles: true });
-    if (text === null) return refuse(400, 'invalid_input', 'The place must be plain text of at most 120 characters.');
+    const given = asText(v, { max: 120, noAngles: true });
+    if (given === null) return refuse(400, 'invalid_input', 'The place must be plain text of at most 120 characters.');
+    const text = placeWritten(given);
     // town level: no street addresses, for the living above all
     if (looksLikeStreetAddress(text)) return refuse(400, 'street_address', 'Give the town or village, not a street address. Street addresses are not kept.');
     const name = placeName(text);

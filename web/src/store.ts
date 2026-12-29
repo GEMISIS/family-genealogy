@@ -13,6 +13,7 @@ import { nav } from './nav.ts';
 import { birthName, nameWords, sameName } from './person-match.ts';
 import type { NamesakesAnswer } from './person-match.ts';
 import { knownPlaces, placesLike, recordCountries } from './place-known.ts';
+import { searchedAs } from '../../services/api/src/core/washington.ts';
 import type { KnownPlacesAnswer, KnownPlacesAsk } from './place-known.ts';
 import type {
   AncestorsAnswer, HomeAnswer, PeopleAnswer,
@@ -410,7 +411,7 @@ const local: Reading = {
   search: (params) => {
     const o = params || {};
     return load().then((d) => {
-      const words = norm(o.q).split(/\s+/).filter(Boolean), set = o.within && d.P[o.within] ? subtree(d, o.within, o.relation || 'both') : null;
+      const words = norm(searchedAs(o.q || '')).split(/\s+/).filter(Boolean), set = o.within && d.P[o.within] ? subtree(d, o.within, o.relation || 'both') : null;
       const out = d.L.filter((p) => {
         if (set && !set[p.id]) return false;
         if (o.group && p.group !== o.group) return false;
@@ -448,7 +449,7 @@ const local: Reading = {
   sources: (params) => {
     const o = params || {};
     return load().then((d): SourcesResult => {
-      const q = norm(o.q).split(/\s+/).filter(Boolean);
+      const q = norm(searchedAs(o.q || '')).split(/\s+/).filter(Boolean);
       const out = d.sources.filter((s) => {
         if (o.kind && s.kind !== o.kind) return false;
         if (o.opened && s.checked !== 'opened') return false;

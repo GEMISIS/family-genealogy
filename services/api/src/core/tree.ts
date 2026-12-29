@@ -10,6 +10,7 @@
 import { anchor, bare, bloodFrom, lineage, relate, say } from '../../../../web/src/kinship.ts';
 import type { Blood, Graph, Line, Said, Seen } from '../../../../web/src/kinship.ts';
 import type { LightPerson, Person } from './types';
+import { searchedAs } from './washington';
 
 export { endedWord, ordinal } from '../../../../web/src/kinship.ts';
 export { applyOverlays } from './overlays';
@@ -50,9 +51,9 @@ export function squash(folded: string): string {
     .trim();
 }
 
-/** Splits a query into at most SEARCH_MAX_WORDS words, each with the spellings that count as a hit. */
+/** Splits a query into at most SEARCH_MAX_WORDS words, each with the spellings that count as a hit ("washington state" asks for the state: core/washington.ts). */
 export function queryWords(q: string): string[][] {
-  const words = fold(q).split(' ').filter(Boolean).slice(0, SEARCH_MAX_WORDS);
+  const words = fold(searchedAs(q)).split(' ').filter(Boolean).slice(0, SEARCH_MAX_WORDS);
   return words.map((w) => {
     const s = squash(w);
     return s && s !== w ? [w, s] : [w];

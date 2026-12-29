@@ -22,6 +22,7 @@ import { A, FH, addRoute, st, u, v } from './core.ts';
 import { journeyYear, journeysApi } from './journeys-api.ts';
 import { groupsOf, jumpsOf, listingOf } from './journey-list.ts';
 import { yearIn } from './year.ts';
+import { searchedAs } from '../../services/api/src/core/washington.ts';
 import type { Journey, JourneyBrief, JourneyListing, JourneyQuestion, JourneyDate, JourneyKind, JourneyMeans, JourneyPerson, JourneyPlace, JourneyRecord, JourneyRole } from './journeys-api.ts';
 import { ANCHOR, ccOf, geometry, globeModule, placeSaid, stateOf, townOf } from './places.ts';
 import { needDrawing } from './story-needs.ts';
@@ -85,7 +86,7 @@ export function journeyWhen(j: { depart: JourneyDate; arrive: JourneyDate }): st
   return b !== null && b > a ? a + '–' + b : String(a);
 }
 /** The town of a place as written ("Bremerhaven" of "Bremerhaven, Germany"); a place that is only a country stays
-    whole, and "Washington" keeps the part that says which one (places.ts, `townOf`). */
+    whole, and a town called "Washington" keeps the part that says which one (places.ts, `townOf`). */
 export function shortPlace(p: JourneyPlace | null): string { return p ? townOf(p.name, p.cc, p.rg) || p.name : ''; }
 /** "Bremerhaven, Germany → Castle Point, New York". An end the record does not give is said, not left out.
     short: the towns alone, unless that would make both ends read the same. */
@@ -453,8 +454,8 @@ v.journeys = (seq) => {
   let built: JourneyBrief[] | null = null, fam: Set<string> | null = null;
   const found = new Map<JourneyBrief, string>();
   function here(all: JourneyBrief[]): JourneyListing {
-    const q = norm(f.q.trim()), mine = fam;
-    const matches = (j: JourneyBrief): boolean => { if (!q) return true; let text = found.get(j); if (text === undefined) found.set(j, (text = haystack(j))); return text.indexOf(q) >= 0; };
+    const q = norm(f.q.trim()), state = searchedAs(q), mine = fam;
+    const matches = (j: JourneyBrief): boolean => { if (!q) return true; let text = found.get(j); if (text === undefined) found.set(j, (text = haystack(j))); return text.indexOf(q) >= 0 || text.indexOf(state) >= 0; };
     return listingOf(all, mine ? (j) => j.people.some((id) => mine.has(id)) : null, matches, !f.all);
   }
   function got(r: JourneyListing): void { head = r; rows = r.journeys; draw(); }

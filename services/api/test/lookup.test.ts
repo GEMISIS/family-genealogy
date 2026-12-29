@@ -43,7 +43,7 @@ function journeysFile(): { sources: Record<string, unknown>[]; journeys: Record<
 async function world(raw: Partial<RawData> = {}, personId = 'bea'): Promise<{ t: TestApp; admin: Client; c: Client }> {
   const t = makeApp({ raw: { ...fixtureRaw(), journeys: journeysFile(), ...raw } as RawData, extras: raw.visit !== undefined });
   await t.db.execute(
-    "INSERT INTO fh.event (id, person_id, kind, year, place_id, place_text, origin, position) VALUES ('ned:h1', 'ned', 'residence', 1950, NULL, 'Millbrook, Ohio', 'self', 60), ('gus:h1', 'gus', 'residence', 1970, NULL, 'Spokane, Washington State', 'self', 61), ('gus:h2', 'gus', 'residence', 1980, NULL, 'an old mill', 'self', 62), ('bea:h1', 'bea', 'residence', 1999, NULL, 'Halifax, Nova Scotia', 'self', 63)",
+    "INSERT INTO fh.event (id, person_id, kind, year, place_id, place_text, origin, position) VALUES ('ned:h1', 'ned', 'residence', 1950, NULL, 'Millbrook, Ohio', 'self', 60), ('gus:h1', 'gus', 'residence', 1970, NULL, 'Spokane, Washington', 'self', 61), ('gus:h2', 'gus', 'residence', 1980, NULL, 'an old mill', 'self', 62), ('bea:h1', 'bea', 'residence', 1999, NULL, 'Halifax, Nova Scotia', 'self', 63)",
   );
   const admin = await signInAdmin(t);
   return { t, admin, c: await signUpRelative(t, await inviteFor(t, personId), 'rel@family.test') };
@@ -186,7 +186,7 @@ function browserPlaces(people: LightPerson[], homes: Record<string, { year: numb
   // journeys-api.ts reads a place's name so
   const said = (p: JourneyPlace): string => {
     const name = p.name.trim().split(',').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
-    return name === 'Washington' && p.cc === 'US' && (p.rg === 'WA' || p.rg === 'DC') ? usStateName(p.rg) : name;
+    return name === 'Washington' && p.cc === 'US' && p.rg === 'DC' ? usStateName(p.rg) : name;
   };
   const ends = (x: JourneyPlace | null): void => { if (x) add(said(x), x.cc, x.cc ? x.rg : ''); };
   journeys.forEach((j) => { ends(j.from); ends(j.to); j.via.forEach(ends); });
@@ -223,7 +223,7 @@ describe('GET /api/places/known', () => {
     expect(await names('q=yor')).toEqual(['York, England']);
     expect(await names('q=YORK&cc=GB')).toEqual(['York, England']);
     expect(await names('q=zurich')).toEqual(['Zürich, Switzerland']);
-    expect(await names('cc=US&rg=WA')).toEqual(['Spokane, Washington State']);
+    expect(await names('cc=US&rg=WA')).toEqual(['Spokane, Washington']);
     expect(await names('q=an%20old')).toEqual([]);
     expect(await names('cc=GB&rg=SCT')).toEqual([]);
     expect(await names('limit=2')).toHaveLength(2);
@@ -300,7 +300,7 @@ function startFamily(people: LightPerson[], start: string, leads = false): Set<s
 /** web/src/journey.ts `norm` and `haystack`, over a brief as journeys-api.ts reads it. */
 const norm = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function haystack(j: Brief, P: Record<string, LightPerson>): string {
-  const said = (p: JourneyPlace) => (p.name === 'Washington' && p.cc === 'US' && (p.rg === 'WA' || p.rg === 'DC') ? usStateName(p.rg) : p.name);
+  const said = (p: JourneyPlace) => (p.name === 'Washington' && p.cc === 'US' && p.rg === 'DC' ? usStateName(p.rg) : p.name);
   return norm([j.title, j.vessel === 'unknown' ? '' : j.vessel, j.from ? said(j.from) : '', j.to ? said(j.to) : ''].concat(j.via.map(said), j.people.map((id) => P[id]?.name ?? '')).join(' | '));
 }
 
@@ -324,7 +324,7 @@ describe('GET /api/journeys, a page at a time', () => {
       for (const q of ['', 'alder', 'ALDER', 'washington state', 'washington, d.c.', 'marlow', 'cork', 'zurich', 'journey ned', 'unknown', 'nil stone', 'zzz']) {
         for (const family of [false, true]) {
           const everyone = !family || !inFamily;
-          const want = all.filter((j) => (everyone || theirs(j)) && (!q || haystack(j, P).includes(norm(q.trim()))));
+          const want = all.filter((j) => (everyone || theirs(j)) && (!q || haystack(j, P).includes(norm(q.trim())) || (q === 'washington state' && haystack(j, P).includes('washington'))));
           const got: string[] = [];
           const query = `as=${as}&q=${encodeURIComponent(q)}${family ? '&family=1' : ''}`;
           for (let offset = 0; ; offset += 3) {

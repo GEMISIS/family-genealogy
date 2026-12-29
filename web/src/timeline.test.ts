@@ -19,7 +19,7 @@ function life(id: string, born: number, until: number, extra: Partial<TLLife['p'
 }
 /* the family's numbers, as the page has them */
 function whereIn(lives: TLLife[], from: number, to: number): { alive: number; places: Where[] } { return familyTable(placesOf({ now: 2026, lives: lives.map((l): Life => ({ ...l, assumed: false })), present: [], undated: 0 }, [], { then: { names: [], at: [] }, names: {} })).whereIn(from, to); }
-const NAMES: Record<string, string> = { 'US/OH': 'Ohio', 'US/PA': 'Pennsylvania', 'US/VA': 'Virginia', 'US/WA': 'Washington State', 'DE/': 'Germany', 'DE/HE': 'Hesse', 'US/': 'United States', 'GB/WLS': 'Wales' };
+const NAMES: Record<string, string> = { 'US/OH': 'Ohio', 'US/PA': 'Pennsylvania', 'US/VA': 'Virginia', 'US/WA': 'Washington', 'DE/': 'Germany', 'DE/HE': 'Hesse', 'US/': 'United States', 'GB/WLS': 'Wales' };
 const nameOf = (cc: string, rg: string): string => NAMES[cc + '/' + rg] || cc;
 
 test('eras: the fixed table runs without gaps, and is cut to the record', () => {
@@ -68,9 +68,9 @@ test('the family in time: alive, where, and the line about an event', () => {
   assert.equal(familyLine(w.alive, w.places, { cc: 'DE', rg: null }, nameOf), 'None of the family is known to have been living there; 3 were alive elsewhere.');
   assert.match(familyLine(w.alive, w.places, { cc: null, rg: null }, nameOf), /^3 of the family were alive, most in Ohio, Pennsylvania and Virginia\.$/);
   assert.equal(familyLine(0, [], { cc: null, rg: null }, nameOf), 'Nobody in the family’s record was alive in these years.');
-  /* two places in one state are one name; the state is never a bare "Washington" */
+  /* two places in one state are one name */
   const two = whereIn([life('e', 1900, 1960, { bc: 'US', br: 'PA' }), life('f', 1900, 1960, { bc: 'US', br: 'WA' })], 1910, 1910);
-  assert.equal(familyLine(two.alive, two.places, { cc: 'US', rg: null }, nameOf), '2 of the family were living in Pennsylvania and Washington State.');
+  assert.equal(familyLine(two.alive, two.places, { cc: 'US', rg: null }, nameOf), '2 of the family were living in Pennsylvania and Washington.');
   assert.equal(listWords(['A']), 'A');
   assert.equal(listWords(['A', 'B']), 'A and B');
   assert.equal(listWords(['A', 'B', 'C']), 'A, B and C');

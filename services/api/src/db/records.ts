@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { parseName } from '../core/name-parts';
 import { fold, squash } from '../core/tree';
 import type { CopyKind, Media, Person, Source, SourceCopies, Story, TimelineEntry } from '../core/types';
+import { placeWritten } from '../core/washington';
 import { servedNarrative } from './narrative';
 import type { Row } from './types';
 
@@ -125,11 +126,12 @@ export function splitName(name: string): { given: string | null; surname: string
 
 /**
  * The place a text names, without bracketed notes and trailing remarks, tidied (`tidyPlaceName`).
- * '' when nothing is left. One rule, kept in two places that must agree: here and tools/build.ts `placeName`.
+ * '' when nothing is left. `cc` and `rg`: the modern country and region given with it, if any. One rule, kept in two
+ * places that must agree: here and tools/build.ts `placeName`.
  */
-export function placeName(textAsWritten: unknown): string {
+export function placeName(textAsWritten: unknown, cc?: string | null, rg?: string | null): string {
   if (typeof textAsWritten !== 'string') return '';
-  return tidyPlaceName(
+  const name = tidyPlaceName(
     textAsWritten
       .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
       .split(/\s[—–]\s/)[0]
@@ -137,6 +139,7 @@ export function placeName(textAsWritten: unknown): string {
       .replace(/^[\s,;.?]+|[\s,;.?]+$/g, '')
       .trim(),
   );
+  return placeWritten(name, cc, rg);
 }
 
 /** Initials at the end of a name without their last full stop ("Washington, D.C"). */
@@ -144,16 +147,17 @@ const INITIALS_AT_END = /(?:^|[\s,])(?:\p{L}\.)+\p{L}$/u;
 /**
  * A place name as it is kept: no space before a comma (a note taken out of "Town (1900), State" leaves
  * "Town , State") and initials at the end with their full stop ("Washington, D.C."), which the ends'
- * stray punctuation took with it. Applied to what `placeName` reads, and by the import to the names of
+ * stray punctuation took with it, and the state of Washington as the site writes it
+ * (core/washington.ts `placeWritten`). Applied to what `placeName` reads, and by the import to the names of
  * the rows a database already holds (`placeNameRepairs`), so that both read alike. Idempotent.
  */
 export function tidyPlaceName(name: string): string {
-  const t = name.replace(/\s+([,;])/g, '$1');
+  const t = placeWritten(name.replace(/\s+([,;])/g, '$1'));
   return INITIALS_AT_END.test(t) ? `${t}.` : t;
 }
 
-/** One spelling per place: lower case, no accents, no punctuation. */
-export const normalisePlace = (name: string): string => squash(fold(name));
+/** One spelling per place: lower case, no accents, no punctuation; "Spokane, Washington State" is "spokane washington". */
+export const normalisePlace = (name: string): string => squash(fold(placeWritten(name)));
 
 export function placeIdOf(name: string): string | null {
   const n = normalisePlace(name);
@@ -397,7 +401,7 @@ export function nameRows(personId: string, aka: unknown): PersonNameRow[] {
 export function personRows(p: Person, resolve?: PlaceResolver): PersonParts {
   const places = new Map<string, { country: string | null; region: string | null }>();
   const place = (written: unknown, known?: { cc?: string; rg?: string } | null, year?: number | null): string | null => {
-    const name = placeName(written);
+    const name = placeName(written, known?.cc, known?.rg);
     const id = placeIdOf(name);
     if (!id) return null;
     const found = known ?? (resolve ? resolve(name, year ?? null) : null);

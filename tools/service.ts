@@ -1,6 +1,7 @@
 /* The parts of a supplement that are not people: military service by war, places to see in person,
    and which saved copy of a source exists. Pure functions, called from tools/build.ts.
    Shapes: docs/spec.md, "Service, places to see and saved copies". */
+import { placeWritten } from '../services/api/src/core/washington.ts';
 import type { ArchiveEntry, Findings, LikenessLead, PersonLike, PersonRef, SavedCopy, ServiceCheckInput, ServiceData, ServiceEntry, SourceKey,
   VisitData, VisitEntry, VisitGrave, VisitRegion, War, WarCount } from './lib/types.ts';
 
@@ -140,21 +141,20 @@ export function buildService(F: Findings, { people, mapSrc, canon = x => x, log 
 const KINDS = ['museum object', 'manuscript', 'monument', 'flag', 'battlefield', 'cemetery', 'building', 'marker'];
 function relevanceOf(text: unknown): VisitEntry['relevance'] { const t = String(text || '').toLowerCase(); return /names/.test(t) ? 'names' : /context/.test(t) ? 'context' : 'unit'; }
 /* `home` (from the family config): the US states within a day's drive of where the family lives, nearest first */
-/* "Washington" is never shown bare */
-export function stateLabel(code: string, names: Record<string, string>): string { return code === 'WA' ? 'Washington State' : code === 'DC' ? 'Washington, D.C.' : (names[code] || code); }
+/* a state as the site writes it: "Washington" is the state, and the capital says "D.C." */
+export function stateLabel(code: string, names: Record<string, string>): string { return code === 'DC' ? 'Washington, D.C.' : (names[code] || code); }
 function countryOf(text: unknown, countryNames?: Record<string, string> | null): { cc: string; label: string } {
   const t = str(text).toLowerCase();
   if (/^(usa|u\.s\.a?\.?|us|united states( of america)?)$/.test(t)) return { cc: 'US', label: 'United States' };
   for (const [cc, name] of Object.entries(countryNames || {})) if (String(name).toLowerCase() === t) return { cc, label: name };
   return { cc: '', label: str(text) || 'Elsewhere' };
 }
-/* the US state a region text names: "Pennsylvania", "Some County, Pennsylvania", "Washington State" */
+/* the US state a region text names: "Pennsylvania", "Some County, Pennsylvania", "Washington" (or "Washington State") */
 export function usState(region: unknown, names: Record<string, string>): string {
-  const parts = str(region).split(',').map(x => x.trim().toLowerCase()).filter(Boolean).reverse();
+  const parts = placeWritten(str(region)).split(',').map(x => x.trim().toLowerCase()).filter(Boolean).reverse();
   for (const part of parts) {
-    if (part === 'washington state') return 'WA';
-    if (/^washington,? d\.?c\.?$|^district of columbia$/.test(part)) return 'DC';
-    for (const [code, name] of Object.entries(names)) if (String(name).toLowerCase() === part && !(code === 'WA' && part === 'washington')) return code;
+    if (/^(washington,? )?d\.?c\.?$|^district of columbia$/.test(part)) return 'DC';
+    for (const [code, name] of Object.entries(names)) if (String(name).toLowerCase() === part) return code;
   }
   return '';
 }
@@ -214,7 +214,7 @@ export function buildVisit(F: Findings, { people, media = [], places, photos, ph
     if (c.cc === 'US' && !rg) log(`places to see: no US state recognised in "${e.region}" (${e.title})`);
     const r = region(c.cc, rg, c.label), ids = [...new Set(arr(e.relates_to).map(canon))];
     for (const id of ids) if (!people[id]) log(`places to see: ${e.title}: person ${id} is no longer in the record`);
-    const rec: VisitEntry = { id: 'v' + (i + 1), title: str(e.title), institution: str(e.institution), town: str(e.town), region: str(e.region), country: c.label, rg: r.id,
+    const rec: VisitEntry = { id: 'v' + (i + 1), title: str(e.title), institution: str(e.institution), town: placeWritten(str(e.town)), region: placeWritten(str(e.region)), country: c.label, rg: r.id,
       kind: e.kind !== undefined && KINDS.includes(e.kind) ? e.kind : 'building', relevance: relevanceOf(e.relevance), people: ids.filter(id => people[id]).map(id => who(people[id])),
       what: str(e.what), catalogue: str(e.catalogue), url: /^https?:\/\/\S+$/i.test(str(e.url)) ? str(e.url) : '', visit_note: str(e.visit_note) };
     if (str(e.image)) {

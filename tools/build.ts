@@ -20,6 +20,7 @@ import { uniqueMediaIds } from './lib/media-ids.ts';
 import { resolve } from './lib/workspace.ts';
 /* one reading of a name for the site, the import and this build (the module imports nothing) */
 import { composeNarrative } from '../services/api/src/core/narrative.ts';
+import { placeWritten } from '../services/api/src/core/washington.ts';
 import { isId } from '../services/api/src/core/validate.ts';
 import { MEDIA_NAME_RE, MEDIA_NAME_RULE } from '../services/api/src/core/media-name.ts';
 import { birthSurnameFromParents, parseName, sameName } from '../services/api/src/core/name-parts.ts';
@@ -490,7 +491,7 @@ function lifespan(p: WorkPerson): string {
   if (b) return `b. ${ca(p.born.date)}${b}`; if (d) return `d. ${ca(p.died.date)}${d}`;
   const m = (p.baseYears || '').split('·')[0].trim(); return yearRe.test(m) ? m : '';
 }
-function shortPlace(s: unknown): string { return String(s || '').replace(/\s*\((assumed|probable|compiled|cousin tree|family home)[^)]*\)/gi, '').trim(); }
+function shortPlace(s: unknown): string { return placeWritten(String(s || '').replace(/\s*\((assumed|probable|compiled|cousin tree|family home)[^)]*\)/gi, '').trim()); }
 const out: PersonRecord[] = [];
 for (const p of P.values()) {
   const living = LIVING.has(p.id), minor = MINORS.has(p.id);
@@ -513,7 +514,7 @@ for (const p of P.values()) {
      everyone else, within the research bounds. The living/minor flags are kept only as labels. */
   if (p.born.date || p.born.place) rec.born = { d: p.born.date, p: shortPlace(p.born.place) };
   if (!living && (p.died.date || p.died.place)) rec.died = { d: p.died.date, p: shortPlace(p.died.place) };
-  if (!living && (p.buried.place || p.buried.url)) rec.buried = { p: p.buried.place, u: p.buried.url };
+  if (!living && (p.buried.place || p.buried.url)) rec.buried = { p: placeWritten(p.buried.place), u: p.buried.url };
   if (p.lived) rec.lived = shortPlace(p.lived);
   if (p.evidence) rec.evidence = p.evidence; if (p.summary) rec.summary = p.summary;
   if (tl.length) rec.timeline = tl;
@@ -782,12 +783,13 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
     return y >= 100 && y <= 2029 ? y : null;
   };
   /* the place a text names, without bracketed notes and trailing remarks (db/records.ts `placeName`), tidied: no
-     space left before a comma, and initials at the end with their full stop ("Washington, D.C.") (`tidyPlaceName`) */
-  const tidyPlaceName = (name: string): string => { const t = name.replace(/\s+([,;])/g, '$1'); return /(?:^|[\s,])(?:\p{L}\.)+\p{L}$/u.test(t) ? `${t}.` : t; };
-  const placeName = (text: unknown): string => (typeof text !== 'string' ? '' : tidyPlaceName(text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').split(/\s[—–]\s/)[0].replace(/\s+/g, ' ').replace(/^[\s,;.?]+|[\s,;.?]+$/g, '').trim()));
+     space left before a comma, initials at the end with their full stop ("Washington, D.C.") and the state of
+     Washington as the site writes it (`tidyPlaceName`) */
+  const tidyPlaceName = (name: string): string => { const t = placeWritten(name.replace(/\s+([,;])/g, '$1')); return /(?:^|[\s,])(?:\p{L}\.)+\p{L}$/u.test(t) ? `${t}.` : t; };
+  const placeName = (text: unknown, cc?: string | null, rg?: string | null): string => (typeof text !== 'string' ? '' : placeWritten(tidyPlaceName(text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').split(/\s[—–]\s/)[0].replace(/\s+/g, ' ').replace(/^[\s,;.?]+|[\s,;.?]+$/g, '').trim()), cc, rg));
   /* one spelling for each place: what the id of its row is made from (db/records.ts `normalisePlace`); '' is no place */
   const SPECIAL: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i' };
-  const placeKey = (name: string): string => name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[ßæœøđðþłı]/g, (c) => SPECIAL[c] ?? c).replace(/\s+/g, ' ').trim()
+  const placeKey = (name: string): string => placeWritten(name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[ßæœøđðþłı]/g, (c) => SPECIAL[c] ?? c).replace(/\s+/g, ' ').trim()
     .replace(/['’‘`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   /* the homes a "lived" summary lists: "A → B; C" is three places, in that order (db/records.ts `livedPlaces`) */
   const livedPlaces = (lived: unknown): string[] => (typeof lived !== 'string' ? [] : lived.split(/\s*(?:→|;)\s*/).map((s) => s.trim()).filter((s) => placeName(s) !== ''));
@@ -924,15 +926,15 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
         case 'place': {
           const obj = isRow(v) ? v : null, t = cleanText(obj ? obj.place ?? obj.name : v, 160, false);
           if (!t) return bad(`${col.f}: not a place as plain text`);
-          const name = placeName(t), key = placeKey(name);
-          row[c] = key || null;
-          row.place_text = t;
           /* the country, region and coordinates may stand in the place object or beside it */
           const beside = obj ?? raw;
           const cc = [beside.cc, beside.country].find((x): x is string => typeof x === 'string' && /^[A-Z]{2}$/.test(x));
           const rg = [beside.rg, beside.region].find((x): x is string => typeof x === 'string' && /^[A-Za-z0-9-]{1,12}$/.test(x));
           const lat = num(beside.lat) ?? num(beside.latitude), lon = num(beside.lon) ?? num(beside.longitude);
-          if (key) place = { key, name, text: t, year: null, ...(cc ? { cc, ...(rg ? { rg } : {}) } : {}), ...(lat !== null && lon !== null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : {}) };
+          const said = placeWritten(t, cc, rg), name = placeName(said), key = placeKey(name);
+          row[c] = key || null;
+          row.place_text = said;
+          if (key) place = { key, name, text: said, year: null, ...(cc ? { cc, ...(rg ? { rg } : {}) } : {}), ...(lat !== null && lon !== null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : {}) };
           break;
         }
         case 'org':
@@ -1006,7 +1008,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
       personKnown.add(p.id);
       const own = new Map<string, { cc: string | null; rg: string | null }>();
       const place = (written: unknown, known: { cc: string; rg?: string } | null, year: number | null): void => {
-        const name = placeName(written);
+        const name = placeName(written, known?.cc, known?.rg);
         if (!placeKey(name)) return;
         const found = known ?? resolvePlace(name, year), have = own.get(name);
         if (!have || (!have.cc && found?.cc)) own.set(name, { cc: found?.cc || null, rg: found?.rg || null });
@@ -1041,7 +1043,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
     for (const e of isRow(vd) && Array.isArray(vd.entries) ? vd.entries : []) {
       if (!isRow(e) || typeof e.id !== 'string' || typeof e.title !== 'string' || visitKnown.has(e.id)) continue;
       visitKnown.add(e.id);
-      const parts = [e.town, e.region, e.country].map(placeName).filter((s) => s !== '');
+      const parts = [e.town, e.region, e.country].map((x) => placeName(x)).filter((s) => s !== '');
       if (!e.town || !parts.length) continue;
       const names = [parts.join(', '), ...(parts.length > 2 ? [parts.slice(0, 2).join(', ')] : [])], keys = names.map(placeKey);
       if (keys.some((k) => k !== '' && placeRows.has(k)) || !keys[0]) continue;
@@ -1061,7 +1063,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
     for (const b of Array.isArray(s.body) ? s.body : []) {
       if (!isRow(b) || b.type !== 'map' || !Array.isArray(b.places)) continue;
       for (const p of b.places) {
-        const name = isRow(p) ? placeName(p.name) : '', key = placeKey(name);
+        const name = isRow(p) ? placeName(p.name, typeof p.cc === 'string' ? p.cc : null, typeof p.rg === 'string' ? p.rg : null) : '', key = placeKey(name);
         if (!isRow(p) || !key || mine.has(key)) continue;
         mine.add(key);
         if (planned.has(key)) continue;
@@ -1165,7 +1167,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
       };
       const free = (v: unknown, max: number, what: string, multiline = false): string => { const text = plain(v, max, what, multiline); return text && unknownText(text, what) ? '' : text; };
       const place = (v: unknown, what: string): string => {
-        const text = plain(isRow(v) ? v.place ?? v.name : v, 240, what);
+        const at = isRow(v) ? v : {}, text = placeWritten(plain(isRow(v) ? v.place ?? v.name : v, 240, what), typeof at.cc === 'string' ? at.cc : null, typeof at.rg === 'string' ? at.rg : null);
         if (!text) return '';
         if (unknownText(text, what)) return '';
         if (street(text)) return bad(`${what}: a street address`);

@@ -237,7 +237,12 @@ const PLACE_NAME_CASES: [string, string][] = [
   ['Washington, D.C. (assumed)', 'Washington, D.C.'],
   ['Washington, D.C.?', 'Washington, D.C.'],
   ['Washington, D.C', 'Washington, D.C.'],
-  ['Tarrow, Washington State, U.S.A.', 'Tarrow, Washington State, U.S.A.'],
+  ['Tarrow, Washington State, U.S.A.', 'Tarrow, Washington, U.S.A.'],
+  ['Spokane, washington state (1900 census)', 'Spokane, Washington'],
+  ['Washington State', 'Washington'],
+  ['Washington State Cemetery, Harwell', 'Washington State Cemetery, Harwell'],
+  ['Harwell, Washington Territory', 'Harwell, Washington Territory'],
+  ['Washington City', 'Washington City'],
 ];
 
 describe('records and rows', () => {
@@ -248,6 +253,11 @@ describe('records and rows', () => {
     expect(placeName('Mill Lane Burial Ground, Harwell (probable — service there)')).toBe('Mill Lane Burial Ground, Harwell');
     expect(placeIdOf(placeName('Saint-Étienne, France'))).toBe(placeIdOf('saint etienne  france'));
     expect(placeIdOf('')).toBeNull();
+    // both spellings of the state are one place, and the capital is another
+    expect(placeIdOf('Spokane, Washington State')).toBe(placeIdOf('Spokane, Washington'));
+    expect(placeIdOf('Washington State')).toBe(placeIdOf('Washington'));
+    expect(placeIdOf('Washington')).not.toBe(placeIdOf('Washington, D.C.'));
+    expect(placeName('Washington', 'US', 'DC')).toBe('Washington, D.C.');
     // a note taken out before a comma leaves no space before it; initials at the end keep their full stop
     // (tools/build.test.ts reads the same cases through the build: the two must agree)
     for (const [written, name] of PLACE_NAME_CASES) expect(placeName(written), written).toBe(name);

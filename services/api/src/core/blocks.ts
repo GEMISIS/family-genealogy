@@ -23,6 +23,7 @@
  * pictures, places), from which `story_person` and `story_place` are kept in step.
  */
 import { asText, isId, isPlainObject } from './validate';
+import { placeWritten } from './washington';
 
 export type StoryBlock =
   | { type: 'heading'; text: string }
@@ -358,6 +359,7 @@ function block(raw: unknown, i: number, ctx: StoryContext): StoryBlock {
           if (typeof p.rg !== 'string' || !/^[A-Za-z0-9-]{1,12}$/.test(p.rg) || !place.cc) return bad(`${at}: rg is a region code, given together with cc.`);
           place.rg = p.rg;
         }
+        place.name = placeWritten(place.name, place.cc, place.rg);
         if (p.year !== undefined && p.year !== null) {
           if (typeof p.year !== 'number' || !Number.isInteger(p.year) || p.year < 100 || p.year > 2100) return bad(`${at}: year must be a year.`);
           place.year = p.year;

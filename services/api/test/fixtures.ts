@@ -173,11 +173,11 @@ export function fixtureVisit(): VisitData {
   const who = (id: string, name: string) => ({ id, name, years: '', rel: '' });
   return {
     regions: [
-      { id: 'US-WA', label: 'Washington State', country: 'United States', places: 1, graves: 0, near: 1 },
+      { id: 'US-WA', label: 'Washington', country: 'United States', places: 1, graves: 0, near: 1 },
       { id: 'US-PA', label: 'Pennsylvania', country: 'United States', places: 1, graves: 1 },
     ],
     entries: [
-      { id: 'v1', title: 'Grave of Gus Alder', institution: 'Hillside Cemetery', town: 'Harwell', region: 'Washington State', country: 'United States', rg: 'US-WA', kind: 'cemetery', relevance: 'names', people: [who('gus', 'Stale'), who('gone', 'Gone Alder')], what: 'A flat marker', catalogue: 'Section 84', url: 'https://example.org/grave', visit_note: 'Open daily', media: 'm-gus', near_home: 1 },
+      { id: 'v1', title: 'Grave of Gus Alder', institution: 'Hillside Cemetery', town: 'Harwell', region: 'Washington', country: 'United States', rg: 'US-WA', kind: 'cemetery', relevance: 'names', people: [who('gus', 'Stale'), who('gone', 'Gone Alder')], what: 'A flat marker', catalogue: 'Section 84', url: 'https://example.org/grave', visit_note: 'Open daily', media: 'm-gus', near_home: 1 },
       { id: 'v2', title: 'The regiment’s monument', institution: 'National Park Service', town: 'Gettysburg', region: 'Pennsylvania', country: 'United States', rg: 'US-PA', kind: 'monument', relevance: 'unit', people: [who('sam', 'Sam Alder')], what: 'Where the regiment stood', catalogue: '', url: 'javascript:alert(1)', visit_note: '', media: 'm-missing' },
     ],
     graves: [

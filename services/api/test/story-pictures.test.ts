@@ -158,7 +158,7 @@ describe('the places a chapter\'s card names', () => {
   it('are its place cards\' towns, else those of the places to visit its people have', async () => {
     const { admin } = await world();
     const made = (await admin.post('/api/stories', { title: 'First bees', markdown: words })).body.story;
-    expect(await placesOf(admin, 'first-bees')).toEqual(['Harwell, Washington State']);
+    expect(await placesOf(admin, 'first-bees')).toEqual(['Harwell, Washington']);
     await admin.send('PUT', '/api/stories/first-bees', { version: made.version, markdown: `${words}\n\n::place v2 | Where it ended` });
     expect(await placesOf(admin, 'first-bees')).toEqual(['Gettysburg, Pennsylvania']);
   });

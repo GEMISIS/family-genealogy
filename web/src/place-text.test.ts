@@ -2,10 +2,10 @@
 
    The places are the invented ones of the sample family (sample/) and well-known towns. Each case is written in the
    record's own way and read back into the same parts; a name the parts cannot write again opens as written and is
-   sent unchanged; "Washington" is never written bare. */
+   sent unchanged; "Washington" is the state, "Washington, D.C." the capital. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankPlace, codesIn, composePlace, parsePlace, placeCodes, placeProblem, regionTable } from './place-text.ts';
+import { blankPlace, codesIn, composePlace, parsePlace, placeCodes, placeProblem, regionCodeOf, regionTable } from './place-text.ts';
 import type { PlaceParts } from './place-text.ts';
 
 const at = (o: Partial<PlaceParts>): PlaceParts => ({ ...blankPlace(), ...o });
@@ -13,7 +13,7 @@ const at = (o: Partial<PlaceParts>): PlaceParts => ({ ...blankPlace(), ...o });
 const CASES: [string, PlaceParts, string, { cc: string; rg: string }][] = [
   ['US town', at({ cc: 'US', rg: 'OH', town: 'Millbrook' }), 'Millbrook, Ohio', { cc: 'US', rg: 'OH' }],
   ['US town with a county', at({ cc: 'US', rg: 'PA', town: 'Wyoming Valley', county: 'Luzerne County' }), 'Wyoming Valley, Luzerne County, Pennsylvania', { cc: 'US', rg: 'PA' }],
-  ['Washington State', at({ cc: 'US', rg: 'WA', town: 'Spokane' }), 'Spokane, Washington State', { cc: 'US', rg: 'WA' }],
+  ['the state of Washington', at({ cc: 'US', rg: 'WA', town: 'Spokane' }), 'Spokane, Washington', { cc: 'US', rg: 'WA' }],
   ['the capital', at({ cc: 'US', rg: 'DC', town: 'Washington' }), 'Washington, D.C.', { cc: 'US', rg: 'DC' }],
   ['a part of the capital', at({ cc: 'US', rg: 'DC', town: 'Georgetown' }), 'Georgetown, Washington, D.C.', { cc: 'US', rg: 'DC' }],
   ['a town called Washington elsewhere', at({ cc: 'US', rg: 'PA', town: 'Washington' }), 'Washington, Pennsylvania', { cc: 'US', rg: 'PA' }],
@@ -37,20 +37,37 @@ test('each place is written in the record’s way and read back into the same pa
   }
 });
 
-test('“Washington” is never written bare', () => {
+test('“Washington” is the state, and the capital says “D.C.”', () => {
   const states = regionTable('US') || [];
-  assert.ok(states.some((s) => s[1] === 'Washington State') && states.some((s) => s[1] === 'Washington, D.C.'), 'the list says which');
-  assert.ok(!states.some((s) => s[1] === 'Washington'), 'the list never says bare Washington');
+  assert.deepEqual(states.filter((s) => /Washington/.test(s[1])), [['DC', 'Washington, D.C.'], ['WA', 'Washington']]);
   assert.equal(composePlace(at({ cc: 'US', rg: 'DC' })), 'Washington, D.C.', 'the capital needs no town');
   assert.equal(composePlace(at({ cc: 'US', rg: 'DC', town: 'washington' })), 'Washington, D.C.');
-  /* a stored "Seattle, Washington" is not read as the state: it opens as written */
-  const old = parsePlace('Seattle, Washington');
-  assert.equal(old.older, true); assert.equal(old.then, 'Seattle, Washington');
-  assert.equal(placeProblem(old, { original: 'Seattle, Washington' }), null, 'sent back unchanged, it passes');
-  /* typed new, it is refused with the way to say it */
-  assert.match(placeProblem(at({ older: true, then: 'Seattle, Washington' }))!.msg, /Washington State.*Washington, D\.C\./);
-  assert.match(placeProblem(at({ older: true, then: 'Washington' }))!.msg, /Say which Washington/);
+  const seattle = parsePlace('Seattle, Washington');
+  assert.deepEqual([seattle.older, seattle.town, seattle.cc, seattle.rg], [false, 'Seattle', 'US', 'WA']);
+  /* the state alone opens as any state does ("Ohio"): as written, with its codes; it is not refused */
+  for (const [name, state] of [['Washington', 'WA'], ['Ohio', 'OH']] as const) {
+    const p = parsePlace(name);
+    assert.deepEqual([p.older, composePlace(p), placeCodes(p)], [true, name, { cc: 'US', rg: state }]);
+    assert.equal(placeProblem(p), null);
+  }
+  assert.equal(placeProblem(at({ older: true, then: 'Seattle, Washington' })), null);
   assert.equal(placeProblem(at({ older: true, then: 'Washington, D.C.' })), null);
+  /* the record's codes say which one a bare "Washington" is */
+  assert.equal(composePlace(parsePlace('Washington', { cc: 'US', rg: 'DC' })), 'Washington, D.C.');
+  const georgetown = parsePlace('Georgetown, Washington', { cc: 'US', rg: 'DC' });
+  assert.deepEqual([georgetown.older, composePlace(georgetown), placeCodes(georgetown)], [true, 'Georgetown, Washington', { cc: 'US', rg: 'DC' }], 'not moved to the state');
+});
+
+test('“Washington State” is read as the state and written “Washington”', () => {
+  const town = parsePlace('Spokane, Washington State');
+  assert.deepEqual([town.older, town.town, town.rg, composePlace(town)], [false, 'Spokane', 'WA', 'Spokane, Washington']);
+  assert.equal(composePlace(parsePlace('washington state')), 'Washington');
+  assert.deepEqual(codesIn('Washington State'), { cc: 'US', rg: 'WA' });
+  assert.equal(regionCodeOf('US', 'Washington State'), 'WA');
+  assert.equal(composePlace(at({ cc: 'US', rg: 'WA', older: true, then: 'Harwell, Washington State' })), 'Harwell, Washington');
+  assert.equal(composePlace(at({ older: true, then: 'Washington Territory' })), 'Washington Territory');
+  assert.equal(composePlace(at({ older: true, then: 'Washington City' })), 'Washington City');
+  assert.equal(placeProblem(town, { original: 'Spokane, Washington State' }), null);
 });
 
 test('the older name: kept exactly as typed, with the modern country and region for the map', () => {
