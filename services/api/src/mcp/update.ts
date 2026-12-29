@@ -624,7 +624,7 @@ function form(ctx: ToolContext, snap: Snapshot, edit: ProfileEdit, scope: { open
   out.whatHappens = {
     change: usual,
     add: change(edit.lists.life),
-    // never at once, whoever's assistant it is
+    // never at once, unless its member lets this assistant make changes
     addPicture: !edit.lists.pictures.canAdd ? 'cannot be added to this page' : !ctx.deps.web ? 'only on the site, by the family member' : ctx.user.assistantChanges ? change(edit.lists.pictures) : `${asAdmin ? ON_SITE : WAITS.admin!}; until then only the family member and the administrators see it`,
     remove: usualRemoval,
     ...(asAdmin || ctx.user.assistantChanges ? {} : { addFamily: 'waits for the other person where they have an account, otherwise for an administrator' }),

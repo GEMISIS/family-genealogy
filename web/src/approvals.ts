@@ -23,6 +23,7 @@ import type { Tabs, TabsDef } from './tabs.ts';
 import type { Approvals } from './profile-api.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
 import type { StoreError } from './types.ts';
+import { approveFirst } from './hand.ts';
 
 declare module './core.ts' {
   interface Views {
@@ -34,7 +35,7 @@ declare module './core.ts' {
 const esc = u.esc;
 type Tab = 'waiting' | 'agreed';
 const TABS: readonly (readonly [Tab, string, string, string])[] = [
-  ['waiting', 'Waiting for you', 'Waiting for you', 'Nothing is waiting for you. When a relative suggests a change to your page, it shows here for you to agree to or turn down.'],
+  ['waiting', 'Waiting for you', 'Waiting for you', 'Nothing is waiting for you. When a relative adds a picture to your page, it shows here first, for you to agree to or turn down.'],
   ['agreed', 'Agreed by you', 'Agreed, with an administrator', 'Nothing here. When you agree to a change to something already on your page, an administrator checks it too; it waits here until they do.'],
 ];
 const DEF: TabsDef = { key: 'ap', label: 'Suggested changes, by where they stand', tabs: TABS.map(([id, label]) => ({ id, label, panel: 'ap-p-' + id, focus: 'ap-h-' + id })), hash: (t) => (t === 'waiting' ? '#approvals' : '#approvals-' + t) };
@@ -49,7 +50,7 @@ v.approvals = (n, tab) => {
   return false;
 };
 function open(n: number, want: string | null): void {
-  u.show('<div class="wrap narrow ap-page pg-wide pg-tabbed"><div class="page-h"><h1>Changes to your page</h1><p>What relatives have suggested for your page' + (hasChildren() ? ', or for your child’s' : '') + '. Nothing changes until you agree. If you turn one down, say why: they are told, in your words.</p></div><div id="ap-flash"></div>' + tabsHtml(DEF) +
+  u.show('<div class="wrap narrow ap-page pg-wide pg-tabbed"><div class="page-h"><h1>Changes to your page</h1><p>' + (approveFirst() ? 'What relatives have suggested for your page' + (hasChildren() ? ', or for your child’s' : '') + '. Nothing changes until you agree.' : 'Pictures that relatives have added to your page, and anything else that needs your answer. None of it shows until you or an administrator agree.') + ' If you turn one down, say why: they are told, in your words.</p></div><div id="ap-flash"></div>' + tabsHtml(DEF) +
     '<div id="ap-list" class="pg-panels">' + TABS.map(([t, , h]) => '<section class="ap-panel"' + panelAttrs(DEF, 'ap-p-' + t) + '><h2 class="h3" id="ap-h-' + t + '" tabindex="-1">' + esc(h) + '</h2><div class="ap-cards" id="ap-c-' + t + '"></div></section>').join('') + '</div></div>');
   const tabs = tabsWire(DEF, want || tabsLast(DEF) || 'waiting', !want);
   draw(n, tabs);
