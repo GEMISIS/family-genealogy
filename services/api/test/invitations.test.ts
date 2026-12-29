@@ -90,7 +90,7 @@ describe('the whole journey', () => {
     expect((await c.get('/api/setup')).body).toMatchObject({ settled: true, state: 'details', identity: { mode: 'settled', welcome: true, person: { name: 'Bea Alder' } } });
     const token = (await c.post('/api/me/tokens', { label: 'a tool' })).body.token as string;
     const no = await c.post('/api/setup/identity', { confirm: false });
-    expect(no.body).toMatchObject({ settled: false, identity: { mode: 'find', approvalFirst: true } });
+    expect(no.body).toMatchObject({ settled: false, identity: { mode: 'find' } });
     expect(await accounts()).toMatchObject([{ person_id: null, status: 'unlinked', link_state: null }]);
     expect((await admin.get('/api/admin/notices')).body.notices[0]).toMatchObject({ type: 'identity-declined', personId: 'bea' });
     // nothing it held opens the record any more, in any function

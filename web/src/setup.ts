@@ -6,11 +6,12 @@
 
      confirm   the account is tied to a person (by its invite, or by an administrator: also when one found or
                made the person in answer to a request): "Is this you?" Yes / No, asked once; nothing is settled before
-     find      it is tied to nobody: name and birth year → at most three candidates → "This is me",
-               or "None of these" → a note for the administrators
+     find      it is tied to nobody: name and birth year → at most three candidates → "This is me", which lets them in
+               at once as that person (an administrator is told, and looks afterwards), or "None of these" → a note for
+               the administrators. An account an administrator has said no to has the note only (`askOnly`)
      add       an administrator adds themselves: at once in a record with nobody in it (`first`: the start of a new
                tree, nothing to search), and in place of the note when nobody matches
-     waiting   that note, or their word that they are somebody in the tree, is with the administrators. It stops nobody: the
+     waiting   that note is with the administrators, who have to add them to the tree first. It stops nobody: the
                later steps follow at once, as for anybody (`goesOn`), and what is added is kept until an administrator has
                linked the account. After the last one, and on coming back, a page says where things stand and offers to
                add more (`waitingStep`). Somebody who was not who they said is asked how they are related (`requestStep`, `sent`)
@@ -69,8 +70,6 @@ function addedText(a: SetupAdded | undefined): string {
 
 /* What was typed into "Who are you?", kept while the page is open: it fills in the note for the administrators. */
 let typed: SetupSearch | null = null;
-/* picking yourself waits for an administrator to confirm it (a group link, or not the person the account was made for) */
-let approvalFirst = false;
 /* an administrator whom nobody matches adds themselves (there is nobody else to ask) */
 let mayAdd = false;
 /* somebody who waits for an administrator: the step they opened again to add more to it, and that they will say later how they are related */
@@ -107,7 +106,7 @@ function stepList(s: SetupStatus): string {
 /* who sees what a member adds, and when */
 function visibility(s: SetupStatus): string {
   if (!s.settled) return 'What you add is saved, and nobody else sees it yet. Once an administrator has confirmed who you are it joins your page, and they look at it before the rest of the family does.';
-  return s.selfContributions === 'publish-then-review' ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.' :
+  return s.selfContributions === 'publish-then-review' && !(st.user && st.user.linkStatus === 'pending') ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.' :
     'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
 /* whose page is theirs; everything else can wait */
@@ -136,14 +135,14 @@ function notMe(n: number, name: string, btn: HTMLElement, box: HTMLElement): voi
 /* one line on where their word about who they are stands */
 function whoWaits(s: SetupStatus): string {
   const r = s.identity.request, d = r && r.details;
-  return r && r.kind === 'claim' ? 'An administrator checks that you are ' + esc(d && d.name ? d.name : 'the person you chose') + ', usually within a day.' : 'An administrator finds your place in the family tree, usually within a day.';
+  return r && r.kind === 'claim' ? 'An administrator checks that you are ' + esc(d && d.name ? d.name : 'the person you chose') + ', usually within a day.' : 'An administrator has to add you to the family tree before the family record opens, usually within a day.';
 }
 function shell(n: number, s: SetupStatus): HTMLElement {
   const me = st.user, gate = A.gated(), on = goesOn(s), ready = on && s.state === 'done' && !reopened && !asksHow(s), one = alone(s), first = !s.settled && s.identity.addSelf === 'first', hello = s.settled && s.identity.welcome ? s.identity.person : undefined;
   u.show('<div class="wrap narrow setup' + (one ? ' setup-one' : '') + '"><div class="page-h"><h1>' + (one ? 'One question for you' : hello ? 'Welcome, ' + esc(hello.name.split(' ')[0]) : s.settled || (on && !ready) ? 'Tell the family about yourself' : ready ? 'Thank you' : first ? 'Start your family tree' : 'Welcome') + '</h1><p>' +
     (one ? 'Since you set up your account, one question has been added. Answer it once and you will not be asked again.' :
       hello ? 'You are in. This is ' + esc(u.siteTitle()) + ', and you are part of it.' :
-      s.settled ? 'A few short steps about you. Each one can be skipped, and you can come back to any of them later from your account page.' :
+      s.settled ? (me && me.linkStatus === 'pending' ? 'You are in: the family record is open to you. An administrator has been told who you are, and puts it right if it is wrong. ' : '') + 'A few short steps about you. Each one can be skipped, and you can come back to any of them later from your account page.' :
       ready ? 'You have done your part, and all of it is saved.' :
       on ? whoWaits(s) + ' Meanwhile, carry on: a few short steps about you. Each one can be skipped.' :
       first ? 'There is nobody in it yet, so it starts with you. Add yourself, and the tree grows from there: your parents and theirs, your partner, your children.' :
@@ -153,7 +152,7 @@ function shell(n: number, s: SetupStatus): HTMLElement {
     ((s.settled || on) && s.state !== 'research' && !ready ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
     '<div id="setup-body"></div>' +
     (gate ? '<div class="setup-foot">' + (first ? '<p class="note">Setting this up for somebody else? Add them on <a href="#admin-people">the admin pages</a>, then invite them.</p>' : me && me.isAdmin ? '<p class="note">You are an administrator: <a href="#admin">the admin pages</a> are open to you already, for example to link your own account on the Users page.</p>' : '') +
-      '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>.' + (first ? '' : on ? ' The family record opens as soon as an administrator has confirmed who you are.' : ' The family record opens once this step is settled.') + '</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button> <button type="button" class="btn quiet small" id="setup-out-all">Sign out everywhere</button></div>' :
+      '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>.' + (first ? '' : on ? (s.identity.request?.kind === 'claim' ? ' The family record opens as soon as an administrator has confirmed who you are.' : ' The family record opens as soon as an administrator has added you to the tree. Everything you enter is kept.') : ' The family record opens once this step is settled.') + '</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button> <button type="button" class="btn quiet small" id="setup-out-all">Sign out everywhere</button></div>' :
       one || hello ? '' : '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
     '</div>');
   const out = u.$('setup-out'); if (out) out.addEventListener('click', () => { A.signOut(); });
@@ -224,7 +223,7 @@ function draw(n: number, s: SetupStatus, moved: boolean): void {
   else if ((s.settled || on) && step) later(n, reopened ? { ...s, state: step } : s, step, box);
   else if (s.identity.mode === 'confirm' && s.identity.person) confirmStep(n, box, s.identity.person);
   else if (s.identity.mode === 'find' && (s.identity.addSelf === 'first' || (s.identity.addSelf && s.identity.askOnly))) addStep(n, box, s.identity.addSelf === 'first', null);
-  else if (s.identity.mode === 'find') { mayAdd = !!s.identity.addSelf; approvalFirst = s.identity.approvalFirst === true; if (s.identity.askOnly) requestStep(n, box, s.identity.lastRequest, true); else findStep(n, box, s.identity.lastRequest); }
+  else if (s.identity.mode === 'find') { mayAdd = !!s.identity.addSelf; if (s.identity.askOnly) requestStep(n, box, s.identity.lastRequest, true); else findStep(n, box, s.identity.lastRequest); }
   else waitingStep(n, box, s);
   focusHead(moved);
 }
@@ -336,9 +335,12 @@ function attemptsLine(left: number): string {
   return left > 0 ? 'You can search ' + (left === 1 ? 'once more' : left + ' more times') + ' today.' : mayAdd ? 'That was the last search for today.' : 'That was the last search for today. If none of these is you, tell the administrators who you are, or try again tomorrow.';
 }
 /* a request an administrator turned down, with their note; `next` is what the member can do now */
+/* (`fell`: nobody turned it down. The person they had chosen cannot be theirs any more, and they choose again) */
 function declinedNote(last: SetupIdentityRequest | undefined, next: string): string {
+  const d = last && last.details, keeps = kept ? '<p>What you have added about yourself is kept: ' + esc(kept) + '.</p>' : '';
+  if (last && last.status === 'declined' && d && d.fell) return '<div class="admin-note setup-declined" role="status"><p><b>You said you are ' + esc(d.name) + '. ' + (d.fell === 'taken' ? 'That entry in the family tree has been linked to an account since' : 'That entry is not in the family tree any more') + ', so please look for yourself again.</b></p>' + keeps + '<p>If you do not find yourself, tell the administrators who you are.</p></div>';
   return last && last.status === 'declined' ? '<div class="admin-note setup-declined" role="status"><p><b>' + (last.kind === 'claim' ? 'An administrator could not confirm that you are ' + esc(last.details && last.details.name ? last.details.name : 'the person you chose') + ' (you chose them on ' + esc(u.date(last.created)) + ').' : 'An administrator declined the request you sent on ' + esc(u.date(last.created)) + '.') + '</b></p>' +
-    (last.note ? '<p>Their note: ' + esc(last.note) + '</p>' : '<p>They left no note.</p>') + (kept ? '<p>What you have added about yourself is kept: ' + esc(kept) + '.</p>' : '') + '<p>' + next + '</p></div>' : '';
+    (last.note ? '<p>Their note: ' + esc(last.note) + '</p>' : '<p>They left no note.</p>') + keeps + '<p>' + next + '</p></div>' : '';
 }
 function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | undefined): void {
   const me = st.user, flash = st.flash; st.flash = null;
@@ -383,9 +385,9 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     u.el('su-refused').focus();
   }
   function claim(c: SetupCandidate, btn: HTMLButtonElement): void {
-    u.ask({ title: approvalFirst ? 'You are ' + c.name + '?' : 'Link your account to ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + (approvalFirst ? '.</p><p>An administrator checks that it is you, usually within a day. Meanwhile, carry on: add your details, a picture and something about your life. All of it is saved and joins your page once they have confirmed it.</p>' : '. The family record opens for you at once. An administrator is told, and confirms the link or undoes it if it is wrong.</p>'), ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
+    u.ask({ title: 'You are ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and puts it right if it is wrong.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
       if (!sure || !A.current(n)) return;
-      u.busy(btn, true, approvalFirst ? 'One moment…' : 'Linking…');
+      u.busy(btn, true, 'One moment…');
       setupApi.claim(c.ref).then((s) => { if (A.current(n)) apply(n, s, true); }, (e: StoreError) => {
         if (e.code === 'signin' || !A.current(n)) return;
         if (e.code === 'already_linked') { read(n, true); return; }
@@ -486,7 +488,7 @@ function requestStep(n: number, box: HTMLElement, last: SetupIdentityRequest | u
     (sent ? (other ? '<p>An administrator had a look: the <b>' + esc(other.name) + '</b> in the family tree is somebody else, so your account was not matched with that entry.' + (other.note ? ' They wrote: “' + esc(other.note) + '”' : '') + '</p>' : '') +
       '<p>Nothing is lost. What you have added is kept, and you can go on adding to it. Say how you are related, so that an administrator can add you to the tree in the right place. Only the administrators see it.</p>' :
     (only ? declinedNote(last, 'You can send them a new request below.') + '<p>Your account is not linked to anyone in the family tree. Only an administrator can link it.</p>' : '') +
-    '<p>An administrator reads this and links your account to your place in the family tree, adding you to it if you are not there yet. Say enough for them to place you. Only the administrators see it. You can go on setting up your account meanwhile.</p>') +
+    '<p>An administrator has to add you to the family tree, or find you in it, before the family record opens. Say enough for them to place you; only the administrators see it. You can go on setting up your account meanwhile, and everything you enter is kept.</p>') +
     '<form id="f-req" class="form" novalidate>' + u.formTop() +
     field({ id: 'su-r-name', label: 'Your full name', required: true, autocomplete: 'name', value: t.name, attrs: ' maxlength="120"' }) +
     field({ id: 'su-r-relation', label: 'How you are related to the family', required: true, textarea: true, rows: 3, hint: 'For example whose child or grandchild you are, or who you are married to.', attrs: ' maxlength="1000"' }) +
@@ -556,12 +558,12 @@ function waitingStep(n: number, box: HTMLElement, s: SetupStatus): void {
   const saved = '<p>' + (added ? 'Everything you added is saved: <b>' + esc(added) + '</b>. ' : '') + 'You can add more while you wait, and change what is there.</p>' +
     '<div class="actions setup-more"><button type="button" class="btn" data-open="life">Add to my life</button><button type="button" class="btn quiet" data-open="picture">My picture</button><button type="button" class="btn quiet" data-open="details">My details</button></div>';
   box.innerHTML = '<section class="panel" aria-labelledby="su-h">' + (request && request.kind === 'claim' ?
-    /* a member who picked themselves and has to be confirmed: the same page on every return until it is decided */
+    /* somebody an administrator has said no to before, who picked themselves again: the same page on every return until it is decided */
     '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator will confirm it is you</h2>' +
     '<p>You said you are <b>' + esc(d && d.name ? d.name : 'someone in the family tree') + '</b>' + (d && d.born ? ', born ' + esc(d.born) : '') + '. That is usually confirmed within a day. Nothing is emailed: come back and sign in, and the family record is open to you.</p>' + saved :
     request ?
-    '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator will find your place in the tree</h2>' +
-    '<p>' + (d && d.notThem ? 'You were not matched with the <b>' + esc(d.notThem.name) + '</b> in the tree, so you will be added as yourself. ' : 'You told us who you are on <b>' + esc(u.date(request.created)) + '</b>. ') + 'That usually happens within a day. Nothing is emailed: come back and sign in to see the answer.</p>' + saved +
+    '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator has to add you to the tree first</h2>' +
+    '<p>' + (d && d.notThem ? 'You were not matched with the <b>' + esc(d.notThem.name) + '</b> in the tree, so you will be added as yourself. ' : 'You told us who you are on <b>' + esc(u.date(request.created)) + '</b>, and nobody in the tree matched. ') + 'An administrator adds you, or finds you in it, usually within a day; the family record opens to you then. Nothing is emailed: come back and sign in to see. Everything you enter is kept.</p>' + saved +
     (d && d.notThem ? '<p><button type="button" class="linkish" id="su-tell">' + (d.relation ? 'Change what you wrote about how you are related' : 'Say how you are related to the family') + '</button></p>' : '') +
     (sent.length ? '<details class="setup-sent"><summary>What you sent</summary><dl class="facts small answers">' + sent.map((x) => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('') + '</dl></details>' : '') :
     '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator needs to finish this</h2>' +

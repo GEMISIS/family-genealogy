@@ -31,15 +31,17 @@ describe('one request at a time, a few a day', () => {
     expect((await admin.get('/api/admin/notices')).body.notices).toHaveLength(1);
   });
 
-  it('so do claims of a group link\'s member, and a claim and a request together', async () => {
+  it('claims sent at once, with a request among them, end in one: the account is linked, and nothing waits', async () => {
     const t = makeApp();
     const c = await stranger(t);
     // (each search replaces the handles of the one before, and each handle works once: they are put back for every claim)
     const take = t.kv.take.bind(t.kv);
     t.kv.take = async <T,>(pk: string, sk: string) => (pk.startsWith('IDFIND#') ? ({ pk, sk, refs: { mine: 'bea' } } as T) : take(pk, sk)) as never;
     const all = await Promise.all([...Array.from({ length: 30 }, () => c.post('/api/setup/identity/claim', { ref: 'mine' })), ask(c)]);
-    expect(all.filter((r) => r.status === 200)).toHaveLength(1);
-    expect(await pending(t)).toBe(1);
+    expect(all.slice(0, 30).filter((r) => r.status === 200)).toHaveLength(1);
+    expect(await pending(t)).toBe(0);
+    expect(await t.db.query("SELECT person_id, link_state FROM fh.account WHERE email = 'cous@family.test'")).toEqual([{ person_id: 'bea', link_state: 'self-confirmed' }]);
+    expect(await t.db.query("SELECT 1 FROM fh.person WHERE id LIKE 'waiting%'")).toEqual([]);
   });
 
   it('after a decision another may be sent, a few times a day', async () => {

@@ -284,7 +284,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
   const a = accounts ? accounts.get(n.accountId) : undefined, name = '<b>' + esc(a ? a.name || a.email : 'An account that has since been removed') + '</b>';
   const person = n.personId ? '<a href="#p-' + esc(n.personId) + '">' + esc(personName(n.personId, a && a.personId === n.personId ? a.personName : null)) + '</a>' : '';
   if (n.type === 'identity-declined') return name + ' answered “No, that is not me” when asked whether they are ' + (person || 'the person their account was made for') + '. The account was unlinked: it sees no family data until you link it to the right person.';
-  if (n.type === 'identity-self-confirmed') return name + ' found themselves in the tree' + (person ? ' as ' + person : '') + '. Check the link and confirm it, or remove it.';
+  if (n.type === 'identity-self-confirmed') return name + ' says they are ' + (person || 'someone in the tree') + ', and is in as them. Say on the Identity page whether that is right.';
   if (n.type === 'identity-request') return name + ' could not find themselves in the tree and asked to be added.';
   if (n.type === 'identity-claim') return name + ' says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
   if (n.type === 'contribution') return name + ' added to their own story' + (person ? ' (' + person + ')' : '') + '. It is in the contributions for you to look at.';
@@ -900,7 +900,7 @@ function showInvite(inv: Invite, forWhom: string): void {
   const code = inv.code || '', link = inviteLinkOf(code), group = inv.kind === 'group';
   const name = group ? inv.label || forWhom : inv.personName || forWhom;
   u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p>' +
-    (group ? '<b>Group invite “' + esc(name) + '”.</b> This is the only time the link is shown: copy it now. Up to ' + esc(inv.maxUses || 0) + ' people can join with it until ' + esc(inviteDate(inv.expiresAt)) + '. You approve each of them on the Identity page once they have said who they are.' :
+    (group ? '<b>Group invite “' + esc(name) + '”.</b> This is the only time the link is shown: copy it now. Up to ' + esc(inv.maxUses || 0) + ' people can join with it until ' + esc(inviteDate(inv.expiresAt)) + '. Give it only to people you would let in: whoever has it and names a living relative without an account is in as them, until you have looked on the Identity page.' :
       '<b>Invite for ' + esc(name) + '.</b> This is the only time the code is shown: send it to ' + esc(name) + ' now, and to nobody else. It works once and expires on ' + esc(inviteDate(inv.expiresAt)) + '.') + '</p>' +
     '<div class="copyrow"><label for="inv-new-link">Link</label><input id="inv-new-link" type="text" readonly value="' + esc(link) + '"><button type="button" class="btn" id="inv-new-copy-link">Copy the link</button></div>' +
     '<div class="copyrow"><label for="inv-new-code">Code</label><input id="inv-new-code" type="text" readonly value="' + esc(code) + '"><button type="button" class="btn quiet" id="inv-new-copy">Copy the code</button></div>' +
@@ -953,7 +953,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
   const KIND_NOTE: Record<InviteKind, string> = {
     email: 'The site sends the invitation, from the family’s own address. Whoever has that mailbox joins as the person you choose, <b>at once</b>: there is nothing for you to approve afterwards, so check the address. To send it yourself, choose <b>Copy a link</b> instead.',
     person: 'An invite for <b>one person in the tree</b> works <b>once</b>. Whoever registers with it becomes that person’s account, so send it only to them.',
-    group: 'One link for <b>several relatives</b>, for example to share in a family chat. Each person who joins takes one place. Because a link can be passed on, nobody who joins this way sees anything of the family until <b>you approve who they say they are</b> (on the Identity page).',
+    group: 'One link for <b>several relatives</b>, for example to share in a family chat. Each person who joins takes one place, says who they are in the tree, and <b>is let in as that person at once</b>; you look afterwards, on the Identity page. A link can be passed on, so give it only to people you would let in, with no more places and days than it needs.',
   };
   function setKind(k: InviteKind): void {
     kind = k;
@@ -1013,7 +1013,8 @@ function joinedList(i: Invite): string {
   if (!list.length) return '<span class="note">Nobody has joined yet.</span>';
   return '<ul class="inv-joined">' + list.map((j) => {
     const who = j.email ? esc(j.email) : '<span class="note">an account since removed</span>';
-    const where = j.personId ? 'is <a href="#p-' + esc(j.personId) + '">' + esc(personName(j.personId, j.personName)) + '</a>' :
+    const where = j.personId && j.unconfirmed ? 'says they are <a href="#p-' + esc(j.personId) + '">' + esc(personName(j.personId, j.personName)) + '</a> · <a href="#admin-identity">is that right?</a>' :
+      j.personId ? 'is <a href="#p-' + esc(j.personId) + '">' + esc(personName(j.personId, j.personName)) + '</a>' :
       j.claimPersonId ? 'says they are ' + esc(personName(j.claimPersonId, j.claimPersonName)) + ' · <a href="#admin-identity">waiting for you to approve</a>' :
       !j.email ? '' : j.confirmed ? 'has not said who they are yet' : 'has not entered the code from their email yet';
     return '<li>' + who + (where ? ' <span class="note">' + where + '</span>' : '') + '</li>';

@@ -45,9 +45,11 @@ export interface InviteJoin {
   at: string;
   /** They entered the emailed registration code (or have signed in since). */
   confirmed: boolean;
-  /** The person the account is linked to, once an administrator has settled it. */
+  /** The person the account is linked to. */
   personId: string | null;
-  /** The person they said they are, while an administrator has still to approve it. */
+  /** They said so themselves, and no administrator has confirmed it yet. */
+  unconfirmed?: true;
+  /** The person they said they are, where that waits for an administrator. */
   claimPersonId: string | null;
 }
 
@@ -369,7 +371,7 @@ export async function listInvites(db: Queryable): Promise<Invite[]> {
   const joined = new Map<string, InviteJoin[]>();
   if (groups.length) {
     const uses = await db.query<Row>(
-      `SELECT u.invite_id, u.account_id, u.used_at, u.confirmed_at, a.email, a.person_id, a.last_seen_at,
+      `SELECT u.invite_id, u.account_id, u.used_at, u.confirmed_at, a.email, a.person_id, a.link_state, a.last_seen_at,
               (SELECT r.person_id FROM fh.identity_request r WHERE r.account_id = u.account_id AND r.status = 'pending' AND r.person_id IS NOT NULL ORDER BY r.created_at DESC LIMIT 1) AS claim_person_id
          FROM fh.invite_use u LEFT JOIN fh.account a ON a.id = u.account_id
         WHERE u.invite_id IN (SELECT id FROM fh.group_invite ORDER BY created_at DESC, id LIMIT 200)
@@ -383,6 +385,7 @@ export async function listInvites(db: Queryable): Promise<Invite[]> {
         at: iso(u.used_at as Date) ?? '',
         confirmed: u.confirmed_at !== null || u.last_seen_at !== null,
         personId: typeof u.person_id === 'string' ? u.person_id : null,
+        ...(u.person_id !== null && u.link_state === 'self-confirmed' ? { unconfirmed: true as const } : {}),
         claimPersonId: typeof u.claim_person_id === 'string' ? u.claim_person_id : null,
       });
       joined.set(String(u.invite_id), list);
@@ -492,7 +495,7 @@ export async function releaseGroupUse(q: Queryable, accountId: string, nowMs: nu
   for (const r of rows) await q.execute('UPDATE fh.group_invite SET uses = uses - 1, updated_at = $2 WHERE id = $1 AND uses > 0', [r.invite_id, new Date(nowMs).toISOString()]);
 }
 
-/** Whether an account joined through a group invite: picking itself in the tree then waits for an administrator. */
+/** Whether an account joined through a group invite, which may have been passed on to anyone. */
 export async function joinedByGroup(q: Queryable, accountId: string): Promise<boolean> {
   try {
     return (await q.query('SELECT 1 FROM fh.invite_use WHERE account_id = $1', [accountId])).length > 0;

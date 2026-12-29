@@ -634,7 +634,7 @@ Suggestions
   — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
   approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
   tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
-- `(admin) GET /api/admin/invites` → `{canEmail, invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
+- `(admin) GET /api/admin/invites` → `{canEmail, invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, unconfirmed?: true, claimPersonId, claimPersonName}]}]}` (never a code; `unconfirmed`: they said so themselves, and no administrator has confirmed it); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
 - `(admin) POST /api/admin/users/{sub}/mfa-reset` `{assistants?}` → `{ok:true, sent}`: "Help them sign in again". Removes the account's second factors, signs it out everywhere and emails its holder what to do (`sent`: whether that email went out): where codes are emailed they become the second factor and the email has a link for a new password, otherwise the next sign-in is enrolment; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). `assistants` (default `true`): their assistants and personal tokens end too, and the email says which it was. `502 no_code`: Cognito would not take codes by email, and nothing was changed. Not on one's own account (`400 cannot_change_self`).
 - `(admin) POST /api/admin/users/{sub}/sign-out` `{assistants?: boolean}` → `{ok:true}`: the same for a member, who is told by email. Not on one's own account (`400 cannot_change_self`: the account page does that).
@@ -2259,17 +2259,36 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   stops the link; the accounts made with it stay. Every failure, unknown, full, expired or revoked, is the same
   `400 invite_invalid` "That invite code is not valid or has expired. …"; nothing is looked up before registration
   is submitted.
-- **A group link can be forwarded, so joining with one opens nothing by itself.** The account is made unlinked.
-  At first sign-in its member searches for themselves as any unlinked account does, but "Yes, this is me" links
-  nothing: it becomes a pending identity request naming that person (`fh.identity_request.person_id`,
-  `details.claim`), shown to administrators on the Identity page as "<email> says they are <name>: Approve / Not
-  them" (counted on the Identity tab, with a notice `identity-claim`; nothing is emailed). Until then the account
-  reads nothing of the family's record, and the member goes on with the rest of the setup ("While somebody waits",
-  below). Approving (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
-  them); an administrator may instead link someone else (`existingPersonId`), who is then put to the member as
-  "Is this you?". "Not them" (`{decision:"decline"}`) makes a request to be added out of the claim.
-  An account made in the user pool without a person keeps the immediate self-claim described under "Accounts":
-  an administrator made it for one known address. Tests: `test/group-invites.test.ts`.
+- **"This is me" lets them in at once.** An account made with a group link is unlinked. At its first sign-in its member searches for
+  themselves, and "Yes, this is me" links the account to that person, `self-confirmed` and settled: the setup goes on with the record
+  open, and until an administrator has looked they are who they say they are. The same holds for an account made in the user pool
+  without a person, and for one invited as somebody it says it is not. So **anyone who holds a group link and names a living
+  relative without an account is let in as that person until an administrator looks**: what limits it are the link's places
+  and its expiry, and the page that makes one says so. The administrators get one notice (`identity-self-confirmed`; nothing is
+  emailed), and what was said is kept as an `fh.identity_request` (`details.claim`, status `approved`, `decided_by` the account
+  itself). A person who has an account cannot be claimed (`409 person_taken`, without saying whose it is), nor one who is hidden.
+- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`). Everything they add or
+  change about that person waits for an administrator, in every `selfContributions` mode: homes, events and pictures from My story, and
+  every change to the page. They cannot suggest changes to anybody else's page or add people (`403 link_unconfirmed`), nobody
+  asks them to agree to a change, and their consent to research opens no branch. They read the record as any member does, and may
+  send share links, connect an assistant, and send findings, stories and picture tags, all of which wait as every member's do.
+- **What an administrator says of them**, on the Identity page, which lists each with who they say they are and how much they
+  have added (`POST /api/admin/users/{sub}/link`, "Accounts" below):
+  - *"Yes, that is them"*: the link is `confirmed`. What they added stays in the contributions queue.
+  - *"They are someone else"*, in the tree or added to it as a new person: the link moves, and everything they added that no
+    administrator has approved (what was turned down included) moves with it in the same transaction and waits there. What was approved stays on the
+    first person's page, as do changes to that page they had asked for; the answer counts both (`left`). Put on somebody already in the
+    tree they are asked "Is this you?" once; added as a new person they are not, and the record stays open to them.
+  - *"Not them"*: the link goes, with the sessions and tokens that could read the record. In the same transaction what nobody approved is
+    theirs again on a provisional person, the claim is declined, and a request to be added is made for them (`details.notThem`):
+    they are told that they were not matched with that entry, and asked how they are related. Unlinking such an account on the Accounts page is the same.
+  The steps of the setup they had done, and their answer about research, stay theirs each time. Of two such answers at once one holds: the other is
+  `409 link_changed` or `409 already_decided`. Tests: `test/claims.test.ts`.
+- **A claim that waits though its account may link itself** (from when a group link's did) is carried out by `GET /api/setup`, which the
+  page asks for on every visit and at "Check again": linked as above, with all they had added, the request answered by the member
+  themselves, and its notice replaced. If the person has an account by then, or is not in the record, the request is closed by the
+  account itself (`declined`, `details.fell: "taken" | "gone"`), which counts for nothing against it: they are told, and search again with
+  everything kept. An administrator who approves it first links it, confirmed.
 - **While somebody waits** (`core/waiting.ts`). An account linked to nobody, with a pending `fh.identity_request` of either
   kind, does the rest of the setup about itself. Its names and its answer about research are kept on the account; its homes,
   events and pictures on a **provisional person**: a row of `fh.person` with the id `waiting <account id>`, hidden from the
@@ -2285,7 +2304,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   done. An entry sent at that very moment answers `409 decided_meanwhile`, a request `409 already_linked`; no request is left waiting on a linked account. *"Not them"* declines the claim and in the same transaction sends a request of the other
   kind with what they had typed (`details.notThem: {name, note}`), so nothing is lost and the member is asked how they
   are related; the administrator then adds them as a new person (settled at once), links them to somebody else ("Is this you?";
-  a No gives them back what no administrator has decided yet), or declines for good: the entries stay the account's alone.
+  a No gives them back what no administrator has approved), or declines for good: the entries stay the account's alone.
   *Given back*, an entry waits again, also one the page showed at once (the record's version then moves); its lines in the change log
   stay without what they said, and a place that only it named, and that was made for it, is gone.
   *Removed*, the account takes the provisional person, its entries and every stored file with it.
@@ -2294,14 +2313,13 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   page they are on. Those that wait stay in the contributions queue and are decided there like any other, from "A member"
   (`by: {sub, name: "A member", email: "", gone: true}`: nothing says any more who it was); a declined one stays listed as that, for
   administrators only. The dialog on the Accounts page says so.
-- **What an administrator decided about an account, its member cannot undo.** Two more kinds of account are held
-  the same way (`claimRule` in `core/setup.ts`). One that was invited or made as a particular person and answered
-  "No, that is not me": it may search, but is offered only people whose recorded birth year is the one typed, never
-  someone on the name alone (that would say who is living), and "Yes, this is me" waits for an administrator. One
-  whose link an administrator took away, or whose request one declined: it has no search at all
-  (`403 ask_administrator`; `identity.askOnly: true`) and tells the administrators who it is, and a choice it was
-  offered earlier waits like any other claim. (A group link's member may search again once a request of theirs was declined: every claim
-  of theirs waits.)
+- **What an administrator decided about an account, its member cannot undo** (`claimRule` in `core/setup.ts`). One whose person an
+  administrator took away, or whose request one declined, does not link itself again, whoever it is put on in between. It has no search
+  (`403 ask_administrator`; `identity.askOnly` and `identity.approvalFirst: true`) and tells the administrators who it is; a choice it was
+  offered earlier becomes a pending request naming that person (`details.claim`, notice `identity-claim`), which is listed on the Identity page
+  as "Waiting to be let in": Approve, or Not them. One that was invited or made as a particular person and answered "No, that is
+  not me" may search and link itself, but is offered only people whose recorded birth year is the one typed, never someone on the name alone
+  (that would say who is living).
 - **Invitations the site emails** (`core/invitations.ts`), where `emailViaSes` is on. `POST /api/admin/invites/email`
   `{personId, email, expiresDays, message?, label?, livingConfirmed?}` → `{invite}`, without a code: nobody is shown the
   link. The checks on the person are those of any person invite; `409 address_has_account` for an address the Accounts page
@@ -2362,7 +2380,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   user in the pool (the console, or `scripts/create-account.ts`); Cognito emails a temporary password, and the
   first sign-in is "choose a new password", then the second step (a code by email, or enrolment). The account row is made at that first
   sign-in: linked to `custom:person_id` when the administrator set it, otherwise **unlinked** (no family data
-  until an administrator links it or the member finds themselves and it is confirmed; "Accounts" below).
+  until an administrator links it or the member finds themselves; "Accounts" below).
   **The pool's `admins` group is the source of truth for admin rights**: adding a user to it in the console, with
   `scripts/make-admin.ts` or on the Users page makes them an administrator; the last one cannot be unmade from
   the app (`409 last_admin`). Nothing here lets a non-admin create an account.
@@ -2575,7 +2593,7 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions, root?: true}` (`root`: the tree is built around them, "Research scope and consent"). `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `addSelf`, for an
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, added?, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `approvalFirst` and `askOnly`, together: an administrator has said no to them; `addSelf`, for an
   administrator: they may add themselves; `first` while the record has nobody in it, when there is nothing to search),
   `{mode: "waiting", request: {id, status, kind, note, created, decidedAt, details}, added: {homes, events, pictures}}` (a request is with the admins, and
   `state` and `steps` go on through the later steps with `settled: false`; `added`: how much is kept for them, also with `find` after a request was declined;
@@ -2594,9 +2612,8 @@ section is the detail. `docs/database.md` describes every table and query.
   as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id. An account that
   said "No, that is not me" gets the first group only; one an administrator unlinked or declined gets
   `403 ask_administrator`.
-- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite, or that an administrator has decided about: the status, not settled, `identity.mode: "waiting"` with
+- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that an administrator has said no to: the status, not settled, `identity.mode: "waiting"` with
   `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
-  `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
   account. Ask an administrator."), `409 already_linked`.
 - An account has one request or claim with the administrators at a time (`409 already_requested`, also of many sent
@@ -2629,7 +2646,7 @@ section is the detail. `docs/database.md` describes every table and query.
   the app shows it after sign-in or on the front page, never in place of a page they asked for, with no list
   of steps and nothing else of the setup), and either answer opens the front page again. It never closes
   anything: the record stays open whatever the answer, and the request is refused only before identity is
-  settled. An account waiting for an administrator (a group link's claim, a request) is asked like any other; a yes
+  settled. An account waiting for an administrator is asked like any other; a yes
   opens nothing before the account is linked by an administrator and its identity is settled (`openBranchOf`).
   `POST /api/setup/research` `{consent: true|false}` → the status. `true` switches research consent on through
   the very path of `PATCH /api/me {researchConsent: true}` (`saveAccount` in `routes/me.ts`: the same write,
@@ -2712,10 +2729,13 @@ section is the detail. `docs/database.md` describes every table and query.
   `[{sub, email, name, isAdmin, created, lastSeenAt, suggestedPersonId}]`.
   `POST /api/admin/users/{sub}/link` `{set: personId}` (link or re-link; `409 person_taken`, `400 invalid_person`;
   the member is asked "Is this you?" again and their consent is switched off) | `{unlink: true}` (or
-  `{confirm: false}`; `409 no_link`) | `{confirm: true}` (confirms a self-confirmed link). →
-  `{ok, personId, linkStatus}`. `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
+  `{confirm: false}`; `409 no_link`) | `{confirm: true}` (confirms a self-confirmed link) |
+  `{add: {person: {name, …}, parents?: [ids], allowDuplicate?: true}, personId}` (a member who linked themselves to `personId` is somebody the record
+  does not have: made and linked, settled; `409 namesake_exists {candidates}` as for a request). `personId` (with `set`: `from`) is who the page showed, and
+  `unconfirmed: true` that the link was the member's own: `409 link_changed` when it is not so any more. →
+  `{ok, personId, linkStatus, left?: {personId, approved, changes}}` (`left`: what stays on the page of the person a member had chosen and is not). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
-- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since}],
+- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, approved}, details, candidates}],
   requests: [{id, sub, email, details, created, candidates}], total, more}`: the oldest 50 requests, `total` how many
   wait, `more` what to send as `?after=` for the next 50 (null at the end). `candidates` are the entries already in the
   record the request may be about, at most 10, closest first: `[{personId, name, born, died, living, minor,
@@ -2742,7 +2762,7 @@ section is the detail. `docs/database.md` describes every table and query.
   "Is this you?" once. Declining a claim answers with `request`, the id of the request made of it. `409 already_linked` when the account was linked meanwhile, `409 person_taken` when the person has another account, `409 conflict` when it could not be done for any other reason (nothing is changed),
   `409 already_decided` also while another administrator is deciding it. (No: the link goes and the
   administrators get an `identity-declined` notice; the person row stays for them to deal with.)
-  A notice goes when the request or contribution it announced has been decided.
+  A notice goes when the request, link or contribution it announced has been decided, or the contribution is in the queue no more.
   `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:
   identity-declined, identity-self-confirmed, identity-request, contribution, and `import-held` with `held`);
   `POST /api/admin/notices/{id}/dismiss`. Notices are shown on the admin pages; nothing is emailed.

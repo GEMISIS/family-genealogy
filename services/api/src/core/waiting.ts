@@ -15,13 +15,15 @@
  *  - `settleOn`, when the account is linked, by whatever way: the entries go to that person (contributor and origin
  *    kept) and wait there for an administrator, whatever they were before, and the provisional row is gone;
  *  - `dropPlace`, when the account is removed.
- * And back again (`takeBack`): somebody who is linked to a person and says that is not them has their entries again. No
- * page shows them any more, the change log no longer says what they said, and a town only they named is no place again.
+ * And back again (`takeBack`): somebody who is linked to a person and says that is not them has their entries again, and
+ * so has somebody who said who they are themselves, when an administrator says otherwise (`refute`). No page shows them any
+ * more, the change log no longer says what they said, and a town only they named is no place again.
  *
  * Every write to a provisional person also writes to its row (`holdPlace`), and making the row writes to the account.
  * So of an entry being added and an administrator linking the account at the same moment, one is done first and the
  * other sees it: no entry is left on a row that is gone, and no row is made for an account that is linked.
  */
+import { randomBytes } from 'node:crypto';
 import { LIFE_EVENT_COLUMNS, LIFE_EVENT_SPEC, planPlace } from '../db/life-writer';
 import { placeIdOf, placeName } from '../db/records';
 import { Plan, bumpTreeVersion } from '../db/sync';
@@ -71,6 +73,20 @@ export async function addedBy(q: Queryable, subs: readonly string[]): Promise<Ma
   const at = (personId: unknown): Added => out.get(String(personId).slice(PREFIX.length)) as Added;
   for (const r of await q.query<Row>(`SELECT person_id, kind = 'residence' AS home, count(*) AS n FROM fh.event WHERE person_id IN (${marks}) GROUP BY person_id, kind = 'residence'`, ids)) at(r.person_id)[r.home === true ? 'homes' : 'events'] = Number(r.n);
   for (const r of await q.query<Row>(`SELECT person_id, count(*) AS n FROM fh.media_person WHERE person_id IN (${marks}) GROUP BY person_id`, ids)) at(r.person_id).pictures = Number(r.n);
+  return out;
+}
+
+/** How much a member has added of their own to the page of the person they are linked to, and how much of it an administrator has approved. */
+export async function addedAs(q: Queryable, sub: string, personId: string): Promise<Added & { approved: number }> {
+  const out = { homes: 0, events: 0, pictures: 0, approved: 0 };
+  for (const r of await q.query<Row>("SELECT kind = 'residence' AS home, review = 'approved' AS seen, count(*) AS n FROM fh.event WHERE person_id = $2 AND contributed_by = $1 AND origin = 'self' GROUP BY kind = 'residence', review = 'approved'", [sub, personId])) {
+    out[r.home === true ? 'homes' : 'events'] += Number(r.n);
+    if (r.seen === true) out.approved += Number(r.n);
+  }
+  for (const r of await q.query<Row>("SELECT m.review = 'approved' AS seen, count(*) AS n FROM fh.media m JOIN fh.contribution c ON c.id = m.contribution_id WHERE c.person_id = $2 AND m.contributed_by = $1 AND m.origin = 'self' GROUP BY m.review = 'approved'", [sub, personId])) {
+    out.pictures += Number(r.n);
+    if (r.seen === true) out.approved += Number(r.n);
+  }
   return out;
 }
 
@@ -153,12 +169,13 @@ export async function settleOn(q: Queryable, sub: string, into: string, nowMs: n
 }
 
 /**
- * Inside the transaction that takes an account off a person its member has never said they are: what they added while
- * they waited, and no administrator has looked at yet, was put on that person when they were linked, and is theirs again.
- * It waits from here on, also what the page showed at once (`publish-then-review`): the record then moves.
+ * Inside the transaction that takes an account off a person its member has never said they are, or an administrator has
+ * never confirmed: what they added there, and no administrator has approved, is theirs again. It waits from here on, also
+ * what the page showed at once (`publish-then-review`: the record then moves), and what was turned down: it was looked at
+ * as somebody else's.
  */
 export async function takeBack(q: Queryable, sub: string, from: string, at: string): Promise<void> {
-  const open = (await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status = 'pending'", [sub, from])).map((r) => r.id);
+  const open = (await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status IN ('pending', 'declined')", [sub, from])).map((r) => r.id);
   if (!open.length) return;
   const id = placeOfAccount(sub);
   await makePlace(q, sub, at);
@@ -169,7 +186,7 @@ export async function takeBack(q: Queryable, sub: string, from: string, at: stri
     await q.execute("UPDATE fh.event SET person_id = $2, place_id = NULL, review = 'pending', updated_at = $3 WHERE contribution_id = $1", [c, id, at]);
     await q.execute("UPDATE fh.media SET place_id = NULL, review = 'pending', updated_at = $2 WHERE contribution_id = $1", [c, at]);
     await q.execute('UPDATE fh.media_person SET person_id = $2, updated_at = $3 WHERE person_id = $4 AND media_id IN (SELECT id FROM fh.media WHERE contribution_id = $1)', [c, id, at, from]);
-    await q.execute('UPDATE fh.contribution SET person_id = $2, updated_at = $3 WHERE id = $1', [c, id, at]);
+    await q.execute("UPDATE fh.contribution SET person_id = $2, status = 'pending', note = NULL, decided_at = NULL, decided_by = NULL, updated_at = $3 WHERE id = $1", [c, id, at]);
   }
   await untell(q, sub, events, pictures, at);
   if ([...events, ...pictures].some((r) => r.review !== 'pending' && r.hidden_at === null)) await bumpTreeVersion(q, at);
@@ -198,6 +215,42 @@ export async function dropPlace(q: Queryable, sub: string, at: string): Promise<
   await q.execute('DELETE FROM fh.contribution WHERE person_id = $1', [id]);
   await q.execute('DELETE FROM fh.person WHERE id = $1', [id]);
   await q.execute("DELETE FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND EXISTS (SELECT 1 FROM fh.account a WHERE a.id = $1 AND a.person_id IS NULL)", [sub]);
+}
+
+/** The id of a request: it begins with the time it was made at, so that ids are in the order the requests came. */
+export const requestId = (nowMs: number): string => `${nowMs.toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
+
+/**
+ * Inside the transaction in which a member says who they are and is linked at once: what they said, and what they had
+ * typed to find it, as a request that is answered already, by themselves. (An administrator has decided nothing:
+ * `decided_by` is the account's own.)
+ */
+export async function keepClaim(q: Queryable, sub: string, personId: string, details: Record<string, unknown>, nowMs: number): Promise<void> {
+  await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, decided_at, decided_by, created_at, updated_at) VALUES ($1, $2, 'approved', $3, $4, $5, $2, $5, $5)", [requestId(nowMs), sub, { claim: true, ...details }, personId, new Date(nowMs).toISOString()]);
+}
+/** What the member had said when they linked themselves to this person: the request that keeps it. */
+export async function claimOf(q: Queryable, sub: string, personId: string): Promise<Row | undefined> {
+  return (await q.query<Row>("SELECT * FROM fh.identity_request WHERE account_id = $1 AND person_id = $2 AND status = 'approved' AND decided_by = $1 ORDER BY created_at DESC LIMIT 1", [sub, personId]))[0];
+}
+
+/**
+ * Inside the transaction in which an administrator says that a member is not the person they said they are: the claim is
+ * declined, by the administrator, which stays with the account (it does not link itself again: core/setup.ts `claimRule`).
+ * `ask`: nobody has said who they are instead, so a request to be added is made of it, with what is known of them, and
+ * they wait with all they have added.
+ */
+export async function refute(q: Queryable, sub: string, personId: string, by: string, nowMs: number, ask: boolean): Promise<void> {
+  const at = new Date(nowMs).toISOString();
+  const said = await claimOf(q, sub, personId);
+  const person = (await q.query<{ display_name: string }>('SELECT display_name FROM fh.person WHERE id = $1', [personId]))[0];
+  const details = (said?.details ?? { claim: true, name: person?.display_name ?? '', born: '' }) as { name?: unknown; typed?: { born?: unknown; birthSurname?: unknown; parents?: unknown } };
+  if (said) await q.execute("UPDATE fh.identity_request SET status = 'declined', decided_at = $2, decided_by = $3, updated_at = $2 WHERE id = $1", [said.id, at, by]);
+  else await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, decided_at, decided_by, created_at, updated_at) VALUES ($1, $2, 'declined', $3, $4, $5, $6, $5, $5)", [requestId(nowMs), sub, details, personId, at, by]);
+  if (!ask) return;
+  const a = (await q.query<Row>('SELECT given_name, family_name, birth_surname FROM fh.account WHERE id = $1', [sub]))[0];
+  const asked = { name: `${textOf(a?.given_name)} ${textOf(a?.family_name)}`.trim(), birthSurname: textOf(details.typed?.birthSurname) || textOf(a?.birth_surname), born: textOf(details.typed?.born), parents: textOf(details.typed?.parents), spouse: '', relation: '', notThem: { name: textOf(details.name), note: '' } };
+  await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $4)", [requestId(nowMs + 1), sub, asked, at]);
+  await holdPlace(q, sub, at);
 }
 
 /** Inside the transaction that links an account: whatever it had asked the administrators is answered by that. */

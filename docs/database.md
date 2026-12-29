@@ -381,8 +381,7 @@ ALTER the earlier migrations use on DSQL; the registration route looks a code up
 **`invite_use`** (007) — who joined with which group invite: key `account_id` (no foreign key, so
 the row outlives a removed account), `invite_id` → group_invite.id, `used_at`, `confirmed_at` (the
 emailed code was entered or the account has signed in; until then an abandoned registration gives
-its place back). An account made with a group invite is unlinked; when its member picks themselves,
-an `identity_request` with `person_id` set and `details.claim = true` waits for an administrator.
+its place back). An account made with a group invite is unlinked until its member picks themselves in the tree, which links it (`self-confirmed`).
 
 **`suggestion`**, **`attachment`** — who, about which person, the proposed change, its sources,
 status, who decided and when, the patch that was applied; uploaded files by S3 key.
@@ -418,9 +417,9 @@ story), `target_id` (no foreign key; null for something not made yet), `target_n
 `summary`. What became of a set is read from its rows; one that holds none is never shown.
 
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
-administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`,
-an account that joined with a group invite and picked itself) it is the person they chose, from the
-moment they chose it. While one waits, what the account adds is on a provisional person (`person.id` =
+administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`: a member who picked themselves) it is the person they chose. A claim is
+`approved` with `decided_by` the account itself when it linked them at once, `declined` by an administrator who said it is not them, and `pending` only
+for an account an administrator had said no to; one the account closed itself (`details.fell`) counts for nothing against it. While one waits, what the account adds is on a provisional person (`person.id` =
 `waiting <account id>`, hidden: core/waiting.ts). **`contribution`** — what a member added about themselves, as one item of
 the administrators' queue. `account_id` is no foreign key (migration 021): a contribution outlives a removed account.
 

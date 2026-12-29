@@ -8,7 +8,7 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import { signOutDialog } from './sign-out-dialog.ts';
-import type { AdminAccount, IdentityCandidate, IdentityDecision, IdentityRequest, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
+import type { AdminAccount, IdentityCandidate, IdentityDecided, IdentityDecision, IdentityRequest, LeftBehind, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
 import { accountsBySub, askingIfLiving, busy, buttons, flashAt, part, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
 import { familyLines, familyLinesReady, needLinks, needNames, personName } from './admin-names.ts';
 import { recordApi } from './admin-record-api.ts';
@@ -35,6 +35,7 @@ const LINK_REFUSED: Record<string, string> = {
   person_taken: 'That person already has an account. Each person has one account: unlink or remove the other account first.',
   invalid_person: 'Choose someone in the record who is living and not a child.',
   no_link: 'That account is not linked to anyone in the tree (it may have been unlinked a moment ago).',
+  link_changed: 'That had been decided meanwhile. This is how it stands now.',
   not_found: 'That account is no longer there.',
 };
 const ACCOUNT_REFUSED: Record<string, string> = {
@@ -44,6 +45,8 @@ const ACCOUNT_REFUSED: Record<string, string> = {
 };
 /* what becomes of a member's own homes, events and pictures when their account goes */
 const STAYS = 'Homes, events and pictures of theirs that an administrator approved stay on the page they are on, and those still waiting stay under Contributions, sent by “A member”, for you to decide.';
+/* what goes with an account that is taken off a person it had chosen itself */
+const GOES_WITH = 'What they have added and nobody has approved yet goes with them, and off this person’s page.';
 const ASKED_AGAIN = 'they are asked “Is this you?” about that person at their next visit and see no family data until they answer yes';
 
 /* ================= accounts ================= */
@@ -101,10 +104,10 @@ function drawAccounts(seq: number, said?: string): void {
 }
 
 /* The form that links an account to a person, or to another one. */
-function linkForm(box: HTMLElement, o: { id: string; sub: string; name: string; linked: boolean; opener: HTMLElement; done(said: string): void }): void {
+function linkForm(box: HTMLElement, o: { id: string; sub: string; name: string; linked: boolean; selfMade?: boolean; opener: HTMLElement; done(said: string): void }): void {
   box.hidden = false;
   box.innerHTML = '<form class="form" novalidate><fieldset class="group"><legend>Who is ' + esc(o.name) + ' in the tree?</legend>' + u.formTop() + '<div class="field" id="' + o.id + '-box"></div>' +
-    '<p class="hint">After you save, ' + esc(o.name) + ' has to agree: ' + ASKED_AGAIN + '. Their research consent is switched off' + (o.linked ? ', so a branch it had opened closes until they give it again' : '') + '.</p>' +
+    '<p class="hint">After you save, ' + esc(o.name) + ' has to agree: ' + ASKED_AGAIN + '. ' + (o.selfMade ? GOES_WITH : 'Their research consent is switched off' + (o.linked ? ', so a branch it had opened closes until they give it again' : '') + '.') + '</p>' +
     '<div class="actions"><button type="submit" class="btn">Save the link</button><button type="button" class="btn quiet" data-cancel>Cancel</button></div></fieldset></form>';
   const pk = personPicker(u.el(o.id + '-box'), { id: o.id, label: 'Person in the tree', hint: 'Someone living, who is not a child and has no account yet.' });
   const form = part(box, 'form', HTMLFormElement), go = part(form, 'button[type=submit]', HTMLButtonElement);
@@ -114,11 +117,19 @@ function linkForm(box: HTMLElement, o: { id: string; sub: string; name: string; 
     const person = pk.get();
     if (u.showErrors(form, person ? [] : [{ id: o.id, msg: 'Search for the person and choose them from the list.' }]) || !person) return;
     busy(go, true, 'Saving…');
-    askingIfLiving((living) => adminApi.link(o.sub, person.id, living)).then(() => { o.done(o.name + ' is now linked to ' + person.name + '. They will be asked “Is this you?” at their next visit.'); },
+    askingIfLiving((living) => adminApi.link(o.sub, person.id, living)).then((r) => { o.done(o.name + ' is now linked to ' + person.name + '. They will be asked “Is this you?” at their next visit.' + leftSaid(r)); },
       (err: StoreError) => { busy(go, false); u.showErrors(form, [{ id: err.code === 'invalid_person' || err.code === 'invalid_person_chosen' || err.code === 'person_taken' ? o.id : '', msg: say(err, LINK_REFUSED) }]); });
   });
   form.scrollIntoView({ block: 'nearest' });
   pk.input.focus();
+}
+
+/* what stays on the page of the person they were not, and is an administrator's to look at */
+function leftSaid(r: { left?: LeftBehind }): string {
+  const l = r.left, who = l ? personName(l.personId) : '', n = (k: number, one: string, many: string): string => (k === 1 ? '1 ' + one : k + ' ' + many);
+  if (!l || !(l.approved + l.changes)) return '';
+  return ' On the page of ' + who + (l.approved ? ' ' + n(l.approved, 'entry of theirs stays', 'entries of theirs stay') + ' that an administrator had approved: remove ' + (l.approved === 1 ? 'it' : 'them') + ' there if wrong.' : '') +
+    (l.changes ? (l.approved ? ' And ' : ' ') + n(l.changes, 'change they asked for there still waits', 'changes they asked for there still wait') + ' in the review queue.' : '');
 }
 
 function drawUnlinked(seq: number, list: UnlinkedAccount[]): void {
@@ -168,7 +179,7 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   const pname = x.personId ? personName(x.personId, x.personName) : '', waits = x.linkStatus === 'pending';
   const btn = (act: string, label: string, cls?: string): string => '<button type="button" class="btn ' + (cls === undefined ? 'quiet ' : cls) + 'small" data-do="' + act + '">' + label + '</button>';
   const group = (title: string, text: string, acts: string): string => '<div class="acc-group"><h3 class="fam-label">' + title + '</h3><p class="note">' + text + '</p><div class="actions">' + acts + '</div></div>';
-  let h = group('In the tree', x.personId ? (waits ? esc(name) + ' found themselves in the tree as ' + esc(pname) + '. Until you confirm it, the link opens no branch for research.' :
+  let h = group('In the tree', x.personId ? (waits ? esc(name) + ' says they are ' + esc(pname) + ', and is in as them. Until you confirm it, what they add waits for you, and their branch is closed to research.' :
     x.settled ? 'Linked to ' + esc(pname) + ' by an administrator.' : 'Linked to ' + esc(pname) + ' by an administrator. ' + esc(name) + ' has not answered “Is this you?” yet: until they answer yes, they see no family data.') : 'Not linked to anyone: this account sees no family data.',
     (x.personId && waits ? btn('confirm', 'Confirm the link', '') : '') + btn('link', x.personId ? 'Link to someone else' : 'Link to a person') + (x.personId && !self ? btn('unlink', 'Unlink') : ''));
   if (self) h += '<div class="acc-group"><h3 class="fam-label">Your own account</h3><p class="note">Another administrator changes your role, helps you when you cannot sign in, and disables or removes this account: you cannot do those to yourself.</p></div>';
@@ -196,10 +207,10 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
     b.addEventListener('click', () => {
       const act = b.dataset.do;
       errBox.hidden = true;
-      if (act === 'link') linkForm(formBox, { id: 'acc-who-' + pid, sub: x.sub, name: name, linked: !!x.personId, opener: b, done: (said) => { done(said)(); } });
+      if (act === 'link') linkForm(formBox, { id: 'acc-who-' + pid, sub: x.sub, name: name, linked: !!x.personId, selfMade: waits, opener: b, done: (said) => { done(said)(); } });
       else if (act === 'confirm') ask(b, { title: 'Confirm that ' + name + ' is ' + pname + '?', body: '<p>Only confirm if you know this account belongs to that person. Once the link is confirmed, their research consent can open that branch of the family: everyone signed in, and the assistants they connect, may then send in findings about ' + esc(pname) + ', their ancestors and their descendants.</p>', ok: 'Confirm the link' },
         () => adminApi.confirmLink(x.sub), 'The link between ' + name + ' and ' + pname + ' is confirmed.', LINK_REFUSED);
-      else if (act === 'unlink') ask(b, { title: 'Unlink ' + name + ' from ' + pname + '?', body: '<p>The account stays and can still sign in, but it is no longer anyone in the tree: it sees no family data until you link it again, its research consent is switched off, and the connections it gave to assistants stop working.</p><p>Nothing in the record about ' + esc(pname) + ' changes.</p>', ok: 'Unlink the account', danger: true },
+      else if (act === 'unlink') ask(b, { title: 'Unlink ' + name + ' from ' + pname + '?', body: '<p>The account stays and can still sign in, but it is no longer anyone in the tree: it sees no family data until you link it again, ' + (waits ? '' : 'its research consent is switched off, ') + 'and the connections it gave to assistants stop working.</p><p>' + (waits ? GOES_WITH + ' They are told, and asked who they are: you find that among the requests on the Identity page.' : 'Nothing in the record about ' + esc(pname) + ' changes.') + '</p>', ok: 'Unlink the account', danger: true },
         () => adminApi.unlink(x.sub), name + ' is no longer linked to anyone in the tree.', LINK_REFUSED);
       else if (act === 'role') ask(b, x.isAdmin ? { title: 'Remove administrator rights from ' + name + '?', body: '<p>' + esc(name) + ' is taken out of the <code>admins</code> group of the user pool and no longer sees the admin pages. It takes effect at once.</p>', ok: 'Remove administrator rights', danger: true } :
         { title: 'Make ' + name + ' an administrator?', body: '<p>' + esc(name) + ' is added to the <code>admins</code> group of the user pool. Administrators decide suggestions, which changes the record, see every account, and can invite, hide and remove.</p>', ok: 'Make administrator' },
@@ -240,9 +251,8 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
     '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Is this them?</h2>' +
-    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, the family record stays closed to them until you say it is them. Meanwhile they fill in their own details. The same goes for someone who said they are not the person you invited. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
-    '<section class="panel" aria-labelledby="idn-self-h"><h2 class="h3" id="idn-self-h">Links members made themselves</h2>' +
-    '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"></div></section>' +
+    '<p class="note">They joined with an invitation, said who they are in the tree, and are in as that person already. What they add there waits for you before the family sees it, and their branch is closed to research until you say yes. If you are not sure, ask them, or ask a relative.</p><div id="idn-self"></div>' +
+    '<div id="idn-held" hidden><h3 class="h3 idn-h">Waiting to be let in</h3><p class="note">These have to wait: an administrator had said no to them before, or they have not been back since they chose. The family record is closed to them until you approve.</p><div id="idn-claim"></div></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. They fill in their own details meanwhile, which go to whoever you link them to. Their account sees no family data until you have decided and, when you link it to somebody already in the tree, until they have answered “Is this you?”.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
   drawIdentity(seq);
   u.title('Admin · identity');
@@ -251,31 +261,15 @@ function drawIdentity(seq: number, said?: string, after?: string): void {
   /* the two lists come in one answer: each waits in its own box */
   const both = Promise.all([adminApi.identity(after), accountsBySub().then((m) => m, () => null), familyLinesReady()]).then((r) => {
     const q = r[0];
-    return needLinks([...q.selfConfirmed.map((x) => x.personId), ...q.requests.flatMap((x) => [x.claim?.personId, ...(x.candidates || []).map((c) => c.personId)])]).then(() => r);
+    return needLinks([...q.selfConfirmed.flatMap((x) => [x.personId, ...(x.candidates || []).map((c) => c.personId)]), ...q.requests.flatMap((x) => [x.claim?.personId, ...(x.candidates || []).map((c) => c.personId)])]).then(() => r);
   });
-  u.whileLoading(u.el('idn-claim'), 'Fetching the group-link claims…', u.whileLoading(u.el('idn-self'), 'Fetching the links members made…', both, { shape: 'rows', count: 2 }), { shape: 'rows', count: 2 }).then((r) => {
+  u.whileLoading(u.el('idn-self'), 'Fetching who has said who they are…', both, { shape: 'rows', count: 2 }).then((r) => {
     if (!A.current(seq)) return;
     const q = r[0], accounts = r[1], selfBox = u.el('idn-self'), reqBox = u.el('idn-req');
     const done = (text: string): void => { refreshTabs(); drawIdentity(seq, text); };
-    selfBox.innerHTML = q.selfConfirmed.length ? '<table class="tbl"><caption class="sr">Links members made themselves</caption><thead><tr><th scope="col">Account</th><th scope="col">Says they are</th><th scope="col">Since</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
-      q.selfConfirmed.map((x: SelfConfirmedLink, i) => {
-        const name = x.name || x.email, pname = personName(x.personId, x.personName);
-        return '<tr><td data-th="Account"><div>' + esc(name) + '<br><span class="note">' + esc(x.email) + '</span></div></td><td data-th="Says they are"><a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a></td><td data-th="Since">' + esc(u.date(x.since) || '—') + '</td>' +
-          '<td class="acts"><button type="button" class="btn small" data-self="confirm" data-i="' + i + '">Confirm<span class="sr"> that ' + esc(name) + ' is ' + esc(pname) + '</span></button><button type="button" class="btn quiet small" data-self="unlink" data-i="' + i + '">Remove the link<span class="sr"> between ' + esc(name) + ' and ' + esc(pname) + '</span></button></td></tr>';
-      }).join('') + '</tbody></table><p class="field-err" id="idn-self-err" role="alert" hidden></p>' : '<p class="note">No links are waiting to be confirmed.</p>';
-    buttons(selfBox, '[data-self]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const x = q.selfConfirmed[+(b.dataset.i || 0)], yes = b.dataset.self === 'confirm', name = x.name || x.email, pname = personName(x.personId, x.personName);
-        u.ask(yes ? { title: 'Confirm that ' + name + ' is ' + pname + '?', body: '<p>Only confirm if you know this account belongs to that person. Once the link is confirmed, their research consent can open that branch of the family for everyone’s research.</p>', ok: 'Confirm the link', cancel: 'Go back' } :
-          { title: 'Remove the link between ' + name + ' and ' + pname + '?', body: '<p>Use this when ' + esc(name) + ' is not ' + esc(pname) + '. The account stays but is no longer anyone in the tree: it sees no family data until it is linked to the right person, and its research consent is switched off.</p>', ok: 'Remove the link', cancel: 'Keep it', danger: true }).then((ok) => {
-          if (!ok) return;
-          busy(b, true, 'Saving…');
-          (yes ? adminApi.confirmLink(x.sub) : adminApi.unlink(x.sub)).then(() => { done(yes ? 'The link between ' + name + ' and ' + pname + ' is confirmed.' : name + ' is no longer linked to ' + pname + '. Link the account to the right person on the Accounts page.'); },
-            (e: StoreError) => { if (e.code === 'no_link' || e.code === 'not_found') { done(say(e, LINK_REFUSED)); return; } busy(b, false); const err = u.el('idn-self-err'); err.textContent = say(e, LINK_REFUSED); err.hidden = false; });
-        });
-      });
-    });
+    drawSelfMade(selfBox, q.selfConfirmed, done);
     const claims = q.requests.filter((x) => x.kind === 'claim' && x.claim), asks = q.requests.filter((x) => !(x.kind === 'claim' && x.claim));
+    u.el('idn-held').hidden = !claims.length;
     drawClaims(u.el('idn-claim'), claims, accounts, done);
     reqBox.innerHTML = asks.length ? '' : '<p class="note">No requests are waiting.</p>';
     asks.forEach((x) => { reqBox.appendChild(requestCard(x, accounts ? accounts.get(x.sub) : undefined, done)); });
@@ -283,23 +277,69 @@ function drawIdentity(seq: number, said?: string, after?: string): void {
     const rest = u.el('idn-more');
     rest.hidden = !q.more && !after;
     rest.innerHTML = 'Claims and requests are shown fifty at a time, the oldest first; ' + q.total + ' are waiting. ' + (after ? '<button type="button" class="btn quiet small" data-idn="">Back to the first ones</button> ' : '') + (q.more ? '<button type="button" class="btn quiet small" data-idn="' + esc(q.more) + '">Show the next ones</button>' : '');
-    buttons(rest, '[data-idn]').forEach((b) => { b.addEventListener('click', () => { drawIdentity(seq, undefined, b.dataset.idn || undefined); u.el('idn-claim-h').scrollIntoView(); }); });
+    buttons(rest, '[data-idn]').forEach((b) => { b.addEventListener('click', () => { drawIdentity(seq, undefined, b.dataset.idn || undefined); u.el(b.dataset.idn ? 'idn-req-h' : 'idn-claim-h').scrollIntoView(); }); });
     if (said) flashAt('idn-flash', said);
   }, (e: StoreError) => { const box = u.$('idn-self'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">The identity questions could not be loaded: ' + esc(e.message) + '</p>'; });
 }
 
-/* what they have filled in while they wait: how much, and nothing of what */
+/* how much somebody has filled in, and nothing of what */
+function countAdded(a: { homes: number; events: number; pictures: number } | undefined): string {
+  const one = (n: number, word: string): string[] => (n ? [n + ' ' + word + (n === 1 ? '' : 's')] : []);
+  return a ? [...one(a.homes, 'home'), ...one(a.events, 'life event'), ...one(a.pictures, 'picture')].join(', ') : '';
+}
 function addedLine(x: IdentityRequest): string {
-  const a = x.added, one = (n: number, word: string): string[] => (n ? [n + ' ' + word + (n === 1 ? '' : 's')] : []);
-  const said = a ? [...one(a.homes, 'home'), ...one(a.events, 'life event'), ...one(a.pictures, 'picture')].join(', ') : '';
+  const said = countAdded(x.added);
   return said ? '<p class="note idn-added">Has added ' + said + ' meanwhile. You review them once the account is linked.</p>' : '';
 }
+
+/* who an account is here: the name on it, and its address */
+const whose = (x: { name: string; email: string }): string => (x.name ? x.name + ' (' + x.email + ')' : x.email);
+const bornOf = (x: { birthYear: number | null; parents: string[] }): string => (x.birthYear ? 'born ' + x.birthYear : 'year of birth not on record') + (x.parents.length ? ' · parents ' + x.parents.join(' and ') : '');
+
+/* Whoever linked themselves, one tap each: yes, that is them; they are someone else (chosen or added under the line); not them. */
+function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said: string) => void): void {
+  box.innerHTML = links.length ? '<ul class="idn-claim-list idn-self-list">' + links.map((x, i) => {
+    const who = whose(x), pname = personName(x.personId, x.personName), some = countAdded(x.added), ok = x.added ? x.added.approved : 0;
+    const act = (what: string, cls: string, label: string, more: string): string => '<button type="button" class="btn' + cls + ' small" data-self="' + what + '" data-i="' + i + '"' + (what === 'other' ? ' aria-expanded="false" aria-controls="idn-other-' + i + '"' : '') + '>' + label + '<span class="sr">: ' + esc(more) + '</span></button>';
+    return '<li><p><b>' + esc(who) + '</b> says they are <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(bornOf(x)) + ')' + (x.since ? ' · since ' + esc(u.date(x.since)) : '') + '</span></p>' +
+      '<p class="note idn-added">' + (some ? 'Has added ' + some + (ok ? '; ' + (ok === 1 ? '1 of them is' : ok + ' of them are') + ' approved already.' : '. You review that under <a href="#admin-contributions">Contributions</a>.') : 'Has added nothing yet.') + '</p>' +
+      '<span class="actions">' + act('yes', '', 'Yes, that is them', who + ' is ' + pname) + act('other', ' quiet', 'They are someone else', who + ' is not ' + pname) + act('no', ' quiet', 'Not them', who + ' is not ' + pname) + '</span>' +
+      '<p class="field-err" id="idn-self-err-' + i + '" role="alert" hidden></p><div class="idn-other" id="idn-other-' + i + '" hidden></div></li>';
+  }).join('') + '</ul>' : '<p class="note">Nobody is waiting for an answer.</p>';
+  buttons(box, '[data-self]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const i = +(b.dataset.i || 0), x = links[i], what = b.dataset.self, name = x.name || x.email, pname = personName(x.personId, x.personName), other = u.el('idn-other-' + i);
+      if (what === 'other') {
+        const open = other.hidden;
+        other.hidden = !open; b.setAttribute('aria-expanded', String(open)); other.innerHTML = '';
+        if (open) other.appendChild(requestCard({ id: 'self-' + x.sub, sub: x.sub, email: x.email, created: x.since, details: x.details, candidates: x.candidates }, undefined, done, {
+          account: name, pname,
+          decide: (body) => ('existingPersonId' in body ? askingIfLiving((living) => adminApi.someoneElse(x, body, living)) : 'person' in body ? adminApi.someoneElse(x, body.parents ? { person: body.person, parents: body.parents, ...(body.allowDuplicate ? { allowDuplicate: true as const } : {}) } : { person: body.person, ...(body.allowDuplicate ? { allowDuplicate: true as const } : {}) }) : Promise.reject(new Error('Choose who they are.')))
+            .then((r) => ({ id: x.sub, status: 'approved' as const, sub: x.sub, ...(r.personId ? { personId: r.personId } : {}), settled: 'person' in body, ...(r.left ? { left: r.left } : {}) })),
+        }));
+        return;
+      }
+      const go = (): void => {
+        busy(b, true, 'Saving…');
+        (what === 'yes' ? adminApi.yesThem(x) : adminApi.notThem(x)).then((r) => {
+          done(what === 'yes' ? name + ' is ' + pname + '. What they have added is under Contributions, for you to look at.' : 'Noted: ' + name + ' is not ' + pname + '. They are told, and are among the requests to be added now, with everything they have filled in.' + leftSaid(r));
+        }, (e: StoreError) => {
+          busy(b, false);
+          if (decidedMeanwhile(e)) { done(say(e, LINK_REFUSED)); return; }
+          const err = u.el('idn-self-err-' + i); err.textContent = say(e, LINK_REFUSED); err.hidden = false;
+        });
+      };
+      if (what === 'yes') { go(); return; }
+      u.ask({ title: name + ' is not ' + pname + '?', body: '<p>The family record closes to them. They are told, kindly, that they were not matched with this entry, and asked how they are related. They keep everything they have filled in that nobody has approved yet.</p><p>If you know who they are, use “They are someone else” instead: then it goes to the right person at once.</p>', ok: 'Not them', cancel: 'Go back' }).then((sure) => { if (sure) go(); });
+    });
+  });
+}
+const decidedMeanwhile = (e: StoreError): boolean => e.code === 'already_decided' || e.code === 'not_found' || e.code === 'link_changed' || e.code === 'no_link';
 
 /* One tap each: "<email> says they are <name>": approve, or not them. */
 function drawClaims(box: HTMLElement, claims: IdentityRequest[], accounts: Map<string, AdminAccount> | null, done: (said: string) => void): void {
   box.innerHTML = claims.length ? '<ul class="idn-claim-list">' + claims.map((x, i) => {
-    const c = x.claim!, acct = accounts ? accounts.get(x.sub) : undefined, who = acct && acct.name ? acct.name + ' (' + x.email + ')' : x.email, pname = personName(c.personId, c.name);
-    const about = (c.birthYear ? 'born ' + c.birthYear : 'year of birth not on record') + (c.parents.length ? ' · parents ' + c.parents.join(' and ') : '');
+    const c = x.claim!, acct = accounts ? accounts.get(x.sub) : undefined, who = whose({ name: acct?.name || '', email: x.email }), pname = personName(c.personId, c.name), about = bornOf(c);
     return '<li><p><b>' + esc(who) + '</b> says they are <a href="#p-' + esc(c.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(about) + ')' + (x.created ? ' · ' + esc(u.date(x.created)) : '') + '</span></p>' +
       addedLine(x) +
       (c.hasAccount ? '<p class="note">' + esc(pname) + ' already has an account, so this cannot be approved. Say it is not them, or unlink the other account first.</p>' : '') +
@@ -334,6 +374,7 @@ const REQUEST_REFUSED: Record<string, string> = {
   invalid_person: 'An account belongs to someone who can use it: choose someone in the record who is living and not a child.',
   already_decided: 'Another administrator has decided this request already.',
   not_found: 'That request is no longer there.',
+  link_changed: 'That had been decided meanwhile. This is how it stands now.',
   namesake_exists: 'Someone of that name is in the record already.',
 };
 type Way = 'existing' | 'new' | 'decline';
@@ -352,15 +393,20 @@ function candidateYears(c: IdentityCandidate): string {
   return c.died ? b + ', died ' + c.died : b;
 }
 
-/* One request from a member who is not in the tree: what they wrote, and the three ways to settle it. */
-function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done: (said: string) => void): HTMLElement {
-  const el = document.createElement('article'), rid = safeId(x.id), d = x.details || {}, acct = account ? account.name || account.email : x.email, asked = d.name || acct;
-  el.className = 'card sg st-pending';
-  const cands = x.candidates || [], ready = !!d.name, ways = waysFor(ready, cands.length > 0);
+/* One request from a member who is not in the tree: what they wrote, and the three ways to settle it.
+   `instead`: the same for somebody who linked themselves to `pname` and is not them, under their line: whom they are to be. There is no
+   declining in that ("Not them" is on the line), and it is another call. */
+type Decided = IdentityDecided & { left?: LeftBehind };
+interface Instead { account: string; pname: string; decide(body: IdentityDecision): Promise<Decided> }
+function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done: (said: string) => void, instead?: Instead): HTMLElement {
+  const el = document.createElement(instead ? 'div' : 'article'), rid = safeId(x.id), d = x.details || {}, acct = instead ? instead.account : account ? account.name || account.email : x.email, asked = d.name || acct;
+  if (!instead) el.className = 'card sg st-pending';
+  const decide = (body: IdentityDecision): Promise<Decided> => (instead ? instead.decide(body) : adminApi.decideRequest(x.id, body));
+  const cands = x.candidates || [], ready = !!d.name, ways = waysFor(ready, cands.length > 0).filter((w) => !instead || w[0] !== 'decline');
   const wrote: [string, string | undefined][] = [['Full name', d.name], ['Birth surname', d.birthSurname], ['Born', d.born], ['Parents', d.parents], ['Husband, wife or partner', d.spouse], ['How they are related', d.relation]];
-  el.innerHTML = '<header class="card-h"><span class="status pending">Waiting for you</span><h2>' + esc(asked) + ' asks to be added</h2><p class="note">From the account of ' + esc(acct) + ' <span class="note">(' + esc(x.email) + ')</span>' + (x.created ? ' · sent ' + esc(u.date(x.created)) : '') + '</p></header>' +
+  el.innerHTML = (instead ? '<p>Who is ' + esc(acct) + ', if not ' + esc(instead.pname) + '? <span class="note">What they have added and nobody has approved yet goes to whoever you choose.</span></p>' : '<header class="card-h"><span class="status pending">Waiting for you</span><h2>' + esc(asked) + ' asks to be added</h2><p class="note">From the account of ' + esc(acct) + ' <span class="note">(' + esc(x.email) + ')</span>' + (x.created ? ' · sent ' + esc(u.date(x.created)) : '') + '</p></header>') +
     (d.notThem ? '<p class="note">They said they were the ' + esc(d.notThem.name) + ' in the tree, and an administrator said they are not.' + (d.relation ? '' : ' They have been asked how they are related.') + '</p>' : '') + addedLine(x) +
-    '<p class="fam-label">What they wrote</p><dl class="facts small">' + wrote.filter((w) => w[1]).map((w) => '<dt>' + w[0] + '</dt><dd>' + esc(w[1]) + '</dd>').join('') + '</dl>' +
+    (instead ? '' : '<p class="fam-label">What they wrote</p><dl class="facts small">' + wrote.filter((w) => w[1]).map((w) => '<dt>' + w[0] + '</dt><dd>' + esc(w[1]) + '</dd>').join('') + '</dl>') +
     (cands.length ? '<p class="fam-label">Already in the record?</p><p class="hint">People whose names match what they wrote, closest first. Link the account to one of them rather than adding them a second time.</p><ul class="idn-cands">' +
       cands.map((c, i) => {
         const why = cannotLink(c);
@@ -370,23 +416,23 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
     (ready ? '<div class="idn-new"><p class="fam-label">As a new person</p><p><b>' + esc(d.name) + '</b>' + (d.born ? ', born ' + esc(d.born) : '') + ', recorded as living.' + (d.parents ? ' <span class="note">Not tied to their parents yet: “Change details first” does that too.</span>' : '') + '</p>' +
       '<div class="actions"><button type="button" class="btn' + (cands.length ? ' quiet' : '') + '" data-quick>' + (cands.length ? 'None of these: add' : 'Add') + ' as a new person<span class="sr">: ' + esc(d.name) + '</span></button></div><p class="field-err" id="idn-q-err-' + rid + '" role="alert" hidden></p></div>' : '') +
     '<div class="decide"><div class="seg idn-ways" role="group" aria-label="What to do with the request of ' + esc(asked) + '">' + ways.map((w) => '<button type="button" data-way="' + w[0] + '" aria-pressed="false">' + w[1] + '</button>').join('') + '</div>' +
-    '<div class="idn-way" id="idn-w-' + rid + '"><p class="hint">' + (ready ? 'Or choose one of these. ' : (cands.length ? 'None of the people above? ' : '') + 'Choose one of the three. ') + 'Look for them in the tree first: under another spelling, or a birth surname.</p></div></div>';
+    '<div class="idn-way" id="idn-w-' + rid + '"><p class="hint">' + (ready ? 'Or choose one of these. ' : (cands.length ? 'None of the people above? ' : '') + 'Choose one of the ' + (instead ? 'two' : 'three') + '. ') + 'Look for them in the tree first: under another spelling, or a birth surname.</p></div></div>';
   const box = part(el, '.idn-way', HTMLElement);
   buttons(el, '[data-cand]').forEach((b) => {
     b.addEventListener('click', () => {
       const c = cands[+(b.dataset.cand || 0)];
       if (!c) return;
       busy(b, true, 'Linking…');
-      adminApi.decideRequest(x.id, { decision: 'approve', existingPersonId: c.personId }).then(() => { done('The account of ' + acct + ' is now linked to ' + c.name + '. They will be asked “Is this you?” at their next visit.'); }, (e: StoreError) => {
+      decide({ decision: 'approve', existingPersonId: c.personId }).then((r) => { done('The account of ' + acct + ' is now linked to ' + c.name + '. They will be asked “Is this you?” at their next visit.' + leftSaid(r)); }, (e: StoreError) => {
         busy(b, false);
-        if (e.code === 'already_decided' || e.code === 'not_found') { done(say(e, REQUEST_REFUSED)); return; }
+        if (decidedMeanwhile(e)) { done(say(e, REQUEST_REFUSED)); return; }
         const err = u.el('idn-c-err-' + rid); err.textContent = say(e, REQUEST_REFUSED); err.hidden = false;
       });
     });
   });
   const refused = (form: HTMLFormElement, go: HTMLElement, pickerId: string) => (e: StoreError): void => {
     busy(go, false);
-    u.showErrors(form, [{ id: (e.code === 'person_taken' || e.code === 'invalid_person') && pickerId ? pickerId : '', msg: say(e, REQUEST_REFUSED) }]);
+    u.showErrors(form, [{ id: (e.code === 'person_taken' || e.code === 'invalid_person' || e.code === 'invalid_person_chosen') && pickerId ? pickerId : '', msg: say(e, REQUEST_REFUSED) }]);
   };
   /* Adds them to the tree and links the account. Where likely entries are shown above, or somebody of that very name is in the
      record (the page may be older than it), it asks before there is a second one. */
@@ -395,10 +441,10 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
       const body: IdentityDecision = parents.length ? { decision: 'approve', person: person, parents: parents } : { decision: 'approve', person: person };
       if (anyway && body.decision === 'approve' && 'person' in body) body.allowDuplicate = true;
       busy(go, true, 'Adding…');
-      adminApi.decideRequest(x.id, body).then((r) => {
+      decide(body).then((r) => {
         /* someone new is in the record: what is in memory is read again */
         store.invalidate(); A.reloadIndex();
-        done(person.name + ' was added to the tree and the account of ' + acct + ' is linked to them.' + (r.settled ? ' The family record is open to them.' : ' They will be asked “Is this you?” at their next visit.'));
+        done(person.name + ' was added to the tree and the account of ' + acct + ' is linked to them.' + (r.settled ? ' The family record is open to them.' : ' They will be asked “Is this you?” at their next visit.') + leftSaid(r));
       }, (e: StoreError) => {
         busy(go, false);
         if (e.code === 'namesake_exists' && !anyway) { confirmSecond(e.message.replace(/ Link the account.*$/, '')); return; }
@@ -419,7 +465,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
       err.hidden = true;
       if (d.born) person.born = { d: d.born };
       addNew(person, [], b, (e) => {
-        if (e.code === 'already_decided' || e.code === 'not_found') { done(say(e, REQUEST_REFUSED)); return; }
+        if (decidedMeanwhile(e)) { done(say(e, REQUEST_REFUSED)); return; }
         err.textContent = say(e, REQUEST_REFUSED); err.hidden = false;
       });
     });
@@ -438,7 +484,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
         const person = pk.get();
         if (u.showErrors(form, person ? [] : [{ id: id, msg: 'Search for the person and choose them from the list.' }]) || !person) return;
         busy(go, true, 'Linking…');
-        adminApi.decideRequest(x.id, { decision: 'approve', existingPersonId: person.id }).then(() => { done('The account of ' + acct + ' is now linked to ' + person.name + '. They will be asked “Is this you?” at their next visit.'); }, refused(form, go, id));
+        decide({ decision: 'approve', existingPersonId: person.id }).then((r) => { done('The account of ' + acct + ' is now linked to ' + person.name + '. They will be asked “Is this you?” at their next visit.' + leftSaid(r)); }, refused(form, go, id));
       });
       pk.input.focus();
     } else if (way === 'new') {

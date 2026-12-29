@@ -2304,9 +2304,14 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .inv-kinds { margin: 4px 0 8px; }
 .inv-joined { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 2px; font: 13.5px/1.45 var(--ui); }
 .idn-claim-list { list-style: none; margin: 0; padding: 0; }
-.idn-claim-list li { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--rule); font: 14.5px/1.5 var(--ui); }
-.idn-claim-list li > p { flex: 1 1 340px; margin: 0; }
-.idn-claim-list .actions { display: inline-flex; gap: 8px; }
+.idn-claim-list > li { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--rule); font: 14.5px/1.5 var(--ui); }
+.idn-claim-list > li > p { flex: 1 1 340px; margin: 0; }
+.idn-claim-list > li > .actions { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.idn-self-list > li > p, .idn-self-list > li > .actions, .idn-other { flex: 1 1 100%; }
+.idn-self-list > li { padding: 14px 0; }
+.idn-other { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 10px; }
+.idn-other > div > p:first-child { margin-top: 0; }
+.idn-other .decide { margin-top: 16px; }
 
 /* ---------- Tree page: whose tree (heading, "Back to your tree", the search box and the shortcuts) ---------- */
 .tree-who { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; flex: 1 1 auto; }

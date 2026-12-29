@@ -1,38 +1,19 @@
 /**
  * Group invites: one link for several relatives, up to a number of places, always expiring.
  *
- * The rule that makes a forwardable link safe: an account made with a group invite is tied to
- * nobody, and when its member picks themselves in the tree nothing opens until an administrator
- * approves it. Person invites behave exactly as before (test/invites.test.ts).
+ * What limits a link that can be passed on is its places and its expiry: an account made with one is tied to nobody, and
+ * its member is let in as the person they say they are (test/claims.test.ts). Person invites: test/invites.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import { GROUP_DEFAULT_USES, createGroupInvite, findInvite, inviteStatus, listInvites, normalizeInviteCode, revokeInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, inviteFor, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, inviteFor, makeApp, signInAdmin, signUpRelative } from './fixtures';
 
 const DAY = 86400_000;
 const BAD = { error: 'invite_invalid', message: 'That invite code is not valid or has expired. If you have begun to register already, finish in the browser you began in.' };
 
 const group = async (t: TestApp, maxUses = 3, expiresDays = 7) => createGroupInvite(t.db, { label: 'Alder cousins', expiresDays, maxUses }, 'fixture-admin', t.now());
 const register = (t: TestApp, code: string, email: string, c = new Client(t.app)) => c.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Cous', familyName: 'In', inviteCode: code });
-
-/** Registers with a group link, enters the emailed code, signs in (with an authenticator). */
-async function join(t: TestApp, code: string, email: string): Promise<Client> {
-  const c = new Client(t.app);
-  const reg = await register(t, code, email, c);
-  if (reg.status !== 200) throw new Error(`register failed: ${JSON.stringify(reg.body)}`);
-  expect((await c.post('/api/auth/confirm', { email, code: t.auth.lastCode(email), password: PASSWORD })).status).toBe(200);
-  const login = await signIn(t, c, email);
-  if (login.status !== 200) throw new Error(`login failed: ${login.status}`);
-  return c;
-}
-
-/** The member finds Bea Alder (born 1975) and says "this is me". */
-async function pickBea(c: Client) {
-  const found = (await c.post('/api/setup/identity/search', { name: 'Bea Alder', born: '1975' })).body.candidates;
-  expect(found).toHaveLength(1);
-  return c.post('/api/setup/identity/claim', { ref: found[0].ref });
-}
 
 const accounts = async (t: TestApp) => t.db.query<{ id: string; person_id: string | null; email: string; status: string }>('SELECT id, person_id, email, status FROM fh.account ORDER BY email');
 const uses = async (t: TestApp, id: string) => Number((await t.db.query<{ uses: number }>('SELECT uses FROM fh.group_invite WHERE id = $1', [id]))[0].uses);
@@ -170,105 +151,5 @@ describe('registering with a group invite', () => {
     expect((await t.db.query<{ confirmed_at: unknown }>('SELECT confirmed_at FROM fh.invite_use'))[0].confirmed_at).not.toBeNull();
     // finished: nobody, the same address included, gets anything more out of a full link
     expect((await register(t, invite.code, 'cous@family.test')).body).toEqual(BAD);
-  });
-});
-
-describe('an account that joined with a group invite and picks itself', () => {
-  it('gets NO family data until an administrator approves, and gets it after', async () => {
-    const t = makeApp();
-    const admin = await signInAdmin(t);
-    const invite = await group(t, 5);
-    const c = await join(t, invite.code, 'cous@family.test');
-    const sub = (await c.get('/api/me')).body.user.sub as string;
-    expect((await c.get('/api/me')).body.user).toMatchObject({ personId: null, unlinked: true });
-    const before = (await c.get('/api/setup')).body.identity;
-    expect(before).toMatchObject({ mode: 'find', approvalFirst: true });
-
-    const held = await pickBea(c);
-    expect(held.status).toBe(200);
-    expect(held.body.settled).toBe(false);
-    expect(held.body.identity).toMatchObject({ mode: 'waiting', request: { status: 'pending', kind: 'claim', details: { claim: true, name: 'Bea Alder', born: '1975' } } });
-    // the member is never shown a person id
-    expect(JSON.stringify(held.body)).not.toContain('"bea"');
-    // nothing is linked: no person, no family data, only the account and the setup
-    expect((await accounts(t)).find((a) => a.email === 'cous@family.test')).toMatchObject({ person_id: null, status: 'unlinked' });
-    for (const path of ['/api/index', '/api/meta', '/api/people/bea', '/api/stories']) expect((await c.get(path)).body.error, path).toBe('unlinked');
-    expect((await c.get('/api/me')).status).toBe(200);
-    // once only: a second pick while one waits is refused
-    const found = (await c.post('/api/setup/identity/search', { name: 'Bea Alder', born: '1975' })).body.candidates;
-    expect((await c.post('/api/setup/identity/claim', { ref: found[0].ref })).body.error).toBe('already_requested');
-    // the same page on return
-    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'waiting', request: { kind: 'claim' } });
-
-    // the administrators see it, with who they say they are, and it is counted with the requests
-    const queue = (await admin.get('/api/admin/identity')).body;
-    expect(queue.requests).toEqual([expect.objectContaining({ sub, email: 'cous@family.test', kind: 'claim', claim: expect.objectContaining({ personId: 'bea', name: 'Bea Alder', birthYear: 1975, hasAccount: false }) })]);
-    expect((await admin.get('/api/admin/notices')).body.notices).toEqual([expect.objectContaining({ type: 'identity-claim', accountId: sub, personId: 'bea' })]);
-    const listed = (await admin.get('/api/admin/invites')).body.invites[0];
-    expect(listed.joined).toEqual([expect.objectContaining({ email: 'cous@family.test', confirmed: true, personId: null, claimPersonId: 'bea', claimPersonName: 'Bea Alder' })]);
-
-    // a member cannot approve it
-    expect((await c.post(`/api/admin/identity/requests/${queue.requests[0].id}/decision`, { decision: 'approve' })).status).toBe(403);
-    // one tap: approve
-    const ok = await admin.post(`/api/admin/identity/requests/${queue.requests[0].id}/decision`, { decision: 'approve' });
-    expect(ok.body).toMatchObject({ status: 'approved', sub, personId: 'bea', settled: true });
-    expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'bea', linkStatus: 'confirmed', settled: true });
-    expect((await c.get('/api/index')).status).toBe(200);
-    expect((await c.get('/api/setup')).body).toMatchObject({ settled: true, state: 'details' });
-    expect((await admin.get('/api/admin/identity')).body.requests).toEqual([]);
-    expect((await admin.get('/api/admin/notices')).body.notices).toEqual([]);
-    expect((await admin.get('/api/admin/invites')).body.invites[0].joined[0]).toMatchObject({ personId: 'bea', personName: 'Bea Alder', claimPersonId: null });
-  });
-
-  it('"not them" leaves it unlinked, with no family data; the claim is a request to be added now', async () => {
-    const t = makeApp();
-    const admin = await signInAdmin(t);
-    const invite = await group(t, 5);
-    const c = await join(t, invite.code, 'stranger@family.test');
-    await pickBea(c);
-    const [request] = (await admin.get('/api/admin/identity')).body.requests;
-    t.advance(1000);
-    expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'decline', note: 'Not our Bea.' })).body.status).toBe('declined');
-    expect((await accounts(t)).find((a) => a.email === 'stranger@family.test')).toMatchObject({ person_id: null, status: 'unlinked' });
-    expect((await c.get('/api/index')).body.error).toBe('unlinked');
-    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'waiting', request: { status: 'pending', kind: 'request', details: { name: 'Bea Alder', born: '1975', relation: '', notThem: { name: 'Bea Alder', note: 'Not our Bea.' } } } });
-    const [next] = (await admin.get('/api/admin/identity')).body.requests;
-    expect(next).toMatchObject({ kind: 'request', email: 'stranger@family.test' });
-    // that one declined too, it is over: picking again waits for an administrator again
-    expect((await admin.post(`/api/admin/identity/requests/${next.id}/decision`, { decision: 'decline', note: 'Call me.' })).body).toEqual({ id: next.id, status: 'declined', sub: next.sub });
-    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true, lastRequest: { status: 'declined', note: 'Call me.', kind: 'request' } });
-    const again = await pickBea(c);
-    expect(again.body.identity.mode).toBe('waiting');
-    expect((await c.get('/api/index')).body.error).toBe('unlinked');
-    expect((await admin.get('/api/admin/audit')).body.entries.map((e: { action: string }) => e.action)).toEqual(expect.arrayContaining(['identity-claimed', 'identity-request-declined']));
-  });
-
-  it('an administrator can link it to someone else instead; the member is then asked "Is this you?"', async () => {
-    const t = makeApp();
-    const admin = await signInAdmin(t);
-    const invite = await group(t, 5);
-    const c = await join(t, invite.code, 'cous@family.test');
-    await pickBea(c);
-    const [request] = (await admin.get('/api/admin/identity')).body.requests;
-    expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'approve', existingPersonId: 'lee' })).body).toMatchObject({ personId: 'lee', settled: false });
-    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'confirm', person: { name: 'Lee Alder' } });
-    expect((await c.get('/api/index')).body.error).not.toBeUndefined();
-  });
-
-  it('so does a person invite\'s member who said "No, that is not me" and then finds themselves', async () => {
-    const t = makeApp();
-    const admin = await signInAdmin(t);
-    const c = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder', { confirmIdentity: false });
-    expect((await c.post('/api/setup/identity', { confirm: false })).status).toBe(200);
-    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true });
-    // a living relative with no birth year on record is not offered on the name alone: that would say who is living
-    expect((await c.post('/api/setup/identity/search', { name: 'Uma Alder', born: '1980' })).body.candidates).toEqual([]);
-    const claimed = await pickBea(c);
-    expect(claimed.body).toMatchObject({ settled: false, identity: { mode: 'waiting', request: { kind: 'claim' } } });
-    expect((await c.get('/api/index')).body.error).toBe('unlinked');
-    expect(await t.db.query('SELECT 1 FROM fh.invite_use')).toEqual([]);
-    const [request] = (await admin.get('/api/admin/identity')).body.requests;
-    expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'approve' })).body).toMatchObject({ personId: 'bea', settled: true });
-    expect((await c.get('/api/index')).status).toBe(200);
   });
 });

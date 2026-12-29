@@ -14,7 +14,7 @@
  * the setup before the question existed is asked it once, alone; nothing else of the setup comes back.
  *
  * Until identity is settled the account gets no family data: the router lets it reach its own account and these routes,
- * nothing else. But waiting stops nobody. While a request is with the administrators (a claim of (b), or (c)), the
+ * nothing else. But waiting stops nobody. While a request is with the administrators ((c), or a claim of (b) that waits), the
  * account goes through all the later steps, about itself: its names and the answer to the research question are kept on
  * the account, and its homes, events and pictures on a provisional person nobody else can see (core/waiting.ts; the few
  * routes for it are the router's `WAITING`). `status` then says `waiting` and the step they are at. Whoever links the
@@ -37,27 +37,32 @@
  *      contradict a year that is not on record). It shows at most three, name-and-year matches
  *      first, each as name, birth year and parents' names only. It is never a list to browse: both a
  *      name and a year are needed, attempts are limited per account per day, and each is logged. Saying yes
- *      links the account as `self-confirmed`: the member can use the site at once, administrators
- *      are told and can confirm or undo it, and the member's branch opens for others' research
- *      only once an administrator has confirmed the link. A person who already has an account
- *      cannot be claimed, and the answer does not say whose account it is.
- *      EXCEPT an account that joined with a group invite (`fh.invite_use`): a group link can be
- *      forwarded to anyone, so for such an account saying yes links nothing. It becomes a pending
- *      identity request naming the person (`fh.identity_request.person_id`, `details.claim`), which an
- *      administrator approves ("<email> says they are <name>": approve / not them) on the same page as
- *      the requests of (c). Until then the account stays unlinked and gets no family data, and its member
- *      goes on with the setup; approval links it (confirmed by the administrator, settled, since the member
- *      has said it is them). "Not them" declines the claim and makes a request of (c) of it in the same
- *      transaction, with what they typed about themselves: they keep all they have added, are told that they
- *      were not matched with that entry (`details.notThem`), and are asked how they are related.
- *      The same holds for an account that an administrator has already decided about (`claimRule`):
- *      one that was invited or made as a particular person and answered "No, that is not me", and one
- *      whose link an administrator took away or whose request one declined. Otherwise whoever was
- *      just unlinked could link themselves again, as anybody living, with no one looking. The search
- *      helps them less, too: the first kind is offered only people whose recorded birth year is the
- *      one typed (a name alone would say who is living), and the second kind is not offered anybody:
- *      it tells the administrators who it is (c). Only an account nobody has decided about (made in
- *      the user pool without a person) claims at once as described above.
+ *      links the account as `self-confirmed`, whether it joined with a group invite, was invited as somebody it says it
+ *      is not, or was made in the user pool without a person: until an administrator has looked they are who they say they
+ *      are. The record is open to them at once and the setup goes on; the administrators are told, once, and the claim is
+ *      kept as a request the member answered themselves (`keepClaim`). What they add or change about that person waits
+ *      for an administrator before the family sees it, whatever `selfContributions` says, and their branch opens for others'
+ *      research only once the link is confirmed. A person who already has an account cannot be claimed, and the answer
+ *      does not say whose account it is; nor can one who is hidden. An invite of either kind is what brings anybody this
+ *      far, so whoever holds a group link and can name a living relative without an account is in as them until then.
+ *      An administrator then says (the Identity page; core/accounts.ts `linkAccount`):
+ *       - yes, that is them: the link is confirmed;
+ *       - they are someone else, in the record or added to it: the link moves, and all they added that no administrator
+ *         has approved moves with it, in one transaction. Linked to somebody they have not seen they are asked "Is this
+ *         you?" once; added as a new person they are not;
+ *       - not them: the link goes, all of that is theirs again on a provisional person, and a request of (c) is made for
+ *         them (core/waiting.ts `refute`): they are told that they were not matched with that entry (`details.notThem`),
+ *         and asked how they are related.
+ *      EXCEPT an account that an administrator has said no to (`claimRule`, `removed`): one took its link away, or
+ *      declined its request. It does not link itself again, as anybody, with no one looking: it has no search, it tells
+ *      the administrators who it is (c), and a choice it was offered before is a claim that waits (`holdClaim`), which an
+ *      administrator approves or turns into a request of (c).
+ *      The search differs by kind: one that was invited or made as a particular person and answered "No, that is not
+ *      me" is offered only people whose recorded birth year is the one typed (a name alone would say who is living).
+ *      A claim that waits though its account may link itself (from when a group invite's did) is opened when its member
+ *      next asks where they stand (`visit`, which is GET /api/setup): linked as above, with all they have added. If the
+ *      person has an account by now, or is not in the record, the claim is closed (declined, by the account itself:
+ *      `details.fell`), and they search again with all they have added kept.
  *  (c) Nobody matches: the member says who they are and how they are related, which becomes a
  *      request for the administrators. The administrators are shown the likely existing entries for
  *      it (`likelyPeople`) and approve by linking one of them, or by making a person row (refused as
@@ -84,7 +89,7 @@ import type { KV } from '../ports';
 import type { AdminService } from './admin';
 import { writeAudit } from './audit';
 import type { Profile, ProfileService, SetupState } from './profile';
-import { SETUP_STATES, identitySettled, isTaken, iso, researchOwed } from './profile';
+import { AccountError, SETUP_STATES, identitySettled, isTaken, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
 import { plantRoot } from './roots';
 import { otherNames } from './snapshot';
@@ -93,7 +98,7 @@ import { fold, squash } from './tree';
 import type { SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
 import type { Added } from './waiting';
-import { addedBy, answerRequests, holdPlace, isWaiting, notProvisional, settleOn } from './waiting';
+import { addedAs, addedBy, answerRequests, claimOf, holdPlace, isWaiting, keepClaim, notProvisional, requestId, settleOn } from './waiting';
 
 export class SetupError extends Error {
   constructor(
@@ -149,8 +154,7 @@ export interface IdentityRequestView {
   decidedAt: string | null;
   /** What the member sent, as they typed it (shown back to them only). */
   details?: Record<string, unknown>;
-  /** `claim`: they picked themselves in the tree and an administrator has to approve it (an account that joined
-   *  with a group invite). `request`: they asked to be added or found. */
+  /** `claim`: they picked themselves in the tree (one that waits is an administrator's to approve). `request`: they asked to be added or found. */
   kind: 'claim' | 'request';
 }
 
@@ -176,7 +180,7 @@ export interface SetupStatus {
     welcome?: true;
     request?: IdentityRequestView;
     lastRequest?: IdentityRequestView;
-    /** With `find`: picking yourself waits for an administrator (see `claimRule`). */
+    /** With `find`: an administrator has said no to them, so picking themselves would wait for one (`claimRule`, `removed`). */
     approvalFirst?: boolean;
     /** With `find`: there is no search for this account, only the request to the administrators. */
     askOnly?: boolean;
@@ -203,12 +207,14 @@ export interface AdminNotice {
 
 export interface SetupService {
   status(user: SessionUser): Promise<SetupStatus>;
+  /** Where they stand, for a member who asks: a claim of theirs that waits though it need not is opened first. */
+  visit(user: SessionUser): Promise<SetupStatus>;
   /** (a) `yes`: identity is settled. `no`: the link is removed and administrators are told. */
   confirmIdentity(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** (b) Candidates for an unlinked account: at most three, name, birth year and parents' names only. */
   findMe(user: SessionUser, body: unknown): Promise<{ candidates: Candidate[]; attemptsLeft: number }>;
-  /** (b) "Yes, this is me": links the account as self-confirmed and settles identity; for an account that joined
-   *  with a group invite, or that an administrator has decided about, a pending request for an administrator to approve instead. */
+  /** (b) "Yes, this is me": links the account as self-confirmed and settles identity; for an account that an
+   *  administrator has said no to, a pending request for an administrator to approve instead. */
   claim(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** (c) Nobody matched: a request for the administrators. From somebody who was not who they said, and has a request waiting because of it: what they add to that one. */
   requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
@@ -222,11 +228,13 @@ export interface SetupService {
   /** The oldest `IDENTITY_PAGE` requests after the one with the id `after`; `total` of them wait, and `more` is what to send as `after` for the next ones (null: that was all). */
   identityQueue(after?: string): Promise<{ selfConfirmed: Record<string, unknown>[]; requests: Record<string, unknown>[]; total: number; more: string | null }>;
   decideRequest(admin: SessionUser, id: string, body: unknown): Promise<Record<string, unknown>>;
+  /** Somebody who linked themselves is someone else, whom the record does not have: `{person, parents?, allowDuplicate?, personId}` makes that person and moves the link to them, settled. */
+  addInstead(admin: SessionUser, sub: string, body: Record<string, unknown>): Promise<{ personId: string }>;
   notices(): Promise<AdminNotice[]>;
   dismissNotice(id: string): Promise<void>;
   /** Tells the administrators something happened (shown on their pages; nothing is emailed). */
   notify(notice: Omit<AdminNotice, 'id' | 'at'>): Promise<void>;
-  /** An account was linked: the notices about who it is go, and what it brought with it is announced, as what a member adds is. */
+  /** Who an account is was decided: the notices about that go, with those of entries that are no longer in the queue; what it brought to a person, or asks for now, is announced. */
   arrived(sub: string): Promise<void>;
   /** Removes the notices about something that has been decided (by its request or contribution id). */
   resolved(refId: string): Promise<void>;
@@ -439,14 +447,15 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
   }
 
   async function arrived(sub: string): Promise<void> {
-    const notices = (await docs.list<AdminNotice>('admin-notice', { limit: 500 })).map((d) => d.body);
-    for (const n of notices) if (n.accountId === sub && (n.type === 'identity-claim' || n.type === 'identity-request')) await docs.remove('admin-notice', n.id);
-    for (const c of await db.query<Row>("SELECT c.id, c.person_id FROM fh.contribution c JOIN fh.account a ON a.id = c.account_id AND a.person_id = c.person_id WHERE c.account_id = $1 AND c.status = 'pending'", [sub])) {
-      if (!notices.some((n) => n.refId === c.id)) await notify({ type: 'contribution', accountId: sub, personId: String(c.person_id), refId: String(c.id) });
-    }
+    const notices = (await docs.list<AdminNotice>('admin-notice', { limit: 500 })).map((d) => d.body).filter((n) => n.accountId === sub);
+    const waits = await db.query<Row>(`SELECT id, person_id FROM fh.contribution WHERE account_id = $1 AND status = 'pending' AND ${notProvisional('person_id')}`, [sub]);
+    const asks = await db.query<Row>("SELECT id FROM fh.identity_request WHERE account_id = $1 AND status = 'pending' AND person_id IS NULL", [sub]);
+    const stays = (n: AdminNotice): boolean => (n.type === 'contribution' ? waits.some((c) => c.id === n.refId && c.person_id === n.personId) : n.type === 'identity-request' ? asks.some((r) => r.id === n.refId) : n.type !== 'identity-claim' && n.type !== 'identity-self-confirmed');
+    for (const n of notices) if (!stays(n)) await docs.remove('admin-notice', n.id);
+    const told = (id: unknown): boolean => notices.some((n) => n.refId === id && stays(n));
+    for (const c of waits) if (!told(c.id)) await notify({ type: 'contribution', accountId: sub, personId: String(c.person_id), refId: String(c.id) });
+    for (const r of asks) if (!told(r.id)) await notify({ type: 'identity-request', accountId: sub, refId: String(r.id) });
   }
-
-  const requestId = (): string => `${now().toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
   /** A request that waits, and the place where its member keeps what they add meanwhile. Of an account that was linked a moment ago nothing is asked: the request is not left behind. */
   async function sendRequest(q: Queryable, r: { id: string; sub: string; details: Record<string, unknown>; personId?: string }): Promise<void> {
     await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $5, $5)", [r.id, r.sub, r.details, r.personId ?? null, nowIso()]);
@@ -461,18 +470,20 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
 
   /**
    * What an unlinked account may do about who it is.
-   *  - `at-once`: a first claim by an account nobody has decided about: it is linked, and administrators are told.
-   *  - `group`: it joined with a link that can be forwarded: a claim waits for an administrator.
-   *  - `invited`: it was made as a particular person and said "No, that is not me": a claim waits.
-   *  - `removed`: an administrator took its link away, or declined its request: a claim waits, and there is no search.
+   *  - `at-once`: made in the user pool, and nobody has decided about it: a claim links it, and administrators are told.
+   *  - `group`: it joined with a group link: the same.
+   *  - `invited`: it was made as a particular person and said "No, that is not me": the same, and it is offered fewer people.
+   *  - `removed`: an administrator took a person away from it, or declined its request, now or ever: a claim waits, and there is no search.
    * An account that is made without a person has no `link_decided_at`; the invite, an administrator's link and
-   * `unlink` each set it, with who decided (the member themselves for their "No").
+   * `unlink` each set it, with who decided (the member themselves for their "No"). That "No" may come after an
+   * administrator's: they put the account on somebody else, who was not them either. So what came before is asked for too:
+   * the audit entry of a link taken away, and a request declined by anybody but the account itself (`details.fell`).
    */
   async function claimRule(sub: string, profile: Profile): Promise<'at-once' | 'group' | 'invited' | 'removed'> {
     if (profile.linkDecidedAt && profile.linkDecidedBy !== sub) return 'removed';
-    // (a group link's member may look again after "not them": every claim of theirs waits anyway)
+    if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'declined' AND decided_by IS DISTINCT FROM $1 LIMIT 1", [sub])).length) return 'removed';
+    if ((await db.query("SELECT 1 FROM fh.change_log WHERE table_name = 'account' AND row_id = $1 AND action = 'link-removed' LIMIT 1", [sub])).length) return 'removed';
     if (await joinedByGroup(db, sub)) return 'group';
-    if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'declined'", [sub])).length) return 'removed';
     return profile.linkDecidedAt || (await invitedAsPerson(db, sub)) ? 'invited' : 'at-once';
   }
 
@@ -509,9 +520,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         if (last) identity.lastRequest = last;
         const added = (await addedBy(db, [user.sub])).get(user.sub);
         if (added && added.homes + added.events + added.pictures) identity.added = added;
-        const rule = await claimRule(user.sub, profile);
-        if (rule !== 'at-once') identity.approvalFirst = true;
-        if (rule === 'removed') identity.askOnly = true;
+        if ((await claimRule(user.sub, profile)) === 'removed') Object.assign(identity, { approvalFirst: true, askOnly: true });
         if (user.isAdmin) identity.addSelf = (await db.query(`SELECT 1 FROM fh.person WHERE ${notProvisional('id')} LIMIT 1`)).length ? 'missing' : 'first';
       }
     }
@@ -550,7 +559,72 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
   }
 
   /**
-   * "Yes, this is me" from an account whose claims wait (`claimRule`): nothing is linked. The choice
+   * The member's own word about who they are, carried out in one transaction: the account is linked (`self-confirmed`) and
+   * settled, with all they had added while they waited, if they did. `waited`: the claim this opens, when it was made
+   * before; else `said` is kept as one. False: that claim has been decided this very moment, and nothing was done.
+   */
+  async function linkSelf(user: SessionUser, personId: string, from: { waited: string } | { said: Record<string, unknown> }): Promise<boolean> {
+    const at = nowIso();
+    let done = false;
+    try {
+      done = await db.tx(async (q) => {
+        if ('waited' in from && !(await q.execute("UPDATE fh.identity_request SET status = 'approved', decided_at = $2, decided_by = $3, updated_at = $2 WHERE id = $1 AND status = 'pending'", [from.waited, at, user.sub]))) return false;
+        if ((await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', TAKEN);
+        if (!(await q.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [personId])).length) return refuse(400, 'invalid_choice', RUN_OUT);
+        const linked = await q.execute(
+          "UPDATE fh.account SET person_id = $2, status = 'active', link_state = 'self-confirmed', link_decided_at = NULL, link_decided_by = NULL, identity_settled_at = $3, setup_state = CASE WHEN setup_state = 'confirm-identity' THEN 'details' ELSE setup_state END, updated_at = $3 WHERE id = $1 AND person_id IS NULL",
+          [user.sub, personId, at],
+        );
+        if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+        await answerRequests(q, user.sub, personId, user.sub, at);
+        if ('said' in from) await keepClaim(q, user.sub, personId, from.said, now());
+        await settleOn(q, user.sub, personId, now());
+        const root = user.isAdmin && (await plantRoot(q, personId, at));
+        await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: personId, ...(root ? { root: true } : {}) } });
+        return true;
+      });
+    } catch (e) {
+      // the same person claimed by two accounts at once: the unique rule lets one through
+      if (isDuplicate(e)) return clash(personId, user.sub, TAKEN);
+      throw e;
+    }
+    if (!done) return false;
+    if (user.isAdmin) tree.invalidate();
+    deps.forgetUser(user.sub);
+    await arrived(user.sub);
+    await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId });
+    deps.log?.('identity_self_confirmed', { sub: user.sub });
+    return true;
+  }
+  const TAKEN = 'That person is already linked to an account. Ask an administrator.';
+  const RUN_OUT = 'That choice has run out. Search again.';
+
+  /**
+   * A claim that waits, of an account that may link itself: it is linked now. If the person cannot be theirs any more the
+   * claim is closed by the account itself, which holds nothing against it, and they search again. Should it fail in any
+   * other way it goes on waiting, for the next visit or an administrator.
+   */
+  async function openClaim(user: SessionUser): Promise<void> {
+    const held = (await db.query<Row>("SELECT id, person_id, details FROM fh.identity_request WHERE account_id = $1 AND status = 'pending' AND person_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1", [user.sub]))[0];
+    if (!held || !isClaim(held)) return;
+    const profile = await profiles.get(user.sub, { fresh: true });
+    if (profile.personId || (await claimRule(user.sub, profile)) === 'removed') return;
+    const id = String(held.id);
+    try {
+      await linkSelf(user, String(held.person_id), { waited: id });
+    } catch (e) {
+      const why = e instanceof SetupError ? e.code : '';
+      if (why === 'person_taken' || why === 'invalid_choice') {
+        const fell = why === 'person_taken' ? 'taken' : 'gone';
+        await db.execute("UPDATE fh.identity_request SET status = 'declined', details = $2, decided_at = $3, decided_by = $4, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, { ...(held.details as Record<string, unknown>), fell }, nowIso(), user.sub]);
+        await resolved(id);
+        deps.log?.('identity_claim_fell', { reason: fell });
+      } else deps.log?.('identity_claim_not_opened', { reason: why || (e instanceof Error ? e.name : 'unknown') });
+    }
+  }
+
+  /**
+   * "Yes, this is me" from an account an administrator has said no to (`claimRule`): nothing is linked. The choice
    * becomes a pending identity request naming the person, for an administrator to approve or decline.
    * The account stays unlinked, and so limited to itself and the setup, until then. `typed`: what they searched with.
    */
@@ -558,7 +632,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     if ((await db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
     const person = card(await tree.get(), personId);
     if (!person) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
-    const id = requestId();
+    const id = requestId(now());
     // what the member is shown back: the name and year they picked (never the person id, which stays in its column)
     const details = { claim: true, name: person.name, born: person.birthYear === null ? '' : String(person.birthYear), typed: typedIn(typed) };
     await oneRequest(user.sub, () => db.tx((q) => sendRequest(q, { id, sub: user.sub, details, personId })));
@@ -576,7 +650,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     const id = String(request.id), sub = String(request.account_id), at = nowIso();
     const profile = await profiles.get(sub, { fresh: true });
     const claim = isClaim(request) ? (request.details as Record<string, unknown>) : null;
-    const next = claim && !profile.personId ? requestId() : null;
+    const next = claim && !profile.personId ? requestId(now()) : null;
     await db.tx(async (q) => {
       if (!(await q.execute("UPDATE fh.identity_request SET status = 'declined', note = $2, decided_at = $3, decided_by = $4, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, note, at, admin.sub]))) return refuse(409, 'already_decided', 'That request has already been decided.');
       if (claim && next) {
@@ -590,6 +664,45 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     await resolved(id);
     if (next) await notify({ type: 'identity-request', accountId: sub, refId: next });
     return { id, status: 'declined', sub, ...(next ? { request: next } : {}) };
+  }
+
+  /** The person an administrator adds for a member, with the parent links they chose. `typed`: what the member wrote of themselves. */
+  async function makePerson(admin: SessionUser, body: Record<string, unknown>, typed: ReturnType<typeof typedIn>, reason: string): Promise<string> {
+    if (!isPlainObject(body.person)) return refuse(400, 'invalid_input', 'Send the person to create as {person: {name, …}}, or {existingPersonId}.');
+    // someone of the same full name is in the record already: only make a second one when the page says so
+    const newName = typeof body.person.name === 'string' ? fullName(body.person.name) : '';
+    if (newName && body.allowDuplicate !== true) {
+      const snap = await tree.get();
+      // the namesakes first, then whatever else is likely for what the member wrote
+      const { namesakes, candidates } = namesakeCandidates(snap, { ...typed, name: String(body.person.name) }, await linkedPeople());
+      if (namesakes.length) return refuse(409, 'namesake_exists', `${namesakeSaid(namesakes[0])} Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
+    }
+    const parents = Array.isArray(body.parents) ? body.parents : [];
+    // the admin service validates every field like any other new person; a member is living
+    const person = await deps.admin.createPerson(admin, { person: { ...body.person, living: 1, parents }, reason }).catch((e: unknown) => {
+      const err = e as { status?: number; code?: string; message?: string };
+      return typeof err.status === 'number' ? refuse(err.status, String(err.code), String(err.message)) : Promise.reject(e);
+    });
+    return person.id;
+  }
+  /** Nobody is left in the record for an account that was not linked to them. */
+  async function unmakePerson(admin: SessionUser, personId: string): Promise<void> {
+    await db.tx(async (q) => {
+      const plan = new Plan();
+      await planDeletePerson(q, plan, personId);
+      await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs: now() });
+    });
+    tree.invalidate();
+  }
+  /** One administrator at a time decides who somebody is: making a person and linking the account to them are two steps. */
+  async function deciding<T>(sub: string, run: () => Promise<T>): Promise<T> {
+    const busy = { pk: `IDDECIDE#${sub}`, sk: 'META' };
+    if (!(await kv.put({ ...busy, type: 'identity-decision', ttl: Math.floor(now() / 1000) + 60 }, { ifNotExists: true }))) return refuse(409, 'already_decided', 'Another administrator is deciding that request at this moment.');
+    try {
+      return await run();
+    } finally {
+      await kv.delete(busy.pk, busy.sk);
+    }
   }
 
   /** Links the account to somebody in the record, or to the person made for it (with the parent links the admin chose), with all its member added while they waited. */
@@ -610,22 +723,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       if (!isId(body.existingPersonId) || !(await db.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL AND is_living = true AND is_minor = false', [body.existingPersonId])).length) return refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
       personId = body.existingPersonId;
     } else {
-      if (!isPlainObject(body.person)) return refuse(400, 'invalid_input', 'Send the person to create as {person: {name, …}}, or {existingPersonId}.');
-      // someone of the same full name is in the record already: only make a second one when the page says so
-      const newName = typeof body.person.name === 'string' ? fullName(body.person.name) : '';
-      if (newName && body.allowDuplicate !== true) {
-        const snap = await tree.get();
-        // the namesakes first, then whatever else is likely for what the member wrote
-        const { namesakes, candidates } = namesakeCandidates(snap, { ...typedIn(request.details), name: String(body.person.name) }, await linkedPeople());
-        if (namesakes.length) return refuse(409, 'namesake_exists', `${namesakeSaid(namesakes[0])} Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
-      }
-      const parents = Array.isArray(body.parents) ? body.parents : [];
-      // the admin service validates every field like any other new person; a member is living
-      const person = await deps.admin.createPerson(admin, { person: { ...body.person, living: 1, parents }, reason: `Identity request ${id}` }).catch((e: unknown) => {
-        const err = e as { status?: number; code?: string; message?: string };
-        return typeof err.status === 'number' ? refuse(err.status, String(err.code), String(err.message)) : Promise.reject(e);
-      });
-      personId = person.id;
+      personId = await makePerson(admin, body, typedIn(request.details), `Identity request ${id}`);
       made = true;
     }
     let settled = false;
@@ -646,13 +744,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         await writeAudit(q, now(), admin, { action: 'identity-request-approved', kind: 'account', target: sub, reason: '', detail: { person: personId, ...(claimed !== null ? { claim: true } : {}) } });
       });
     } catch (e) {
-      // nobody is left in the record for an account that was not linked to them
-      if (made) await db.tx(async (q) => {
-        const plan = new Plan();
-        await planDeletePerson(q, plan, personId);
-        await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs: now() });
-      });
-      if (made) tree.invalidate();
+      if (made) await unmakePerson(admin, personId);
       if (isDuplicate(e)) return clash(personId, sub, 'That person already has an account. One account per person.');
       throw e;
     }
@@ -665,6 +757,11 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     status,
     notify,
     arrived,
+
+    async visit(user) {
+      await openClaim(user);
+      return status(user);
+    },
 
     async confirmIdentity(user, body) {
       const answer = isPlainObject(body) ? body.confirm : undefined;
@@ -688,6 +785,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         if (identitySettled(profile)) await deps.declined?.(user.sub);
         await writeAudit(db, now(), user, { action: 'identity-declined', kind: 'account', target: user.sub, reason: '' });
         await notify({ type: 'identity-declined', accountId: user.sub, personId });
+        // (what they had added there is theirs again, and not in the queue)
+        await arrived(user.sub);
         deps.log?.('identity_declined', { sub: user.sub });
       }
       return done(user);
@@ -756,31 +855,10 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const found = await kv.take<{ pk: string; sk: string; refs?: Record<string, string>; typed?: unknown }>(`IDFIND#${user.sub}`, 'META');
       const personId = found?.refs && Object.prototype.hasOwnProperty.call(found.refs, ref) ? found.refs[ref] : undefined;
       if (!personId) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
-      const at = nowIso();
-      if ((await claimRule(user.sub, profile)) !== 'at-once') return holdClaim(user, personId, found?.typed);
-      try {
-        await db.tx(async (q) => {
-          if ((await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
-          if (!(await q.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [personId])).length) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
-          const linked = await q.execute(
-            "UPDATE fh.account SET person_id = $2, status = 'active', link_state = 'self-confirmed', link_decided_at = NULL, link_decided_by = NULL, identity_settled_at = $3, setup_state = 'details', updated_at = $3 WHERE id = $1 AND person_id IS NULL",
-            [user.sub, personId, at],
-          );
-          if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
-          await answerRequests(q, user.sub, personId, user.sub, at);
-          await settleOn(q, user.sub, personId, now());
-          const root = user.isAdmin && (await plantRoot(q, personId, at));
-          await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: personId, ...(root ? { root: true } : {}) } });
-        });
-        if (user.isAdmin) tree.invalidate();
-      } catch (e) {
-        // the same person claimed by two accounts at once: the unique rule lets one through
-        if (isDuplicate(e)) return clash(personId, user.sub, 'That person is already linked to an account. Ask an administrator.');
-        throw e;
-      }
-      await arrived(user.sub);
-      await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId });
-      deps.log?.('identity_self_confirmed', { sub: user.sub });
+      if ((await claimRule(user.sub, profile)) === 'removed') return holdClaim(user, personId, found?.typed);
+      const person = card(await tree.get(), personId);
+      if (!person) return refuse(400, 'invalid_choice', RUN_OUT);
+      await linkSelf(user, personId, { said: { name: person.name, born: person.birthYear === null ? '' : String(person.birthYear), typed: typedIn(found?.typed) } });
       return done(user);
     },
 
@@ -802,7 +880,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         deps.log?.('identity_request_words', { sub: user.sub });
         return done(user);
       }
-      const id = requestId();
+      const id = requestId(now());
       await oneRequest(user.sub, () => db.tx((q) => sendRequest(q, { id, sub: user.sub, details })));
       await notify({ type: 'identity-request', accountId: user.sub, refId: id });
       deps.log?.('identity_requested', { sub: user.sub });
@@ -889,18 +967,33 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
 
     async identityQueue(after = '') {
       const snap = await tree.get();
-      const self = await db.query<Row>("SELECT id, email, given_name, family_name, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC LIMIT 200");
+      const self = await db.query<Row>("SELECT id, email, given_name, family_name, birth_surname, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC LIMIT 200");
       // (an id begins with the time it was made at, so ids are in the order the requests came)
       const found = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.person_id, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' AND r.id > $1 ORDER BY r.id LIMIT $2", [after, IDENTITY_PAGE + 1]);
       const requests = found.slice(0, IDENTITY_PAGE);
       const total = Number((await db.query<Row>("SELECT count(*) AS n FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending'"))[0].n);
-      const linked = requests.length ? await linkedPeople() : new Set<string>();
+      const linked = requests.length || self.length ? await linkedPeople() : new Set<string>();
       const added = await addedBy(db, [...new Set(requests.map((r) => String(r.account_id)))]);
+      const links: Record<string, unknown>[] = [];
+      for (const a of self) {
+        const sub = String(a.id), personId = String(a.person_id), name = `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), person = card(snap, personId);
+        // what they say of themselves, should they turn out to be somebody else: the name on their account, and what they had searched with
+        const typed = typedIn(((await claimOf(db, sub, personId))?.details as Record<string, unknown> | undefined)?.typed);
+        const wrote = { ...typed, name: name || typed.name, birthSurname: typed.birthSurname || String(a.birth_surname ?? '') };
+        links.push({
+          sub, email: a.email, name, personId, personName: person?.name ?? null, since: iso(a.identity_settled_at as Date | null),
+          birthYear: person?.birthYear ?? null,
+          parents: person?.parents ?? [],
+          added: await addedAs(db, sub, personId),
+          details: wrote,
+          candidates: likelyPeople(snap, wrote, linked).filter((c) => c.personId !== personId),
+        });
+      }
       return {
-        selfConfirmed: self.map((a) => ({ sub: a.id, email: a.email, name: `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), personId: a.person_id, personName: card(snap, String(a.person_id))?.name ?? null, since: iso(a.identity_settled_at as Date | null) })),
+        selfConfirmed: links,
         // each with the entries already in the record it may be about, so that nobody is added twice
         requests: requests.map((r) => {
-          // a member of a group link who picked themselves: who they say they are, for one tap
+          // somebody who picked themselves and has to wait: who they say they are, for one tap
           const claimed = isClaim(r) && typeof r.person_id === 'string' ? r.person_id : null;
           const person = claimed ? card(snap, claimed) : null;
           return {
@@ -926,17 +1019,31 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const first = isId(id) ? (await db.query<Row>('SELECT account_id FROM fh.identity_request WHERE id = $1', [id]))[0] : undefined;
       if (!first) return refuse(404, 'not_found', 'No such request.');
       const sub = String(first.account_id);
-      // making a person and linking the account are two steps: one administrator at a time decides who somebody is
-      const busy = { pk: `IDDECIDE#${sub}`, sk: 'META' };
-      if (!(await kv.put({ ...busy, type: 'identity-decision', ttl: Math.floor(now() / 1000) + 60 }, { ifNotExists: true }))) return refuse(409, 'already_decided', 'Another administrator is deciding that request at this moment.');
-      try {
+      return deciding(sub, async () => {
         const request = (await db.query<Row>('SELECT * FROM fh.identity_request WHERE id = $1', [id]))[0];
         if (request?.status !== 'pending') return refuse(409, 'already_decided', 'That request has already been decided.');
         const note = body.note === undefined || body.note === null || body.note === '' ? null : asText(body.note, { max: 1000, multiline: true });
-        return body.decision === 'decline' ? await decline(admin, request, note) : await approve(admin, request, note, body);
-      } finally {
-        await kv.delete(busy.pk, busy.sk);
-      }
+        return body.decision === 'decline' ? decline(admin, request, note) : approve(admin, request, note, body);
+      });
+    },
+
+    async addInstead(admin, sub, body) {
+      const was = typeof body.personId === 'string' ? body.personId : '';
+      const moved = () => refuse(409, 'link_changed', 'That account has been decided about since the page was loaded. Reload and look again.');
+      return deciding(sub, async () => {
+        const profile = await profiles.get(sub, { fresh: true });
+        if (!was || profile.personId !== was || profile.linkStatus !== 'pending') return moved();
+        const typed = typedIn(((await claimOf(db, sub, was))?.details as Record<string, unknown> | undefined)?.typed);
+        const personId = await makePerson(admin, body, typed, 'Somebody who was not who they said they were');
+        try {
+          await profiles.relink(sub, personId, admin.sub, { was: { personId: was, unconfirmed: true }, settled: true });
+        } catch (e) {
+          await unmakePerson(admin, personId);
+          if (e instanceof AccountError) return moved();
+          throw e;
+        }
+        return { personId };
+      });
     },
 
     async notices() {
