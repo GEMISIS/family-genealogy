@@ -8,7 +8,7 @@ import { BRANCH_CLOSED_MESSAGE } from '../src/core/research';
 import { INSTRUCTIONS } from '../src/mcp/protocol';
 import { TOOLS, TOOL_BY_NAME } from '../src/mcp/tools';
 import type { Reply, TestApp } from './fixtures';
-import { Client, ORIGIN, claim, fixtureRaw, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, ORIGIN, claim, fixtureRaw, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 const MODERN = '2026-07-28';
 const TOOL_NAMES = [
@@ -105,7 +105,7 @@ function modern(w: World, method: string, params: Record<string, unknown> = {}, 
 
 /** Calls a tool (modern era) and returns its structured result; asserts the envelope on the way. */
 async function tool(w: World, name: string, args: Record<string, unknown> = {}, token?: string): Promise<{ data: any; isError: boolean; text: string }> {
-  const r = await modern(w, 'tools/call', { name, arguments: args }, { token });
+  const r = await modern(w, 'tools/call', { name, arguments: asAssistant(name, args) }, { token });
   expect(r.status, JSON.stringify(r.body).slice(0, 200)).toBe(200);
   const result = r.body.result;
   expect(result.resultType).toBe('complete');

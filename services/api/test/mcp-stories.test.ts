@@ -12,7 +12,7 @@ import { importWorkspace } from '../src/db/importer';
 import { INSTRUCTIONS, STORY_GUIDE } from '../src/mcp/protocol';
 import { TOOL_BY_NAME } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, goodSources, inviteFor, makeApp, reimport, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, goodSources, inviteFor, makeApp, reimport, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 const journeys = () => ({
   sources: [],
@@ -36,7 +36,7 @@ async function world(raw = fullRaw()): Promise<World> {
 
 async function tool(w: World, name: string, args: Record<string, unknown> = {}, token = w.token): Promise<{ data: any; isError: boolean; text: string }> {
   const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
   expect(r.status).toBe(200);
   const result = r.body.result;
   expect(result, JSON.stringify(r.body).slice(0, 300)).toBeDefined();

@@ -11,7 +11,7 @@ import type { ToolDefinition } from '../src/mcp/tools';
 import { FIELDS, ITEM_KEYS, OPS } from '../src/mcp/update';
 import { FACTS, PROPOSABLE_FACTS } from '../src/db/facts';
 import { loadChapters } from '../src/db/story-writer';
-import { fixtureRaw, goodSources, lendRights, makeApp, signInAdmin } from './fixtures';
+import { agentSources, fixtureRaw, lendRights, makeApp, signInAdmin } from './fixtures';
 import { best, bound } from './quick';
 import { slowTexts } from './slow';
 
@@ -56,15 +56,15 @@ const put = (into: any, at: Path, v: unknown): any => {
 /** What a call needs besides the text that is tried, for the tools that need something that exists. */
 const GOOD = (version: string): Record<string, Record<string, unknown>> => ({
   find_relationship: { a: 'gus', b: 'ada' },
-  update_person: { personId: 'gus', summary: 'What the register says', sources: goodSources, changes: [{ op: 'fields', fields: { evidence: 'Read there.' } }], dry_run: true },
-  add_person: { name: 'Una Voss', relation: { personId: 'gus', relation: 'child' }, sources: goodSources },
-  propose_story: { title: 'The mill', markdown: 'They sold the mill.', summary: 'They sell the mill', sources: goodSources },
-  update_story: { slug: 'the-alders', version, summary: 'Shorter', sources: goodSources },
+  update_person: { personId: 'gus', summary: 'What the register says', sources: agentSources, changes: [{ op: 'fields', fields: { evidence: 'Read there.' }, sources: agentSources }], dry_run: true },
+  add_person: { name: 'Una Voss', relation: { personId: 'gus', relation: 'child' }, sources: agentSources },
+  propose_story: { title: 'The mill', markdown: 'They sold the mill.', summary: 'They sell the mill', sources: agentSources },
+  update_story: { slug: 'the-alders', version, summary: 'Shorter', sources: agentSources },
   pitch_story: { pitch: 'They sell the mill and walk to the sea.', why: 'Nobody knows why they went that winter.' },
-  propose_journey: { journey: { title: 'To York', kind: 'migration', from: 'Leeds', to: 'York', people: [{ id: 'gus' }] }, summary: 'Gus moves to York', sources: goodSources },
+  propose_journey: { journey: { title: 'To York', kind: 'migration', from: 'Leeds', to: 'York', people: [{ id: 'gus' }] }, summary: 'Gus moves to York', sources: agentSources },
   take_action: { id: 'act-retry-page' },
-  report_action: { id: 'act-retry-page', answers: ['x'], sources: goodSources },
-  report_recheck: { id: 'abe', result: 'Nothing found', sources: goodSources },
+  report_action: { id: 'act-retry-page', answers: ['x'], sources: agentSources },
+  report_recheck: { id: 'abe', result: 'Nothing found', sources: agentSources },
   get_story: { slug: 'the-alders' },
   decide_review: { decisions: [{ id: 'nothing', decision: 'keep' }] },
   link_account: { account: 'nobody', action: 'link', personId: 'lee' },
@@ -89,7 +89,7 @@ const OPEN: Record<string, (max: number) => [Path, unknown][]> = {
     ...['title', 'from', 'to', 'depart', 'arrive', 'means', 'vessel', 'route', 'summary'].map((k): [Path, unknown] => [['journey', k], { op: 'journey-edit', id: 'j1' }]),
     [['sources', 0, 'url'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: [{ title: 'A page' }] }],
     [['sources', 0, 'citation'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: [{ title: 'A book' }] }],
-    [['sources', 0, 'quote'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: goodSources }],
+    [['sources', 0, 'quote'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: agentSources }],
   ],
   records: () => [...PROPOSABLE_FACTS.flatMap((type) => FACTS[type].cols.map((c): [Path, unknown] => [[c.f], { type, title: 'Smith', full: 'Una Voss' }])), ...['summary', 'details'].map((k): [Path, unknown] => [[k], { type: 'occupation', title: 'Smith' }])],
   journey: () => [...['title', 'kind', 'from', 'to', 'depart', 'arrive', 'means', 'vessel', 'route', 'summary', 'evidence', 'grade'].map((k): [Path, unknown] => [[k], { title: 'To York', kind: 'migration', from: 'Leeds', to: 'York', people: [{ id: 'gus' }] }]), [['people', 0, 'age'], { title: 'To York', people: [{ id: 'gus' }] }], [['stops', 0, 'place'], { title: 'To York', people: [{ id: 'gus' }] }]],
@@ -179,9 +179,9 @@ describe('what an assistant sends', () => {
       ['get_research_scope', { personIds: Array.from({ length: 51 }, () => 'gus') }, 'a list of at most 50'],
       ['get_ancestors', { id: 'gus', generations: 2.5 }, 'whole number'],
       ['update_person', { personId: 'gus', summary: 'A change', sources: [{ title: 'A', page: 3 }], changes: [] }, 'has an unknown field "page"'],
-      ['update_person', { personId: 'gus', summary: 'A change', sources: goodSources, changes: [{ op: 'fields', fields: deep }] }, 'holds more in one another'],
-      ['update_person', { personId: 'gus', summary: 'A change', sources: goodSources, changes: [{ op: 'picture-add', people: Array.from({ length: 201 }, (_, i) => `p${i}`) }] }, 'a list of at most 200'],
-      ['report_recheck', { id: 'abe', item: 51, result: 'Nothing', sources: goodSources }, '"item" must be from 1 to 50'],
+      ['update_person', { personId: 'gus', summary: 'A change', sources: agentSources, changes: [{ op: 'fields', fields: deep }] }, 'holds more in one another'],
+      ['update_person', { personId: 'gus', summary: 'A change', sources: agentSources, changes: [{ op: 'picture-add', people: Array.from({ length: 201 }, (_, i) => `p${i}`) }] }, 'a list of at most 200'],
+      ['report_recheck', { id: 'abe', item: 51, result: 'Nothing', sources: agentSources }, '"item" must be from 1 to 50'],
     ] as const) expect(await say(name, args), `${name} ${says}`).toContain(says);
     // a read tool gives all it has for a number past the most it gives, and reads what it always read
     expect(JSON.parse(await say('search_people', { query: 'alder', limit: 5000 })).returned).toBeGreaterThan(3);

@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { TOOLS } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, ORIGIN, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, signInAdmin, signUpRelative } from './fixtures';
+import { Client, ORIGIN, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -37,7 +37,7 @@ type World = Awaited<ReturnType<typeof world>>;
 
 async function tool(w: { t: TestApp }, token: string, name: string, args: Record<string, unknown> = {}): Promise<{ data: any; isError: boolean; text: string }> {
   const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
   const result = r.body.result;
   expect(result, JSON.stringify(r.body).slice(0, 300)).toBeDefined();
   return result.isError ? { data: undefined, isError: true, text: result.content[0].text } : { data: result.structuredContent, isError: false, text: result.content[0].text };

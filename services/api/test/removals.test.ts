@@ -11,7 +11,7 @@ import { isRemoval, takesAway, there } from '../src/core/removals';
 import { Plan } from '../src/db/sync';
 import { ITEM_KEYS, OPS } from '../src/mcp/update';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, sentToWait, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, sentToWait, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const raw = () => {
@@ -62,7 +62,7 @@ async function world(): Promise<World> {
 /** What becomes of one change sent by the administrator's assistant: `dry` only asks. */
 async function update(w: Pick<World, 't' | 'helper'>, personId: string, change: Record<string, unknown>, dry = false): Promise<string> {
   const headers = { accept: 'application/json', authorization: `Bearer ${w.helper}`, 'mcp-protocol-version': '2025-11-25' };
-  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: { personId, summary: 'What the register says', sources: goodSources, changes: [change], ...(dry ? { dry_run: true } : {}) } } }, { csrf: false, origin: null, cookies: false, headers });
+  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: asAssistant('update_person', { personId, summary: 'What the register says', sources: goodSources, changes: [change], ...(dry ? { dry_run: true } : {}) }) } }, { csrf: false, origin: null, cookies: false, headers });
   const { isError, content, structuredContent } = r.body.result;
   if (isError) return `refused: ${content[0].text}`;
   const said = structuredContent.changes.map((c: any) => c.outcome as string);
@@ -186,7 +186,7 @@ describe('every value an administrator\'s assistant can send', () => {
   it('what another assistant of theirs sent to wait is not kept through it either', async () => {
     const w = await world();
     const plain = (await w.admin.post('/api/me/tokens', { label: 'Without the right' })).body.token as string;
-    const call = async (name: string, args: Record<string, unknown>) => (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.helper}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
+    const call = async (name: string, args: Record<string, unknown>) => (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.helper}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
     for (const [person, op] of [
       ['gus', { op: 'fields', fields: { born: { d: 'unknown' } }, was: { born: { d: '3 May 1950' } } }],
       ['gus', { op: 'life-edit', id: 'site-ev', item: { type: 'event', kind: 'work', title: 'Kept bees for the abbey', date: '1970', place: 'Marlow', toYear: null } }],

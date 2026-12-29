@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, sentToWait, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, sentToWait, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const DEED = { ref: 'mill-deed', kind: 'citation', title: 'Deed of the mill', citation: 'Deed book 4, page 12' };
@@ -39,7 +39,7 @@ async function assistant(t: TestApp, c: Client) {
   const token = (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   return async (name: string, args: Record<string, unknown>): Promise<{ data: any; error: string }> => {
     const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-    const { result } = (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
+    const { result } = (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers })).body;
     return { data: result.structuredContent, error: result.isError ? result.content[0].text : '' };
   };
 }

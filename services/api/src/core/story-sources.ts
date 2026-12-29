@@ -20,15 +20,17 @@ import type { Plan } from '../db/sync';
 import { selectIn } from '../db/sync';
 import type { Queryable } from '../db/types';
 import { planCopyNote } from './audit';
+import type { SourceHow } from './cited';
+import { READ_AS_STORED, shownHow } from './cited';
 import { numberKeys, storyMdRefs } from './story-md';
 import type { SuggestionSource } from './suggestions';
 import type { Source } from './types';
 
 /** A source of a waiting draft, as whoever reads the draft is shown it. */
-export type NewSource = Pick<SuggestionSource, 'ref' | 'title' | 'url' | 'citation'>;
+export type NewSource = Pick<SuggestionSource, 'ref' | 'title' | 'url' | 'citation'> & SourceHow;
 
 export const newSourcesOf = (sources: readonly SuggestionSource[]): NewSource[] =>
-  sources.map(({ ref, title, url, citation }) => ({ ...(ref ? { ref } : {}), title, ...(url ? { url } : {}), ...(citation ? { citation } : {}) }));
+  sources.map(({ ref, title, url, citation, ...how }) => ({ ...(ref ? { ref } : {}), title, ...(url ? { url } : {}), ...(citation ? { citation } : {}), ...shownHow(how) }));
 
 /** An address as two are compared: spelt as a browser spells it, without its fragment and the slashes at its end. */
 export function urlKey(url: string): string {
@@ -93,7 +95,7 @@ export async function bringsSources(q: Queryable, sent: readonly SuggestionSourc
   const has = new Set([...storyMdRefs(story.markdown).sources, ...(story.generalSources ?? [])]);
   const { find } = await knownSources(q);
   for (const s of sent) {
-    const n = await find(s);
+    const n = s.n ?? (await find(s));
     if (n === null || !has.has(n)) return true;
   }
   return false;
@@ -111,12 +113,12 @@ export async function planStorySources(q: Queryable, plan: Plan, markdown: strin
   const numbers: number[] = [];
   let last: number | null = null;
   for (const s of sent) {
-    let n = await known.find(s);
+    let n = s.n ?? (await known.find(s));
     if (n === null) {
       last ??= Math.max(SITE_SOURCE_BASE, Number((await q.query<{ n: number | string | null }>('SELECT max(number) AS n FROM fh.source'))[0]?.n ?? 0));
       n = ++last;
-      const source: Source = { n, title: s.title, url: s.url ?? '', kind: 'other', checked: 'suggested', from: 'site', ...(s.citation ? { says: s.citation } : {}), ...(s.quote ? { quote: s.quote } : {}) };
-      plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: n });
+      const source: Source = { n, title: s.title, url: s.url ?? '', kind: s.told ? 'family-statement' : 'other', checked: s.told ? 'statement' : 'suggested', from: 'site', ...((s.citation ?? s.says) ? { says: s.citation ?? s.says } : {}), ...(s.quote ? { quote: s.quote } : {}) };
+      plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: n, ...(s.read ? { read_as: READ_AS_STORED[s.read] } : {}), ...(s.told ? { access: 'private' } : {}) });
       plan.log({ table: 'source', rowId: sourceIdOf(n), action: 'create', before: null, after: source, suggestionId: about.suggestionId, detail: { story: about.slug, author: about.authorId } });
       // (a story is published by an administrator, whoever wrote it)
       await planCopyNote(q, plan, source, { accountId: about.authorId, at: about.at, byAdmin: true, suggestionId: about.suggestionId });

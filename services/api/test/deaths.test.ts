@@ -10,7 +10,7 @@ import type { ProfileOp } from '../src/core/profile-changes';
 import { recordSaysDied } from '../src/core/deaths';
 import type { SessionUser } from '../src/core/types';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureService, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const NOTICE = { kind: 'link', url: 'https://example.org/notice', title: 'Zannotice in the paper' };
@@ -191,7 +191,7 @@ describe('a death, told by any kind of change', () => {
   it('a picture sent with a report, and a record that is the report, through an assistant', async () => {
     const w = await world();
     const token = (await w.bea.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
-    const call = async (args: object) => (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
+    const call = async (args: Record<string, unknown>) => (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: asAssistant('update_person', args) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
     expect((await w.asked.lee!.patch('/api/me', { researchConsent: true })).status).toBe(200);
     const sources = [{ title: NOTICE.title, url: NOTICE.url }];
     const out = await call({ personId: 'lee', summary: 'What the Zanpaper says', sources, changes: [{ op: 'life-add', item: { type: 'home', place: 'Zantown' } }], records: [{ type: 'alternate', field: 'death_date', value: '3 May 2026' }] });

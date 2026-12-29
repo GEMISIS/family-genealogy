@@ -23,6 +23,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 
 | Tool | What it does |
 |---|---|
+| `get_guidelines` | The house rules in under 500 words: what a good source is, how dates and places are written, living people, what gets declined, the steps, and the day's limits. An assistant reads it once before it sends anything. |
 | `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, nearest generation of your direct line first, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
 | `get_person` | One person's full profile: names, dates and places, the life story with its source marks, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites with the mark that cites it, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
 | `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
@@ -40,14 +41,14 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `get_research_scope` | Whether findings about a particular person, or up to 50 at once, are accepted (see the rule below). |
 | `list_open_branches` | Where research is welcome right now. |
 | `update_person` | Send what was found about one person as one set of changes to their page, with sources, reviewed together: names, dates, places, the life story, homes, events, work, family links, journeys, pictures (by their web address), military service, and structured records (offices, court cases, rival values, ties, records of the enslaved). |
-| `add_person` | Add someone who is not in the record, with how they are related to someone who is. |
+| `add_person` | Add someone who is not in the record, with how they are related to someone who is. Refused while somebody of that name may be the same person, until the call names them as looked at (`notTheSameAs`). |
 | `pitch_story` | Send an idea for a story (one sentence with something happening, why it is a good read, the people) to the review queue. No source is needed; saying yes only marks the idea as wanted. |
-| `propose_story` | Send the draft of a new story, as one markdown document, to the review queue (optionally written from a pitch). An administrator reads it and publishes it or declines it; once published it can be edited on the site. Sources are required for factual claims, and each can be marked where the text uses it (below). |
+| `propose_story` | Send the draft of a new story, as one markdown document, to the review queue (optionally written from a pitch). An administrator reads it and publishes it or declines it; once published it can be edited on the site. Sources are required, and the text marks where it uses each (below). |
 | `update_story` | Send a new version of a story: the whole text, or `{old_text, new_text}` replacements, against the `version` that was read (refused when the story has changed since). It waits for an administrator like a new one, and brings new sources the same way. |
 | `list_journeys` | The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled; by person, kind, years or country. |
 | `get_journey` | One journey in full: travellers with role and age, stops, route, evidence, sources, places to visit and chapters. |
 | `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person` within the hour that still has something waiting. Every traveller must be in research scope. |
-| `list_my_suggestions` | What you have sent, sets and single suggestions, and what became of each piece. |
+| `list_my_suggestions` | What you have sent, sets and single suggestions, and what became of each piece, with the reviewer's reason for one that was declined. |
 | `list_service` | Who served in which war (the "In uniform" page): unit, rank, dates, engagements, the record files still unread, and how sure the identification is. |
 | `list_places_to_see` | Graves, monuments, battlefields, buildings and museum objects to visit, by region, with how closely each touches the family. |
 | `list_actions` | The "Help wanted" list: the next steps the research needs a person for, ranked by what they would settle. |
@@ -93,6 +94,59 @@ does. A name, an id or a page address has at most 200 characters, a search 200, 
 reviewer 6,000 or 10,000, a life story 20,000, a whole story 60,000; a list of people, pieces or sources says its
 longest length in its description or its schema.
 
+### Every change says where it comes from
+
+Whatever an assistant sends into the record names the source it rests on, and an assistant's change without one is
+refused before it is queued or applied. That holds for every assistant, an administrator's included, and also for one
+whose changes apply without review. It holds piece by piece: each change and each record of a set has its own `sources`,
+and may point at one that several share (`{"ref": "register"}`). A removal names the source that shows the old statement
+to be wrong, or the numbered source that does not say it. (People who type on the site themselves are not asked for a source.)
+
+| Tool | What has a source |
+|---|---|
+| `update_person` | every change (`changes[n].sources`) and every record (`records[n].sources`); a new picture is its own evidence (its page and credit), and taking a picture off the site, choosing the profile picture and the member's own About state no fact |
+| `add_person`, `propose_journey`, `report_action`, `report_recheck` | the finding as a whole |
+| `propose_story`, `update_story`, and the life story of `update_person` | the text: a mark after each sentence that states a fact. An addition without any mark is refused; passages without one are named to the assistant and to the reviewer (a program cannot tell which sentences state a fact) |
+| `pitch_story`, `take_action`, `decide_review`, `link_account`, `set_account_disabled`, `create_invite`, `revoke_invite` | nothing: they state nothing about the family |
+
+A source is one of four things, and anything else is refused with what to send:
+
+| Kind | As it is sent |
+|---|---|
+| A source of the record | `{"n": 12}`, with `says` where it helps |
+| A new one | `title`; `url` or `citation` (who holds it and where in it); `says`, what it says about this fact in the assistant's own words; `read`, how it was read: `record`, `image`, `transcription` or `index` (no more than an index entry or a list of results); and a short `quote` where there is one |
+| A file | the same with `file` in place of the address: a scan sent with the finding (`"scans[0]"`), one attached on the site, or in words the file you gave the assistant and who keeps it |
+| What you know yourself | `{"told": "Gus kept bees in Harwell until 1998."}` |
+
+**What you tell your assistant is recorded as your word, not as a record.** The site writes whose it is and the day
+("Told by Bea Alder, 28 December 2026"); an assistant can name nobody. About anyone who died before you were born it has to
+be marked `"tradition": true`, and is then kept as a lead. An assistant is told never to fill this in by itself.
+
+What the site does with a source, by itself and without asking any other service:
+
+- **The address is opened** as the change is sent, and a quotation is looked for on the page, whatever its spaces, capitals and
+  quotation marks. The reviewer sees "Quotation found on the page", "Quotation not found on the page" or "Address not checked", and the
+  assistant is told too, so that it can correct itself. None of this refuses a change: many genealogy sites let no
+  program in. At most 8 addresses a call and 30 a day for one member (300 for an administrator's assistant); past that they are "not
+  checked". An address with the name of somebody living in it is not opened. Which site was asked is in the change log. The page is copied
+  when the source joins the record, as for every source.
+- **A weak source carries no certainty.** What rests only on an online tree or on family tradition is a `lead` at the most; on an index entry,
+  an encyclopaedia or somebody's word, `probable`. The list of such sites is `WEAK_SITES` in `services/api/src/core/cited.ts`. Nothing that is in the
+  record already is graded anew.
+- **The same source is one source**: the same address, or the same title and reference, whatever else was sent with it.
+- **What replaces something that has a source** has to say why the new one is better (`note`). The reviewer sees both, and a
+  name, a date or a place of birth or death that is replaced stays in the record as a rival value, with its source.
+
+### Before, during and after sending
+
+- `dry_run: true`, on every tool that sends a finding, makes every check above and says what would be sent, refused or warned of. Nothing is sent, and
+  pictures and scans are not fetched.
+- A refusal reads `Refused (code): what is wrong. Nothing was submitted. How to put it right.` Clients that read structured results find the same as
+  `refused: {code, argument, message}`. A limit says which it is, how much, and when there is room again.
+- `request_id`, a name the assistant chooses for a call, makes a call that is sent twice (no answer came, the client tried again) one change. It is
+  remembered for a day, as a hash. A call that broke off is not repeated by itself: the assistant is told to look in `list_my_suggestions`.
+- An answer may carry `warnings`: `quote_not_found`, `address_not_checked`, `weak_source`, `replaces_sourced`, `uncited_passage`, `declined_before`.
+
 ### What a story is
 
 A story is not a person's page or the life story on it. Assistants are given this guide, in the
@@ -117,7 +171,8 @@ the record does not have yet is listed in `sources` with a `ref` and marked by i
 
 ```json
 { "markdown": "They sold the mill.[^mill-deed]",
-  "sources": [{ "ref": "mill-deed", "title": "Deed of the mill", "citation": "Deed book 4, page 12" }] }
+  "sources": [{ "ref": "mill-deed", "title": "Deed of the mill", "citation": "Tarrow County, deed book 4, page 12",
+                "says": "Tom Rowan sells the mill in 1871", "read": "image" }] }
 ```
 
 When an administrator publishes the story, the source joins the record and the mark becomes its number. A
@@ -169,7 +224,7 @@ several pieces found together sent as one **set** that is reviewed as a before-a
 1. `get_person_for_update` gives the pieces of the page: every field, line, link, journey, picture and
    service record with its id, its value now, the sources it cites, what a change to it would do for you,
    and the changes already waiting.
-2. `update_person` sends the set: a `summary` for the reviewer, the `sources`, and the `changes`. The
+2. `update_person` sends the set: a `summary` for the reviewer and the `changes`, each with its `sources`. The
    changes are the site's own (`fields`, `name-add`, `life-add`, `life-edit`, `connection-add`,
    `journey-edit` and so on; the tool's description has the whole table). An edit names only what changes.
    A name is changed in parts: `given` is the first name alone, `middle` the middle names in use now (a
@@ -197,12 +252,15 @@ An invented example: a register gives Ada Rowan's day of birth and says that she
 {
   "personId": "ada-rowan-1850",
   "summary": "The Marlow register gives her day of birth, and the 1881 census has her keeping the school.",
-  "sources": [{ "title": "Marlow parish register", "url": "https://example.org/marlow/12", "quote": "Ada, dau. of Tom Rowan, b. 3 May 1850" }],
+  "sources": [{ "ref": "register", "title": "Marlow parish register", "url": "https://example.org/marlow/12", "read": "image",
+                "says": "Her baptism, with the day she was born", "quote": "Ada, dau. of Tom Rowan, b. 3 May 1850" }],
   "changes": [
-    { "op": "fields", "fields": { "born": { "d": "3 May 1850", "p": "Marlow, Tarrow County" } } },
+    { "op": "fields", "fields": { "born": { "d": "3 May 1850", "p": "Marlow, Tarrow County" } }, "sources": [{ "ref": "register" }] },
     { "op": "life-add", "item": { "type": "work", "title": "Schoolmistress", "date": "1881", "place": "Marlow" },
-      "sources": [{ "title": "1881 census, Marlow, household 12", "citation": "Tarrow County Archive, C/1881/4, folio 9" }] }
-  ]
+      "sources": [{ "title": "1881 census, Marlow, household 12", "citation": "Tarrow County Archive, C/1881/4, folio 9",
+                    "says": "Ada Rowan, 31, schoolmistress", "read": "record" }] }
+  ],
+  "request_id": "ada-register"
 }
 ```
 
@@ -252,7 +310,6 @@ An assistant cannot upload a file. It can name one that is on the open web, and 
 {
   "personId": "ada-rowan-1850",
   "summary": "The county archive has a photograph of her at the mill.",
-  "sources": [{ "title": "Tarrow County Archive, photographs", "url": "https://example.org/archive/mill" }],
   "changes": [
     { "op": "picture-add", "url": "https://files.example.org/mill-1890.jpg", "caption": "Ada Rowan at the mill",
       "page": "https://example.org/archive/mill", "credit": "Tarrow County Archive, public domain: taken about 1890",
@@ -281,7 +338,9 @@ instead. At most four files a call, counted with your 30 uploads a day. Only `ht
 internet are fetched, without cookies or a password, and the site they are on is not told who asks.
 
 `add_person` adds someone who is not in the record, with how they are related to someone who is. If there is
-somebody of that name already, nothing is sent and the answer lists who it may be.
+somebody of that name whose year of birth does not rule them out (within ten years, or not known), nothing is sent and the answer lists
+who it may be, as `search_people` would. The assistant looks at each, and names those it is not in `notTheSameAs`. A new person of a
+family link in `update_person` is held to the same.
 
 ### What an assistant may not do
 
@@ -384,8 +443,7 @@ it should not spend effort (or yours) on a branch that cannot accept the result.
 
 Three more rules apply to everything that is sent:
 
-1. **Sources are required**: at least one, with a title and either a link or a full citation (or the number
-   of a source the record has).
+1. **Sources are required**, piece by piece (see "Every change says where it comes from").
 2. **Nothing is added until it is approved**, by an administrator, or by the person it is about where the
    site asks them. (The exception is in "For administrators".)
 3. **For living people and children**: only published obituaries, public records and what the

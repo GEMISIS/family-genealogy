@@ -9,10 +9,10 @@ import { readingOf } from '../src/core/change-sets';
 import { isRemoval, needsPerson } from '../src/core/removals';
 import type { SessionUser } from '../src/core/types';
 import type { Client, TestApp } from './fixtures';
-import { ADMIN_EMAIL, ORIGIN, goodSources, fixtureRaw, inviteFor, lendRights, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { ADMIN_EMAIL, ORIGIN, agentSources, goodSources, fixtureRaw, inviteFor, lendRights, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const register = { kind: 'link' as const, url: 'https://example.org/register-9', title: 'Register' };
+const register = { kind: 'link' as const, url: 'https://example.org/register-9', title: 'Register', says: 'It says so.', read: 'image' as const };
 const mcp = { via: 'mcp' as const };
 const asAdmin = { via: 'mcp' as const, asAdmin: true };
 const SUMMARY = 'What the register says';
@@ -42,8 +42,8 @@ async function world() {
 const refused = async (run: Promise<unknown>): Promise<ProfileError> => run.then(() => { throw new Error('not refused'); }, (e) => e as ProfileError);
 const row = async (t: TestApp, id: string) => (await t.db.query<any>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0];
 const rows = async (t: TestApp) => Number((await t.db.query<any>('SELECT count(*) AS n FROM fh.suggestion'))[0].n);
-const fields = (f: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ op: { op: 'fields', fields: f }, ...extra });
-const home = (place: string) => ({ op: { op: 'life-add', item: { type: 'home', place } } });
+const fields = (f: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ op: { op: 'fields', fields: f }, sources: [register], ...extra });
+const home = (place: string) => ({ op: { op: 'life-add', item: { type: 'home', place } }, sources: [register] });
 const outcomes = (r: SetResult) => r.results.map((x) => [x.index, x.outcome, x.needs ?? null]);
 
 /** The mark a set comes with, which deciding the rest of it asks for. */
@@ -330,7 +330,7 @@ describe('reviewing sets', () => {
     const { set } = await edits.submitSet(user, 'gus', { summary: SUMMARY, sources: [register], changes: [home('Harwell'), home('Tarrow')] }, mcp);
     // a set that holds something else than a change to a page
     const facts = await edits.openSet(user, { targetKind: 'person', targetId: 'sam', summary: 'His trade', via: 'mcp' });
-    await suggestions.create(user, { kind: 'fact', summary: 'A wheelwright', sources: goodSources, fact: { type: 'occupation', person: 'sam', title: 'Wheelwright' } }, { via: 'mcp', batchId: facts });
+    await suggestions.create(user, { kind: 'fact', summary: 'A wheelwright', sources: agentSources, fact: { type: 'occupation', person: 'sam', title: 'Wheelwright' } }, { via: 'mcp', batchId: facts });
     await edits.openSet(user, { targetKind: 'person', targetId: 'ned', summary: 'Nothing in it', via: 'mcp' });
     t.advance(1000);
     await lee.post('/api/people/bea/profile/changes', { op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' }, allowUnusual: true }, sources: [register] });
@@ -361,7 +361,7 @@ describe('reviewing sets', () => {
     await consent(bea);
     const asLee = await bearer(t, lee);
     const { set } = await edits.submitSet(asLee, 'bea', { summary: 'Bea has died, says the paper', sources: [register], changes: [{ ...home('Harwell'), sources: [register] }, home('Tarrow'), fields({ born: { d: '13 Mar 1975' }, living: false })] }, mcp);
-    await suggestions.create(asLee, { kind: 'fact', summary: 'A teacher', sources: goodSources, fact: { type: 'occupation', person: 'bea', title: 'Teacher' } }, { via: 'mcp', batchId: set.id });
+    await suggestions.create(asLee, { kind: 'fact', summary: 'A teacher', sources: agentSources, fact: { type: 'occupation', person: 'bea', title: 'Teacher' } }, { via: 'mcp', batchId: set.id });
     const whole = (await admin.get(`/api/review/sets/${set.id}`)).body;
     expect(whole.set).toMatchObject({ id: set.id, summary: 'Bea has died, says the paper', counts: { waiting: 5 } });
     expect(whole.items.map((i: any) => [i.kind, i.key ?? null, i.state, i.setId, i.via, i.removal])).toEqual([
@@ -395,7 +395,7 @@ describe('reviewing sets', () => {
       expect([path, (await c.post(path, { rest: { setId: set.id, reading: 'read-another', decision: 'keep' } })).body.error]).toEqual([path, 'set_changed']);
     }
     // a piece added after the reading: nothing is decided until it has been read as well
-    await suggestions.create(await bearer(t, lee), { kind: 'fact', summary: 'Her work', sources: goodSources, fact: { type: 'occupation', person: 'bea', title: 'Weaver' } }, { via: 'mcp', batchId: set.id });
+    await suggestions.create(await bearer(t, lee), { kind: 'fact', summary: 'Her work', sources: agentSources, fact: { type: 'occupation', person: 'bea', title: 'Weaver' } }, { via: 'mcp', batchId: set.id });
     expect((await admin.post(routes[0][1], { rest: { setId: set.id, reading: readings.get(admin), decision: 'keep' } })).body.error).toBe('set_changed');
     // (it is not one the member is asked about, so what they read is as it was; one they have since answered is not)
     const [first] = (await bea.get(`/api/review/sets/${set.id}`)).body.items;
@@ -548,7 +548,7 @@ describe('reviewing sets', () => {
     const sent = await admin.post('/api/suggestions', { kind: 'correction', personId: 'gus', summary: 'His trade', sources: goodSources, attachments: [scan] });
     expect((await review.decide(user, { decisions: [{ id: sent.body.suggestion.id, decision: 'keep' }] }, { via: 'mcp' })).results).toMatchObject([{ outcome: 'refused', code: 'needs_person' }]);
     // a set belongs to whoever opened it
-    await expect(suggestions.create(asLee, { kind: 'other', summary: 'A note', sources: goodSources }, { via: 'mcp', batchId: set.id })).rejects.toMatchObject({ code: 'unknown_set' });
+    await expect(suggestions.create(asLee, { kind: 'other', summary: 'A note', sources: agentSources }, { via: 'mcp', batchId: set.id })).rejects.toMatchObject({ code: 'unknown_set' });
   });
 
   it('an administrator who turns down what their own assistant sent has declined it, and a sender who takes theirs back has withdrawn it', async () => {

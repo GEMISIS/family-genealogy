@@ -15,6 +15,7 @@ import type { TreeIndex } from '../core/tree';
 import { fold, queryWords, squash, textMatches } from '../core/tree';
 import { isId } from '../core/validate';
 import type { ToolDefinition } from './shared';
+import { REQUEST_ID, once } from './once';
 import { ToolError, only } from './shared';
 
 /** Another word an assistant may use → the argument names it can mean; the first the tool has is taken. */
@@ -146,7 +147,8 @@ const OPEN_LIST_MAX = 200;
  */
 export function fitting(args: Record<string, unknown>, schema: Property): void {
   const refuse = (why: string): never => {
-    throw new ToolError(why);
+    const argument = /"([^"]{1,60})"/.exec(why)?.[1];
+    throw new ToolError(why, { code: why.startsWith('(source_required)') ? 'source_required' : 'invalid_argument', ...(argument ? { argument } : {}) });
   };
   const hint = (p: Property): string => (p.description ? ` ${p.description}` : '');
   /** `limit` → `"limit"`, `sources[0].url` → `sources[0]: "url"`. */
@@ -208,12 +210,14 @@ export function fitting(args: Record<string, unknown>, schema: Property): void {
  * answer; then whatever the tool, they have to fit its schema before it runs.
  */
 export function asCalled(tool: ToolDefinition): ToolDefinition {
+  const inputSchema = tool.once ? { ...tool.inputSchema, properties: { ...(tool.inputSchema.properties as Record<string, unknown>), request_id: REQUEST_ID } } : tool.inputSchema;
   return {
     ...tool,
+    inputSchema,
     async run(sent, ctx) {
       const { args, notes } = tool.readOnly ? normalizeArgs(sent, tool) : { args: sent, notes: [] };
-      fitting(args, tool.inputSchema as Property);
-      if (!tool.readOnly) return tool.run(args, ctx);
+      fitting(args, inputSchema as Property);
+      if (!tool.readOnly) return tool.once ? once(ctx, tool.name, args, (rest) => tool.run(rest, ctx)) : tool.run(args, ctx);
       const said: string[] = [];
       const out = await tool.run(args, { ...ctx, note: (s: string) => said.push(s) } as typeof ctx);
       const all = [...notes, ...said];

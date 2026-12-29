@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGroupInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, reimport, signIn, sentToWait, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, reimport, signIn, sentToWait, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -38,7 +38,7 @@ async function rpc(t: TestApp, token: string, method: string, params: Record<str
 }
 /** The answer of a tool; a refusal as `{refused: its words}`. */
 async function tool(w: World, token: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  const r = await rpc(w.t, token, 'tools/call', { name, arguments: args });
+  const r = await rpc(w.t, token, 'tools/call', { name, arguments: asAssistant(name, args) });
   return r.isError ? { refused: r.content[0].text } : r.structuredContent;
 }
 const send = (personId: string, change: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ personId, summary: 'What the register says', sources: goodSources, changes: [change], ...more });

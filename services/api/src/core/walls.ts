@@ -103,7 +103,7 @@ export interface WallService {
    * Files the result of a re-check as a pending suggestion carrying `wallId`.
    * Throws SuggestionError: 404 not_found, 400 invalid_recheck, and everything `suggestions.create` refuses.
    */
-  report(user: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; files?: () => Promise<unknown[]> }): Promise<Suggestion>;
+  report(user: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; files?: () => Promise<unknown[]>; dryRun?: boolean }): Promise<Suggestion>;
 }
 
 const OUTCOME_WORDS: Record<string, string> = { found: 'something found', nothing: 'still nothing', partial: 'part of an answer', blocked: 'blocked', 'sign-in': 'needs a sign-in', 'not online': 'not online' };
@@ -156,9 +156,9 @@ export function createWallService(deps: { tree: TreeService; suggestions: Sugges
       const made = await suggestions.create(
         user,
         { personId: id, kind: outcome === 'found' || outcome === 'partial' ? 'addition' : 'other', summary: `Re-check of ${wall.name}: ${OUTCOME_WORDS[outcome] ?? outcome}`.slice(0, 300), details, sources: body.sources, attachments: body.attachments },
-        { via: opts?.via ?? 'web', ...(opts?.files ? { files: opts.files } : {}), wall: { id, what: item?.what, url: item?.url, outcome, result, notes: extra } },
+        { via: opts?.via ?? 'web', ...(opts?.files ? { files: opts.files } : {}), ...(opts?.dryRun ? { dryRun: true } : {}), wall: { id, what: item?.what, url: item?.url, outcome, result, notes: extra } },
       );
-      deps.log?.('wall_recheck_reported', { outcome, via: made.via });
+      if (!opts?.dryRun) deps.log?.('wall_recheck_reported', { outcome, via: made.via });
       return made;
     },
   };

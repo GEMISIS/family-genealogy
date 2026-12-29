@@ -9,7 +9,7 @@ import { ImageError } from '../src/ports';
 import { UPLOADS_PER_DAY } from '../src/core/uploads';
 import { inTime } from '../src/core/web-files';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const HIVES = 'https://files.example.org/secret-name/hives.jpg';
@@ -39,7 +39,7 @@ type World = Awaited<ReturnType<typeof world>>;
 
 async function tool(w: { t: TestApp }, token: string, name: string, args: Record<string, unknown> = {}): Promise<{ data: any; error: string }> {
   const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
   const result = r.body.result;
   expect(result, JSON.stringify(r.body).slice(0, 300)).toBeDefined();
   return result.isError ? { data: undefined, error: result.content[0].text } : { data: result.structuredContent, error: '' };

@@ -57,7 +57,7 @@ async function doing<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
-    if (e instanceof AccessError || e instanceof AdminError || e instanceof ProfileError || e instanceof SuggestionError) throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was changed.`);
+    if (e instanceof AccessError || e instanceof AdminError || e instanceof ProfileError || e instanceof SuggestionError) throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was changed.`, { code: e.code });
     throw e;
   }
 }
@@ -174,6 +174,7 @@ const REVIEW: readonly ToolDefinition[] = [
     name: 'decide_review',
     title: 'Keep or decline suggestions',
     readOnly: false,
+    sourced: { by: 'none', why: 'It decides on what was sent, with the sources it came with.' },
     adminOnly: true,
     destructive: true,
     description:
@@ -280,6 +281,7 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     name: 'link_account',
     title: 'Link an account to a person',
     readOnly: false,
+    sourced: { by: 'none', why: 'It is about an account.' },
     adminOnly: true,
     destructive: true,
     description:
@@ -312,6 +314,7 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     name: 'set_account_disabled',
     title: 'Disable or re-enable an account',
     readOnly: false,
+    sourced: { by: 'none', why: 'It is about an account.' },
     adminOnly: true,
     destructive: true,
     description:
@@ -367,6 +370,7 @@ const INVITES: readonly ToolDefinition[] = [
     name: 'create_invite',
     title: 'Invite one person',
     readOnly: false,
+    sourced: { by: 'none', why: 'It is about an account to come.' },
     adminOnly: true,
     description:
       `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone marked as living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and say plainly whom you invited. You are NOT given the link or its code: the administrator gets it on the Invites page of the site (\`url\`), under this invite, and passes it on themselves. ` +
@@ -391,6 +395,7 @@ const INVITES: readonly ToolDefinition[] = [
     name: 'revoke_invite',
     title: 'Revoke an invite',
     readOnly: false,
+    sourced: { by: 'none', why: 'It is about an account to come.' },
     adminOnly: true,
     destructive: true,
     description: 'For an administrator\'s assistant. Withdraws an invite that has not been used, so that its link no longer works; a group invite can be revoked at any time, and the accounts already made with it stay. One that has been used cannot be revoked: the account it made can be disabled instead (set_account_disabled).',
