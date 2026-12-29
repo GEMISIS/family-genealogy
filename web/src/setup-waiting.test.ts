@@ -76,8 +76,8 @@ test('having said who they are, they are in: the second step, and the way to the
   assert.match(at(), /You are in: the family record is open to you/);
   assert.match(at(), /Leave the rest for later and open the family record/);
   assert.doesNotMatch(at(), /opens as soon as|opens once|within a day/);
-  /* what they add waits, whatever the site does with a member's */
-  assert.match(at(), /Your name is on your page at once, for the whole family\. What you add in the next steps is seen by you and the administrators first/);
+  /* what they add about themselves shows at once, as a member's does */
+  assert.match(at(), /Your name is on your page at once, for the whole family, and so is what you add in the next steps/);
   assert.equal(page.el('sn-given').value, 'Rowan');
   /* the step is one that can be done: it is saved, and the next one follows */
   server['GET /api/setup'] = isIn('research');
