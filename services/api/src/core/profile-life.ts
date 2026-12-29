@@ -605,7 +605,8 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
     checkWas(ctx, op.was, journeyValue(stored.record, (id) => snap.index.pos.has(id)));
     const { record, hints } = editedJourney(snap, stored.record, op.journey, personId);
     for (const n of ctx.sources.numbers) if (!record.src.includes(n)) record.src.push(n);
-    if (canonical(journeyValue(record)) === canonical(journeyValue(stored.record))) return nothing;
+    // (as it stands, with a source it did not have, it is that source)
+    if (canonical(journeyValue(record)) === canonical(journeyValue(stored.record)) && record.src.length === stored.record.src.length) return nothing;
     await planJourney(q, plan, record, { hints, before: stored, suggestionId: ctx.suggestionId, reason: ctx.reason });
     keepJourney(plan, op.id);
     return done('journeys');
@@ -707,7 +708,16 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
   }
   checkWas(ctx, op.was, s.value);
   const changed = (Object.keys(op.service) as (keyof ServiceWords)[]).filter((k) => canonical(op.service[k] ?? null) !== canonical(s.value[k] ?? null));
-  if (!changed.length) return nothing;
+  const more = ctx.sources.numbers.filter((n) => !s.sources.includes(n));
+  const cite = () => more.forEach((n, i) => plan.insert(SERVICE_SOURCE_SPEC, { service_record_id: op.id, source_id: sourceIdOf(n), position: s.sources.length + i }));
+  if (!changed.length) {
+    if (!more.length) return nothing;
+    // as it stands, with a source it did not have
+    cite();
+    keep();
+    log('service_record', op.id, 'update', { src: s.sources }, { src: [...s.sources, ...more] });
+    return done('service');
+  }
   const row = s.stored.row;
   const conflict = changed.includes('conflict') ? (op.service.conflict as string) : ((row.conflict_id as string | null) ?? 'unknown');
   if (changed.includes('conflict') && !(await q.query('SELECT 1 FROM fh.conflict WHERE id = $1', [conflict])).length) invalid('That war or period of service is not in the record.');
@@ -736,7 +746,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
   }
   plan.set('fh.service_record', { id: op.id }, beside);
   keep();
-  ctx.sources.numbers.filter((n) => !s.sources.includes(n)).forEach((n, i) => plan.insert(SERVICE_SOURCE_SPEC, { service_record_id: op.id, source_id: sourceIdOf(n), position: s.sources.length + i }));
+  cite();
   return done('service');
 }
 

@@ -71,17 +71,19 @@ export const actionRoutes: Route[] = [
     if (q.branch && !/^[A-Za-z0-9_-]{1,80}$/.test(q.branch)) return error(400, 'bad_request', 'A filter value is not valid.');
     if ((q.q ?? '').length > 200) return error(400, 'bad_request', 'The search text is too long.');
     const on = (v: string | undefined) => v === '1' || v === 'true';
-    return json(
-      200,
-      listWalls(await deps.tree.get(), { verdict: q.verdict || undefined, branch: q.branch || undefined, open: on(q.open), stale: on(q.stale), q: q.q, limit: intParam(q.limit, WALLS_DEFAULT_LIMIT, 1, WALLS_MAX_LIMIT), offset: intParam(q.offset, 0, 0, 1_000_000) }),
-    );
+    const list = listWalls(await deps.tree.get(), { verdict: q.verdict || undefined, branch: q.branch || undefined, open: on(q.open), stale: on(q.stale), q: q.q, limit: intParam(q.limit, WALLS_DEFAULT_LIMIT, 1, WALLS_MAX_LIMIT), offset: intParam(q.offset, 0, 0, 1_000_000) });
+    // (what was reported on the site is counted with what the files log: core/searches.ts)
+    const tried = await deps.searches.counts(list.walls.map((w) => w.id));
+    return json(200, { ...list, walls: list.walls.map((w) => ({ ...w, searched: tried.get(w.id)?.searched ?? 0, nothing: tried.get(w.id)?.nothing ?? 0 })) });
   }),
 
   signedIn('GET', '/api/walls/:id', async ({ params, user, deps }) => {
     const detail = await deps.walls.get(user, params.id);
     if (!detail) return error(404, 'not_found', 'There is no end-of-line file for that person.');
     const actions = (await deps.actions.forPerson(user, params.id)).map((a) => ({ id: a.id, title: a.title, kind: a.kind, value: a.value, question: a.question ?? '', cost: a.cost ?? '', time: a.time ?? '', who: a.who ?? '', status: a.state.status }));
-    return json(200, { ...detail, actions });
+    // (the searches reported on the site, beside the file's own log)
+    const searches = ((await deps.searches.of(user, params.id))?.searches ?? []).filter((s) => s.from === 'site');
+    return json(200, { ...detail, actions, searches });
   }),
 
   // the result of running a wall's re-check again: an ordinary suggestion carrying wallId

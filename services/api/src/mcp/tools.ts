@@ -43,8 +43,10 @@ import { DRY_RUN, DRY_SAID, FILE_OF_SCANS, SOURCES, refusal, sourcesOf, warnings
 import { guidelinesTool } from './guidelines';
 import { PEOPLE_IDS, PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
+import { LOOK_FIRST, reportSearchTool, wallSearches } from './searches';
 import { UNDER_RESEARCHED_TOOL } from './thin';
 import { UPDATE_TOOLS, mySets } from './update';
+import { weakPointsTool } from './weak';
 
 export { ToolError } from './shared';
 export type { ToolContext, ToolDefinition } from './shared';
@@ -245,6 +247,7 @@ const DEFINED: readonly ToolDefinition[] = [
     description:
       'Everything on one person\'s profile: `person` (names in parts, dates and places, timeline, research notes), `family` (parents, possible parents that are only leads, step-parents, spouses, children, brothers and sisters, each with id, name and url; a marriage that ended says how and when in `ended`), `gaps` (a plain list of what is missing, unsourced, disputed or due for another look, with the call that goes into each: start research here), `story` (the life story, one markdown document in the format of propose_story, `[^12]` marking source 12), `about` (their own words), journeys, service, chapters, pictures, every source the profile cites (`sources`, numbered; `cite` is the mark that cites one in the life story), whether research on them is open (`research`), and `moreOnRecord`: what get_person_records holds for them (work, milestones, names, records that disagree, ties, and more). ' +
       `In \`person\`: ${WHOSE_WORDS} \`side\` is "p" (their father's side), "m" (their mother's), "b" (both: full brothers and sisters and their families), "r" (the member and their descendants) or "s" (through their husband or wife), and is left out when the member's parents do not say (counted from the root children, "r" means both sides). ` +
+      `${LOOK_FIRST} ` +
       'Cite source numbers when you repeat facts. `status` tells you how firm the person\'s place in the tree is; never present a `lead` or `probable` link as proven. `unconfirmed` means that they (or the child who named them) added themselves when they joined and no administrator has looked yet. ' +
       `A very long profile is shortened to about ${Math.round(PERSON_BUDGET / 1000)},000 characters and says what was cut; \`full: true\` returns all of it.`,
     inputSchema: object({ id: PERSON_ID('The person to read.'), full: { type: 'boolean', description: 'true: nothing shortened, even for a very long profile.' } }, ['id']),
@@ -1091,6 +1094,7 @@ const DEFINED: readonly ToolDefinition[] = [
       const offset = integer(args, 'offset', 0);
       const found = listWalls(snap, { verdict, branch, open: args.openOnly === true, stale: args.stale === true, q: text(args, 'query'), limit, offset });
       const me = viewerOf(snap, ctx.user.personId);
+      const tried = await ctx.deps.searches.counts(found.walls.map((w) => w.id));
       const out: Record<string, unknown> = {
         counts: found.counts,
         total: found.total,
@@ -1098,7 +1102,8 @@ const DEFINED: readonly ToolDefinition[] = [
         offset,
         truncated: offset + found.walls.length < found.total,
         walls: found.walls.map((w) => {
-          const v: Record<string, unknown> = { id: w.id, name: w.name, url: wallUrl(ctx.deps, w.id), profile: profileUrl(ctx.deps, w.id), verdict: w.verdict, searches: w.searched, foundNothing: w.nothing, recheckItems: w.recheck };
+          const v: Record<string, unknown> = { id: w.id, name: w.name, url: wallUrl(ctx.deps, w.id), profile: profileUrl(ctx.deps, w.id), verdict: w.verdict, searches: tried.get(w.id)?.searched ?? 0, foundNothing: tried.get(w.id)?.nothing ?? 0, recheckItems: w.recheck };
+          if (tried.get(w.id)?.last) v.lastSearched = tried.get(w.id)?.last;
           if (w.years) v.years = w.years;
           const { rel } = asSeenBy(me, w.id, w);
           if (rel) v.rel = rel;
@@ -1145,8 +1150,9 @@ const DEFINED: readonly ToolDefinition[] = [
       if (w.area) out.region = w.area;
       if (w.via?.length) out.descendsThrough = refs(ctx, snap, w.via.map((c) => c.id));
       out.records = (w.records ?? []).slice(0, WALL_ROWS_MAX);
-      out.searched = (w.searched ?? []).slice(-WALL_ROWS_MAX);
-      if ((w.searched ?? []).length > WALL_ROWS_MAX) out.searchedTruncated = true;
+      const searched = await wallSearches(ctx, w.id, w.searched ?? []);
+      out.searched = searched.slice(-WALL_ROWS_MAX);
+      if (searched.length > WALL_ROWS_MAX) out.searchedTruncated = true;
       out.notYetSearched = (w.not_yet ?? []).slice(0, WALL_ROWS_MAX);
       out.candidates = (w.candidates ?? []).map((c) => ({ name: c.name, why: c.why ?? '', grade: 'lead' }));
       out.recheck = (w.recheck ?? []).map((r, i) => ({ item: i + 1, what: r.what, ...(r.url ? { url: r.url } : {}), ...(r.news_would_be ? { newsWouldBe: r.news_would_be } : {}) }));
@@ -1212,6 +1218,9 @@ const DEFINED: readonly ToolDefinition[] = [
       }
     },
   },
+
+  reportSearchTool,
+  weakPointsTool,
 
   // for an administrator's assistant only: see `toolsFor`
   ...ADMIN_TOOLS,

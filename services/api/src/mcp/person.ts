@@ -15,6 +15,7 @@ import { personPage } from '../core/person-page';
 import { viewerOf } from '../core/relative';
 import { BRANCH_CLOSED_MESSAGE } from '../core/research';
 import type { Snapshot } from '../core/snapshot';
+import { searchedBefore } from './searches';
 import { UNCONFIRMED, asSeenBy, lean, plain, profileUrl, ref, shorten, sourceView } from './shared';
 import type { ToolContext } from './shared';
 import { ToolError } from './shared';
@@ -191,7 +192,7 @@ function gapsOf(r: Read, id: string): Gap[] {
   for (const x of (p.leadParents ?? []).filter((y) => idx.pos.has(y))) add('possible-parent', `${nameOf(snap, x)} is only a possible parent (a lead, not proven).`, `get_person {"id":"${x}"}`);
   if (wall) {
     const checked = wall.last_checked ? `last checked ${wall.last_checked}${wall.stale ? ' (more than six months ago)' : ''}` : 'never checked';
-    add('end-of-line', `End of this line: verdict "${wall.verdict}", ${checked}, ${(wall.searched ?? []).length} searches logged, ${(wall.not_yet ?? []).length} not yet searched.`, wallCall);
+    add('end-of-line', `End of this line: verdict "${wall.verdict}", ${checked}, ${page.wall?.searched ?? 0} searches logged, ${(wall.not_yet ?? []).length} not yet searched.`, wallCall);
     if (wall.recheck?.length) add('recheck', `${wall.recheck.length} re-check search${wall.recheck.length === 1 ? '' : 'es'} to run again${wall.stale ? ' (due now)' : ''}.`, wallCall);
   }
 
@@ -292,6 +293,8 @@ export async function personAnswer(ctx: ToolContext, id: string, full: boolean):
   const gaps = gapsOf(r, id);
   out.gaps = gaps.slice(0, GAPS_MAX);
   if (gaps.length > GAPS_MAX) out.gapsTotal = gaps.length;
+  const searched = searchedBefore(page.searches);
+  if (searched) out.searchedBefore = searched;
   if (page.about) out.about = lean({ text: page.about.text, by: page.about.by?.name, inTheirOwnWords: page.about.own || undefined });
   if (p.narrative) out.story = p.narrative;
   if (page.stories.length) out.chapters = page.stories.map((s) => ({ slug: s.slug, title: s.title }));

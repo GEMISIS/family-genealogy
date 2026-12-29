@@ -168,7 +168,7 @@ describe('update_person', () => {
     for (let i = 0; i < 31; i++) await tool(w, w.member, 'update_person', body);
     expect((await tool(w, w.member, 'update_person', { ...body, dry_run: false })).isError).toBe(false);
     // what would be refused is refused
-    expect((await tool(w, w.member, 'update_person', send([born('3 May 1950')], { dry_run: true }))).text).toContain('nothing_changes');
+    expect((await tool(w, w.member, 'update_person', send([{ op: 'fields', fields: { living: false } }], { dry_run: true }))).text).toContain('nothing_changes');
   });
 
   it('refuses all of it when anything is wrong, with every fault by its place and how to put it right', async () => {
@@ -177,7 +177,7 @@ describe('update_person', () => {
     const { isError, text } = await tool(w, w.member, 'update_person', send([
       { op: 'fields', fields: { shoeSize: 9 } },
       home('Harwell'),
-      { op: 'fields', fields: { died: { d: '2015' } } },
+      { op: 'fields', fields: { living: false } },
       { op: 'picture-add', uploadId: 'x' },
       { op: 'paragraph-add', text: 'x' },
       { op: 'life-add', item: { type: 'home', from: 1900 } },

@@ -7,6 +7,7 @@ import { citationShown, hiddenFieldsOf } from '../db/hidden';
 import type { AppDeps } from '../deps';
 import { alternatesOf, associationsOf, namesOf } from './facts';
 import { briefById, lifeStoryView } from './snapshot';
+import { searchTally } from './searches';
 import type { SessionUser } from './types';
 import { wallBrief } from './walls';
 
@@ -23,7 +24,9 @@ export async function personPage(deps: AppDeps, user: SessionUser, id: string) {
   const brief = actions.map((a) => ({ id: a.id, title: a.title, kind: a.kind, value: a.value, question: a.question ?? '', cost: a.cost ?? '', time: a.time ?? '', who: a.who ?? '', status: a.state.status }));
   // wall: when this person is an end of line, the short form of their file (the whole of it is at /api/walls/{id})
   const w = snap.wallById.get(id);
-  const wall = w ? { ...wallBrief(w), verdict_why: w.verdict_why ?? '', not_yet: (w.not_yet ?? []).slice(0, 5) } : null;
+  // searches: where they were looked for in vain, on the site and in that file together (core/searches.ts)
+  const searches = (await deps.searches.of(user, id)) ?? { ready: false, searches: [] };
+  const wall = w ? { ...wallBrief(w), ...searchTally(searches.searches), verdict_why: w.verdict_why ?? '', not_yet: (w.not_yet ?? []).slice(0, 5) } : null;
   // each picture with where this person is in it, when somebody has marked that; and the chapters they appear in
   const media = detail.media.map((m) => {
     const tag = snap.tags.get(m.id)?.find((t) => t.personId === id);
@@ -67,5 +70,5 @@ export async function personPage(deps: AppDeps, user: SessionUser, id: string) {
       sources.push(src);
     }
   }
-  return { ...detail, ...(lifeStory ? { lifeStory } : {}), sources, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' as const }, actions: brief, wall };
+  return { ...detail, ...(lifeStory ? { lifeStory } : {}), sources, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' as const }, actions: brief, searches, wall };
 }

@@ -7,6 +7,7 @@ import { ADMIN_COPIES_PER_DAY, COPIES_PER_DAY } from '../core/audit';
 import { MAX_SET_CHANGES, MAX_SETS_WAITING, OTHERS_CHANGES_PER_DAY, SETS_PER_DAY } from '../core/profile-changes';
 import { MAX_PENDING_PER_USER } from '../core/suggestions';
 import { UPLOADS_PER_DAY } from '../core/uploads';
+import { LOOK_FIRST } from './searches';
 import { object } from './shared';
 import type { ToolDefinition } from './shared';
 
@@ -28,6 +29,7 @@ export const GUIDELINES: Record<string, readonly string[]> = {
   declined: ['Guesses; the same name taken for the same person; one tree copied from another; what was declined before (list_my_suggestions gives the reason); more exact dates than the source has; life summaries sent as stories.'],
   steps: [
     'get_research_scope, get_person (its `gaps`), get_person_records, then look outside. Before sending: get_person_for_update.',
+    LOOK_FIRST,
     'Send with dry_run first, put right what it says, then send. Give request_id, and use the same one if you have to send the same call again.',
     'Read the `warnings` in the answer. Tell the family member what waits, and for whom.',
   ],

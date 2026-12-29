@@ -6,7 +6,7 @@
  * rows go in, and the migrations since are applied to them, as they would have been had the site stayed where it was.
  */
 import { createHash } from 'node:crypto';
-import { EXPORT_TABLES, exportTable } from './export';
+import { EXPORT_TABLES, appliedTo, exportTable } from './export';
 import { migrate, readMigrations } from './migrate';
 import type { Db, Queryable, Row } from './types';
 import { INSERT_CHUNK } from './types';
@@ -148,8 +148,10 @@ export async function loadExport(db: Db, read: (name: string) => Promise<string 
 /** A line for each table that says what is in it: two databases with the same record say the same. */
 export async function fingerprint(q: Queryable): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const { table, key } of EXPORT_TABLES) {
-    const { rows, ndjson } = await exportTable(q, table, key);
+  const applied = await appliedTo(q);
+  for (const { table, key, since } of EXPORT_TABLES) {
+    // (a table that is not there yet holds as much as an empty one)
+    const { rows, ndjson } = since && !applied.has(since) ? { rows: 0, ndjson: '' } : await exportTable(q, table, key);
     out[table] = `${rows} ${createHash('sha256').update(ndjson).digest('hex').slice(0, 16)}`;
   }
   return out;

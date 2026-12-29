@@ -109,6 +109,8 @@ async function approveStory(w: World): Promise<void> {
   const c = (await w.admin.get('/api/admin/contributions')).body.contributions[0] as { id: string; events: { id: string }[]; pictures: { id: string }[] };
   ok(await w.admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: c.events.map((e) => e.id), pictures: c.pictures.map((p) => p.id) }));
 }
+/** Lee looked for them in vain: the words tried say what the case hides. */
+const searched = async (w: World, personId: string, terms: string): Promise<void> => void ok(await w.lee.post(`/api/people/${personId}/searches`, { where: 'Tarrow register', terms, result: 'nothing' }));
 const row = async (w: World, sql: string) => (await w.t.db.query<Record<string, unknown>>(sql))[0];
 
 // ---------------------------------------------------------------------------------------------
@@ -134,7 +136,7 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
   '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'], 'POST /api/places/near': () => ['{"lat":54.5,"lon":-1.5,"limit":10}', '{"lat":54.51,"lon":-1.52,"year":1961,"limit":10}'],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
-  '/api/people/:id': (p) => [...p, ...p.slice(1).map((x) => `${p[0]}?as=${x}`)], '/api/people/:id/ancestors': (p) => p.flatMap((x) => [x, `${x}?leads=1&as=${p[0]}`]), '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
+  '/api/people/:id': (p) => [...p, ...p.slice(1).map((x) => `${p[0]}?as=${x}`)], '/api/people/:id/ancestors': (p) => p.flatMap((x) => [x, `${x}?leads=1&as=${p[0]}`]), '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/people/:id/searches': (p) => p, '/api/walls/:id': (p) => p,
   '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
   '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200', '?limit=200&as=kit'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
   '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': (p) => ['the-alders', `the-alders?as=${p[0]}`], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
@@ -150,7 +152,7 @@ const TOOL_READS: Record<string, ((people: string[]) => Record<string, unknown>[
   search_people: () => [{ query: 'zan', limit: 50 }, { place: 'zan' }, { hasStory: true, limit: 50 }, { hasPictures: true, limit: 50 }, { travelled: true, limit: 50 }, { query: 'alder', limit: 50 }, { within: 'kit', limit: 50 }, { war: 'any' }], get_person: (p) => p.map((id) => ({ id, full: true })), get_person_records: (p) => p.map((id) => ({ id, sections: ['work', 'service', 'milestones', 'homes', 'events', 'journeys', 'names', 'disputed', 'ties', 'pictures', 'places', 'links', 'notes'] })),
   get_person_for_update: (p) => p.map((id) => ({ id, full: true })), get_ancestors: (p) => p.map((id) => ({ id })), get_descendants: (p) => p.map((id) => ({ id })), list_highlights: () => [{ limit: 40 }, ...HIGHLIGHT_KINDS.map((kind) => ({ kind, limit: 40 }))], find_relationship: (p) => p.slice(1).map((b) => ({ a: p[0], b })),
   list_branches: () => [{}, { branch: 'alder' }], search_sources: () => [{ query: 'zan' }, { query: 'census' }, { numbers: [1, 2, 5] }], list_open_questions: () => [{}, { branch: 'alder' }], birthplaces: () => [{ scope: 'all' }], get_research_scope: (p) => [{ id: p[0] }], list_open_branches: () => [{}], list_journeys: () => [{}], get_journey: () => [{ id: 'zan-voyage' }],
-  list_my_suggestions: () => [{}], list_service: () => [{}], list_places_to_see: () => [{}], list_actions: () => [{}], get_action: () => [{ id: 'act-order-cert' }], list_walls: () => [{ limit: 50 }], get_wall: (p) => p.map((id) => ({ id })), get_story: () => [{}, { slug: 'the-alders' }], list_story_pitches: () => [{}], list_under_researched: () => [{ limit: 50 }, { of: 'kit', relation: 'all', in_scope_only: false, include_living: true, limit: 50 }],
+  list_my_suggestions: () => [{}], list_service: () => [{}], list_places_to_see: () => [{}], list_actions: () => [{}], get_action: () => [{ id: 'act-order-cert' }], list_walls: () => [{ limit: 50 }], get_wall: (p) => p.map((id) => ({ id })), list_weak_points: (p) => p.map((id) => ({ id, limit: 40 })), get_story: () => [{}, { slug: 'the-alders' }], list_story_pitches: () => [{}], list_under_researched: () => [{ limit: 50 }, { of: 'kit', relation: 'all', in_scope_only: false, include_living: true, limit: 50 }],
 };
 
 /** Every answer a member's session and their assistant get, by what was asked. */
@@ -303,7 +305,13 @@ const FIELDS: Case[] = [
       ok(await change(w.bea, 'bea', fieldChange('about', 'Zanabout first', 'Zanabout second'), []));
     },
   },
-  { kind: 'field', field: 'born', people: ['gus', 'tom'], secrets: ['7 Jul 1907', '8 Aug 1908', '9 Sep 1909', '10 Oct 1910', 'Zanbirth Town', '1907'], make: twice('born', { d: '7 Jul 1907' }, { d: '9 Sep 1909' }, { d: '10 Oct 1910' }), stays: { place: 'a place is everybody’s' } },
+  { kind: 'field', field: 'born', people: ['gus', 'tom'], secrets: ['7 Jul 1907', '8 Aug 1908', '9 Sep 1909', '10 Oct 1910', 'Zanbirth Town', '1907', 'Zansought'],
+    make: async (w) => {
+      await twice('born', { d: '7 Jul 1907' }, { d: '9 Sep 1909' }, { d: '10 Oct 1910' })(w);
+      // (by the year he was born in, by the one the record said before, and by the place)
+      for (const said of ['1909', '1907', 'Zanbirth Town']) await searched(w, 'gus', `Zansought Alder, ${said}`);
+    },
+    stays: { place: 'a place is everybody’s' } },
   {
     kind: 'field', field: 'died', people: ['gus', 'tom', 'ivy'], secrets: ['9 Nov 1989', '8 Dec 1988', '7 Oct 1987', '5 May 1985', 'Zandeath Town', '1989'],
     make: async (w) => {
@@ -311,7 +319,12 @@ const FIELDS: Case[] = [
       ok(await change(w.admin, 'gus', { op: 'connection-edit', relation: 'partner', otherId: 'ivy', was: { kind: 'marriage' }, end: { d: '5 May 1985', reason: 'death' } }));
       await twice('died', { d: '9 Nov 1989' }, { d: '7 Oct 1987' }, { d: '6 Sep 1986' })(w);
     }, stays: { place: 'a place is everybody’s' } },
-  { kind: 'field', field: 'buried', people: ['gus'], secrets: ['Zanburial Cemetery', 'Zanmemorial', 'Zanrival Cemetery', 'Zannew Cemetery'], make: twice('buried', { p: 'Zanburial Cemetery' }, { p: 'Zannew Cemetery' }, { p: 'Zanthird Cemetery' }), stays: { place: 'a place is everybody’s' } },
+  { kind: 'field', field: 'buried', people: ['gus'], secrets: ['Zanburial Cemetery', 'Zanmemorial', 'Zanrival Cemetery', 'Zannew Cemetery', 'Zansought'],
+    make: async (w) => {
+      await twice('buried', { p: 'Zanburial Cemetery' }, { p: 'Zannew Cemetery' }, { p: 'Zanthird Cemetery' })(w);
+      await searched(w, 'gus', 'Zansought Alder, Zanrival Cemetery');
+    },
+    stays: { place: 'a place is everybody’s' } },
   {
     kind: 'field', field: 'lived', people: ['gus', 'bea'], secrets: ['Zanhome', 'Zantown', 'Zansite Town', 'Zanmoved'],
     make: async (w) => {
@@ -320,7 +333,7 @@ const FIELDS: Case[] = [
     },
     stays: { place: 'a place is everybody’s' },
   },
-  { kind: 'field', field: 'aka', people: ['gus'], secrets: ['Zanalias', 'Zanfile Name', 'Zansite Name'], make: async (w) => void (await kept(w, 'gus', { op: 'name-add', name: { kind: 'alias', full: 'Zansite Name' } })) },
+  { kind: 'field', field: 'aka', people: ['gus'], secrets: ['Zanalias', 'Zanfile Name', 'Zansite Name', 'Zansought'], make: async (w) => { await kept(w, 'gus', { op: 'name-add', name: { kind: 'alias', full: 'Zansite Name' } }); await searched(w, 'gus', 'Zansought: Name, Zansite'); } },
   ...(['evidence', 'wall', 'changes'] as const).map((f): Case => ({ kind: 'field', field: f, people: ['gus'], secrets: [`Zan${f}`, `Zannew ${f}`], make: twice(f, { evidence: 'Zanevidence of his birth.', wall: 'Zanwall.', changes: 'Zanchanges.' }[f], `Zannew ${f}`, `Zanthird ${f}`, register) })),
   { kind: 'field', field: 'summary', people: ['gus'], secrets: ['Zansummary', 'Zannew summary'], make: twice('summary', 'Zansummary.', 'Zannew summary', 'Zanthird summary', register) },
   { kind: 'field', field: 'bio', people: ['gus'], secrets: ['Zanbiography', 'Zannew paragraph'], make: async (w) => void (await kept(w, 'gus', { op: 'paragraph-add', text: 'Zannew paragraph.' }, register)) },
@@ -369,8 +382,11 @@ const FIELDS: Case[] = [
 const eventId = async (w: World, where: string) => String((await row(w, `SELECT id FROM fh.event WHERE ${where}`)).id);
 const THINGS: Case[] = [
   {
-    kind: 'person', people: ['zed', 'abe', 'sam'], secrets: ['Zandra', 'Zanperson', 'Zancradle', 'Zanabout', 'Zanlife', 'Zanother', 'Zanevent', 'Zanplace', 'Zanknown', 'Zanpost of hers', 'Zantrade', 'Zantie', 'Zanrival of hers', 'Zantitle', 'Zansaid of her'],
+    kind: 'person', people: ['zed', 'abe', 'sam'], secrets: ['Zandra', 'Zanperson', 'Zancradle', 'Zanabout', 'Zanlife', 'Zanother', 'Zanevent', 'Zanplace', 'Zanknown', 'Zanpost of hers', 'Zantrade', 'Zantie', 'Zanrival of hers', 'Zantitle', 'Zansaid of her', 'Zansought'],
     make: async (w) => {
+      // (of her, and of somebody else by her name)
+      await searched(w, 'zed', 'Zansought');
+      await searched(w, 'abe', 'Zansought, son of Zanperson, Zandra');
       await kept(w, 'zed', { op: 'life-add', item: { type: 'home', place: 'Zansaid of her' } }, register);
       ok(await w.lee.post('/api/suggestions', { kind: 'correction', personId: 'zed', summary: 'Zansaid of her', details: 'Zansaid of her', sources: goodSources }));
     },

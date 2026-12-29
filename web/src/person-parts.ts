@@ -6,13 +6,13 @@
 import { escHtml } from './loading-core.ts';
 
 /** the parts of the page's main column (each its HTML, '' when the person has none of it) */
-export type Part = 'about' | 'story' | 'stories' | 'record' | 'wall' | 'help' | 'service' | 'life' | 'records' | 'pictures' | 'visit' | 'sources' | 'note';
+export type Part = 'about' | 'story' | 'stories' | 'record' | 'wall' | 'help' | 'searches' | 'service' | 'life' | 'records' | 'pictures' | 'visit' | 'sources' | 'note';
 export type Parts = Record<Part, string>;
 
-const WIDE: readonly Part[] = ['about', 'story', 'stories', 'record', 'wall', 'help', 'service', 'life', 'records', 'pictures', 'visit', 'sources', 'note'];
+const WIDE: readonly Part[] = ['about', 'story', 'stories', 'record', 'wall', 'help', 'searches', 'service', 'life', 'records', 'pictures', 'visit', 'sources', 'note'];
 /* one column: the life right after the story, then what a relative comes for (pictures, stories), then the record and
    what belongs to it, then what is still to be found, and the sources last of all */
-const PHONE: readonly Part[] = ['about', 'story', 'life', 'pictures', 'stories', 'record', 'records', 'service', 'visit', 'wall', 'help', 'note', 'sources'];
+const PHONE: readonly Part[] = ['about', 'story', 'life', 'pictures', 'stories', 'record', 'records', 'service', 'visit', 'wall', 'help', 'searches', 'note', 'sources'];
 
 export const partsIn = (phone: boolean): readonly Part[] => (phone ? PHONE : WIDE);
 

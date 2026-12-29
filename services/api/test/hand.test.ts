@@ -125,6 +125,7 @@ const WRITES: Record<string, string> = {
   'POST /api/uploads': 'a file of nobody’s yet', 'POST /api/me/approvals/:id': 'an answer', 'POST /api/me/approvals/decisions': 'an answer',
   'POST /api/suggestions/:id/withdraw': 'takes back what waits', 'DELETE /api/media/:id/tags/pending/:suggestionId': 'takes back what waits',
   'POST /api/actions': 'help wanted: words for an administrator', 'POST /api/actions/:id/take': 'help wanted', 'POST /api/actions/:id/release': 'help wanted', 'POST /api/actions/:id/notes': 'help wanted', 'POST /api/actions/:id/report': 'help wanted: words for an administrator', 'POST /api/walls/:id/recheck': 'help wanted: words for an administrator',
+  'POST /api/people/:id/searches': 'below', 'DELETE /api/searches/:id': 'below',
   'POST /api/places/near': 'reads', 'POST /api/shares': 'a link', 'POST /api/shares/:id/stop': 'a link',
 };
 const OWN_ACCOUNT = /^\/api\/(auth|setup)\/|^\/api\/me(\/(start|tokens|connections|sign-out-everywhere)(\/|$)|$)/;
@@ -240,6 +241,26 @@ describe('the same on the other routes', () => {
     ok(await w.bea.post('/api/me/story/pictures', { uploadId: await uploadFile(w.t, w.bea), caption: 'On the quay' }));
     expect(await page(w.lee, 'bea')).toMatch(/Learned to sail.*|On the quay/);
     expect((await w.lee.get('/api/pictures?q=quay')).status).toBe(200);
+  });
+
+  it('a search that found nothing: at once from a confirmed member, on their own page from anybody, and its own to take out', async () => {
+    const w = await world();
+    const search = { where: 'Tarrow marriage index', terms: 'Alder, 1940 to 1950', result: 'nothing' };
+    const trail = async (c: Client, id: string) => ok(await c.get(`/api/people/${id}/searches`)).body.searches as { id: string; by: string }[];
+    expect((await w.bea.post('/api/people/gus/searches', search)).body.error).toBe('link_unconfirmed');
+    expect(await trail(w.lee, 'gus')).toEqual([]);
+    expect(ok(await w.lee.post('/api/people/gus/searches', search)).body).toMatchObject({ applied: true, before: null });
+    ok(await w.bea.post('/api/people/bea/searches', search));
+    const [seen] = await trail(w.bea, 'gus');
+    expect(seen).toMatchObject({ by: 'Lee Alder' });
+    expect((await w.admin.get('/api/admin/suggestions')).body.suggestions).toEqual([]);
+    // it is in the change log as theirs; it is nothing to look through, so the number of new changes leaves it out
+    const [entry] = (await w.admin.get('/api/admin/changes?members=1&table=record_search')).body.changes;
+    expect(entry).toMatchObject({ table: 'record_search', action: 'create', member: true });
+    expect((await w.admin.get('/api/admin/changes/new')).body.count).toBe(0);
+    expect((await w.bea.del(`/api/searches/${seen!.id}`)).body.error).toBe('forbidden');
+    expect(ok(await w.lee.del(`/api/searches/${seen!.id}`)).body).toEqual({ removed: 'all' });
+    expect(await trail(w.bea, 'gus')).toEqual([]);
   });
 
   it('words for an administrator are still that: nothing in them applies by itself', async () => {

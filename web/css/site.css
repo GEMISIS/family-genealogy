@@ -614,6 +614,13 @@ a.act:hover { box-shadow: var(--shadow); }
 #wl-form { margin-top: 16px; }
 .act-walls { margin-top: 10px; font: 14px/1.5 var(--ui); }
 .wall-block .wallbox { margin-bottom: 12px; }
+/* "What has been searched" on a person's page (searches.ts): its place takes no room while it is empty */
+.p-searched:empty { display: none; }
+.ps-searched { min-width: 0; }
+.ps-searched > .note, .ps-in > .note { margin: 0 0 14px; }
+.ps-in { padding: 4px 14px 16px; }
+.ps-add { margin: 16px 0 0; }
+.ps-rm { padding: 6px 4px; margin: -6px 0 -6px 8px; border: 0; background: none; color: var(--oak); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 @media (max-width: 760px) { .wall-tbl td:first-child { white-space: normal; } .wall-tbl td { grid-template-columns: 7.5em 1fr; } }
 
 /* ---- admin: remove for good ---- */

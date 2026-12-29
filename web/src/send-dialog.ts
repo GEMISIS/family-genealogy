@@ -6,7 +6,10 @@
      move is on My story, story.ts);
    - "A record that says something different": a rival value kept beside the record's own.
 
-   All three are suggestions (`POST /api/suggestions`) and wait in the review queue. My suggestions opens the same
+   - "I looked somewhere and found nothing" (`searchDialog`): a search that nobody has to make again. It states nothing
+     about the family, so it waits for nobody (`POST /api/people/{id}/searches`, searches.ts).
+
+   The other three are suggestions (`POST /api/suggestions`); words wait in the review queue. My suggestions opens the same
    dialogs filled in, to change one that waits and send it again (account.ts).
 
    The dialog is the editor's and the person dialog's frame (pd-dlg pe-dlg): Back and Escape close it, asking first
@@ -18,8 +21,8 @@ import './ui.ts';
 import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { hold } from './hold.ts';
-import { store } from './store.ts';
-import { approveFirst } from './hand.ts';
+import { api, enc, store } from './store.ts';
+import { AT_ONCE, approveFirst } from './hand.ts';
 import { draftOf } from './stories-api.ts';
 import { ALT_FIELDS, MEANS_OPTIONS, draftPeople, endsOf, factDraftOf, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
 import type { FactDraft, ProposalBase } from './propose.ts';
@@ -29,7 +32,7 @@ import { placeField, placeSend, placeWire, placesReady } from './placefield.ts';
 import { peopleReady } from './personfield.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { FormError } from './ui.ts';
-import type { LightPerson, StoreError, Suggestion, SuggestionInput, SuggestionKind, SuggestionSource } from './types.ts';
+import type { LightPerson, SearchInput, StoreError, Suggestion, SuggestionInput, SuggestionKind, SuggestionSource } from './types.ts';
 
 const esc = u.esc, field = u.field, val = u.val;
 const BRANCH_CLOSED = 'No one in this branch of the family has approved research yet, so suggestions about it cannot be sent. A relative in this branch who has an account here can switch on research consent on their account page.';
@@ -65,6 +68,8 @@ interface Shell {
   title: string;
   /** it joins the page, and waits for nobody */
   atOnce?: boolean;
+  /** the words of its button, of the wait, and what is said once it is kept (default: those of something sent) */
+  save?: { ok: string; busy: string; said(answer: unknown): string };
   /** what has to be here before the fields can be drawn (null: nothing) */
   wait?: Promise<unknown> | null;
   html(): string;
@@ -85,7 +90,7 @@ function openDialog(s: Shell): void {
   const old = u.$('sd-dlg'); if (old) old.remove();
   const back = s.o.opener || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   document.body.insertAdjacentHTML('beforeend', '<dialog class="pd-dlg pe-dlg" id="sd-dlg" aria-labelledby="sd-t"><div class="pd-head"><h2 id="sd-t" tabindex="-1">' + esc(s.title) + '</h2><button type="button" class="btn quiet small pd-x" id="sd-x">Close</button></div>' +
-    '<div class="pd-body pe-dlg-b"><p class="pe-what">An administrator looks at it before anything changes.</p><form class="form pe-form" id="sd-form" novalidate></form></div></dialog>');
+    '<div class="pd-body pe-dlg-b"><p class="pe-what">' + (s.atOnce ? AT_ONCE : 'An administrator looks at it before anything changes.') + '</p><form class="form pe-form" id="sd-form" novalidate></form></div></dialog>');
   const d = u.el('sd-dlg') as HTMLDialogElement, form = u.el('sd-form', HTMLFormElement);
   let busy = false, pushed = false, gone = false, asking = false;
   d.showModal();
@@ -93,7 +98,7 @@ function openDialog(s: Shell): void {
   nav.set(nav.route(), { push: true, state: { sdDlg: 1 } }); pushed = true;
   let fields: Fields | null = null, first = '';
   const draw = (): void => {
-    form.innerHTML = u.formTop() + s.html() + '<div class="pe-actions"><button type="submit" class="btn" id="sd-ok">Send</button><button type="button" class="btn quiet" id="sd-no">Cancel</button></div>';
+    form.innerHTML = u.formTop() + s.html() + '<div class="pe-actions"><button type="submit" class="btn" id="sd-ok">' + esc(s.save ? s.save.ok : 'Send') + '</button><button type="button" class="btn quiet" id="sd-no">Cancel</button></div>';
     fields = s.wire(form); first = stateOf(form);
     u.$('sd-files')?.setAttribute('aria-label', 'Scans and photographs');
     u.el('sd-no').addEventListener('click', leave);
@@ -146,8 +151,8 @@ function openDialog(s: Shell): void {
     const now = fields, sending = fields.send();
     if (!sending) return;
     busy = true;
-    const release = hold(d, u.el('sd-ok'), 'Sending…');
-    sending.then(() => { busy = false; release(); hide(); s.o.done(s.atOnce ? ADDED : SENT); }, (err: StoreError) => {
+    const release = hold(d, u.el('sd-ok'), s.save ? s.save.busy : 'Sending…');
+    sending.then((answer) => { busy = false; release(); hide(); s.o.done(s.save ? s.save.said(answer) : s.atOnce ? ADDED : SENT); }, (err: StoreError) => {
       busy = false;
       release();
       u.showErrors(form, [err.code === 'branch_closed' ? { id: '', msg: BRANCH_CLOSED } : now.refused ? now.refused(err) : { id: '', msg: err.message || 'It could not be sent. Try again.' }]);
@@ -223,6 +228,45 @@ function sourceRowsOf(s: Suggestion | undefined): { html: string; wire(): { read
   };
 }
 const nameOf = (id: string | null): string => (id && st.P[id] ? st.P[id].name : 'someone');
+
+/* ================= a search that found nothing ================= */
+const RESULTS: readonly (readonly [string, string])[] = [['nothing', 'Nothing'], ['nothing new', 'Only what the record has already']];
+const COVERED: readonly (readonly [string, string])[] = [['', 'I do not remember'], ['every result', 'I read every result'], ['first page', 'I read the first page of results'], ['gap in the collection', 'The collection has a gap for those years']];
+const SOUGHT: readonly (readonly [string, string])[] = [['', 'Anything about them'], ['parents', 'Their parents'], ['birth', 'Their birth'], ['marriage', 'A marriage'], ['death', 'Their death'], ['burial', 'Where they are buried'], ['children', 'Their children'], ['home', 'Where they lived'], ['work', 'Their work'], ['service', 'Military service'], ['journey', 'A journey'], ['name', 'Their name']];
+/* the day where the reader is, as a date field writes it */
+const dayHere = (): string => { const d = new Date(), two = (n: number): string => String(n).padStart(2, '0'); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()); };
+export function searchDialog(o: SendOptions & { personId: string }): void {
+  openDialog({
+    title: 'I looked and found nothing', o, atOnce: true, wait: both([o.personId]),
+    save: { ok: 'Save', busy: 'Saving…', said: (answer) => { const a = answer as { before?: unknown; search?: { times?: number } } | null; return a && a.before && a.search ? 'That search was on record already. It now counts ' + a.search.times + ' times.' : 'Saved. Nobody has to look there again.'; } },
+    html: () => '<p class="pe-q">Where did you look for <b>' + esc(nameOf(o.personId)) + '</b>? If you did find something, add it to the page instead, with where it comes from.</p>' +
+      field({ id: 'sd-l-where', label: 'Where you looked', required: true, hint: 'The archive, the site or the index: “Tarrow County marriage index, 1840 to 1870”.', attrs: ' maxlength="200" autocomplete="off"' }) +
+      field({ id: 'sd-l-terms', label: 'What you looked for', required: true, textarea: true, rows: 2, hint: 'The names and spellings, years and places you tried.', attrs: ' maxlength="400"' }) +
+      field({ id: 'sd-l-result', label: 'What was there', options: RESULTS, value: 'nothing' }) +
+      field({ id: 'sd-l-for', label: 'What you hoped to find', options: SOUGHT, value: '' }) +
+      field({ id: 'sd-l-far', label: 'How far you looked', options: COVERED, value: '' }) +
+      field({ id: 'sd-l-day', label: 'When', type: 'date', value: dayHere(), attrs: ' max="' + dayHere() + '"' }) +
+      field({ id: 'sd-l-url', label: 'Its web address', optional: true, type: 'url', attrs: ' maxlength="500" autocomplete="off" inputmode="url"' }) +
+      field({ id: 'sd-l-note', label: 'What the search could not cover', optional: true, attrs: ' maxlength="300" autocomplete="off"' }),
+    wire: (form) => ({
+      send() {
+        const errs: FormError[] = [], where = plainIn('sd-l-where', 'Where you looked', 200, errs), terms = plainIn('sd-l-terms', 'What you looked for', 400, errs), note = plainIn('sd-l-note', 'This', 300, errs), url = val('sd-l-url'), date = val('sd-l-day');
+        if (where.length < 2) errs.push({ id: 'sd-l-where', msg: 'Say where you looked: the archive, the site or the index.' });
+        if (terms.length < 2) errs.push({ id: 'sd-l-terms', msg: 'Say what you looked for: the names, years and places you tried.' });
+        if (url && !/^https?:\/\/\S+$/i.test(url)) errs.push({ id: 'sd-l-url', msg: 'Give the whole address, beginning with https://, or leave it empty.' });
+        if (date && date > dayHere()) errs.push({ id: 'sd-l-day', msg: 'The day you looked cannot be in the future.' });
+        if (u.showErrors(form, errs)) return null;
+        const body: SearchInput = { where, terms, result: val('sd-l-result') };
+        if (url) body.url = url;
+        if (date) body.date = date;
+        if (note) body.note = note;
+        if (val('sd-l-far')) body.coverage = val('sd-l-far');
+        if (val('sd-l-for')) body.questions = [val('sd-l-for')];
+        return api<unknown>('POST', '/api/people/' + enc(o.personId) + '/searches', body);
+      },
+    }),
+  });
+}
 
 /* ================= a journey ================= */
 export function journeyDialog(o: SendOptions): void {

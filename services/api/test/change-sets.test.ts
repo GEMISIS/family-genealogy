@@ -130,7 +130,7 @@ describe('sending a set', () => {
         fields({ born: { d: '4 May 1950' } }, { sources: [register] }),
         fields({ shoeSize: 9 }),
         { op: { op: 'life-edit', id: 'no-such-line', item: { type: 'home', place: 'Harwell' } }, sources: [register] },
-        fields({ died: { d: '2015' } }, { sources: [register] }),
+        fields({ living: false }, { sources: [register] }),
         fields({ evidence: 'The register names his parents.' }, { sources: [] }),
         fields({ born: { d: '5 May 1950' } }, { sources: [register] }),
         fields({ wall: 'x' }, { sources: [{ kind: 'existing', n: 999 }] }),

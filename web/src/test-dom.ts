@@ -2,7 +2,7 @@
    the app writes its pages as HTML and finds what it wrote by id or by a plain selector, and that is what is here. No
    layout, no styles, no scripts. It is no part of the app: nothing but a test imports it.
 
-   Elements are looked for by tag, #id, .class, [attribute], [attribute="value"] and :scope, alone or together, one inside
+   Elements are looked for by tag, #id, .class, [attribute], [attribute="value"], :not([attribute="value"]) and :scope, alone or together, one inside
    another ("a b", "a > b"), and in lists ("a, b"). Anything else throws, so that a test never passes on a selector
    that was not understood. */
 
@@ -123,6 +123,15 @@ export class El {
   scrollIntoView(): void { /* there is nothing to scroll */ }
   getBoundingClientRect(): { top: number; left: number; width: number; height: number } { return { top: 0, left: 0, width: 0, height: 0 }; }
   showModal(): void { this.setAttribute('open', ''); }
+  get open(): boolean { return this.hasAttribute('open'); }
+  close(): void { if (!this.open) return; this.removeAttribute('open'); this.fire('close'); }
+  /** At the end of what is inside, which is all the app's dialogs ask for. */
+  insertAdjacentHTML(where: string, html: string): void {
+    if (where !== 'beforeend') throw new Error('This page does not write ' + where + '.');
+    const t = new El('template');
+    read(html, t);
+    this.appendChild(t);
+  }
 }
 
 function read(html: string, into: El): void {
@@ -144,19 +153,20 @@ function read(html: string, into: El): void {
   }
 }
 
-const PART = /^(?:([a-z][\w-]*|\*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="?([^"\]]*)"?)?\]|(:scope))/i;
+const PART = /^(?:([a-z][\w-]*|\*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="?([^"\]]*)"?)?\]|(:scope)|:not\(\[([\w-]+)="?([^"\]]*)"?\]\))/i;
 function fitsOne(e: El, simple: string, scope: El | null): boolean {
   let rest = simple;
   while (rest) {
     const m = PART.exec(rest);
     if (!m) throw new Error('This page does not know the selector ' + simple);
     rest = rest.slice(m[0].length);
-    const [, tag, id, cls, attr, value, itself] = m;
+    const [, tag, id, cls, attr, value, itself, not, but] = m;
     if (tag && tag !== '*' && e.tag !== tag.toLowerCase()) return false;
     if (id && e.id !== id) return false;
     if (cls && !e.classList.contains(cls)) return false;
     if (attr && (value === undefined ? !e.hasAttribute(attr) : e.getAttribute(attr) !== value)) return false;
     if (itself && e !== scope) return false;
+    if (not && e.getAttribute(not) === but) return false;
   }
   return true;
 }
@@ -218,7 +228,7 @@ export const page: Page = {
     const names: Record<string, unknown> = {
       /* (what the build puts in: web/build.ts) */ __FH_DEV__: false, __FH_BUILD__: 'test',
       FH, document, location: at, localStorage: storage, sessionStorage: storage, Element: El, HTMLElement: El, HTMLButtonElement: Button, HTMLInputElement: Input, HTMLSelectElement: Select, HTMLTextAreaElement: TextArea, HTMLFormElement: Form, HTMLDialogElement: Dialog, HTMLProgressElement: Progress, HTMLImageElement: Image, HTMLAnchorElement: Anchor,
-      history: { state: null, replaceState: quiet, pushState: quiet }, addEventListener: quiet, removeEventListener: quiet, scrollTo: quiet, matchMedia: () => ({ matches: false, addEventListener: quiet }),
+      history: { state: null, replaceState: quiet, pushState: quiet, back: quiet }, addEventListener: quiet, removeEventListener: quiet, scrollTo: quiet, matchMedia: () => ({ matches: false, addEventListener: quiet }),
       requestAnimationFrame: (fn: () => void) => setTimeout(fn, 0), MutationObserver: class { observe(): void { /* nothing is watched */ } disconnect(): void { /* nor here */ } }, window: globalThis,
     };
     /* (some of these are names of Node's own, which do not take an assignment) */

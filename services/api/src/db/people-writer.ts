@@ -16,6 +16,7 @@ import { selectIn } from './sync';
 import type { NamePartsIn } from './name-parts';
 import { derivedBirthOf, nextParts } from './name-parts';
 import { foldTextMarks, reconcileTexts, sameTexts } from './narrative';
+import { holdsSearches } from './searches';
 import { marksOf, nextMarks } from './site-fields';
 import { loadPeopleFull } from './tree-store';
 import type { Queryable, Row } from './types';
@@ -415,6 +416,7 @@ export async function planDeletePerson(q: Queryable, plan: Plan, id: string): Pr
   run('DELETE FROM fh.journey_person WHERE person_id = $1', counts.journeys);
   run('UPDATE fh.account SET start_person_id = NULL WHERE start_person_id = $1', 1);
   run('DELETE FROM fh.hidden_field WHERE person_id = $1', 1);
+  if (await holdsSearches(q)) run('DELETE FROM fh.record_search WHERE person_id = $1', 1);
   run('DELETE FROM fh.invite WHERE person_id = $1', counts.invites);
   run('UPDATE fh.person SET relation_via_id = NULL WHERE relation_via_id = $1', 1);
   // a step-parent the research has by a marriage to them is one no more; one recorded on the site stays, without the marriage

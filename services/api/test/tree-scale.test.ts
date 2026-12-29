@@ -156,6 +156,7 @@ describe('an assistant\'s questions about 50,000 closely related people', () => 
     tree: { get: async () => snap },
     db: { query: async (sql: string) => (read.push(sql), []) },
     actions: { list: async () => ({ actions: [] }) },
+    searches: { counts: async () => new Map() },
     log() {},
     research: { open: async () => ({ branches }), scope: async (id: string) => researchScope(snap.index, branches, id) },
   };

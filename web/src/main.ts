@@ -12,6 +12,7 @@ import './views.ts';
 import './service.ts';
 import './actions.ts';
 import './walls.ts';
+import './searches.ts';
 import './places.ts';
 import './propose.ts';
 import './account.ts';

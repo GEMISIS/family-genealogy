@@ -48,8 +48,10 @@ const TOOL_NAMES = [
   'list_walls',
   'get_wall',
   'report_recheck',
+  'report_search',
+  'list_weak_points',
 ];
-const WRITE_TOOLS = ['update_person', 'add_person', 'propose_story', 'update_story', 'pitch_story', 'propose_journey', 'take_action', 'report_action', 'report_recheck'];
+const WRITE_TOOLS = ['update_person', 'add_person', 'propose_story', 'update_story', 'pitch_story', 'propose_journey', 'take_action', 'report_action', 'report_recheck', 'report_search'];
 const CHALLENGE = `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mcp"`;
 
 interface World {

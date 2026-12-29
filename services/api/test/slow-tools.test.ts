@@ -64,6 +64,7 @@ const GOOD = (version: string): Record<string, Record<string, unknown>> => ({
   propose_journey: { journey: { title: 'To York', kind: 'migration', from: 'Leeds', to: 'York', people: [{ id: 'gus' }] }, summary: 'Gus moves to York', sources: agentSources },
   take_action: { id: 'act-retry-page' },
   report_action: { id: 'act-retry-page', answers: ['x'], sources: agentSources },
+  report_search: { personId: 'gus', where: 'Tarrow register', terms: 'Alder', result: 'nothing' },
   report_recheck: { id: 'abe', result: 'Nothing found', sources: agentSources },
   get_story: { slug: 'the-alders' },
   decide_review: { decisions: [{ id: 'nothing', decision: 'keep' }] },
@@ -130,7 +131,7 @@ describe('what an assistant sends', () => {
         if (ms > limit) slow.push(`${what}: ${Math.round(ms)} ms`);
       }
       // (what was taken does not stand in the way of the next)
-      if (!tool.readOnly && !said) for (const table of ['suggestion_source', 'suggestion', 'change_set']) await t.db.execute(`DELETE FROM fh.${table}`).catch(() => 0);
+      if (!tool.readOnly && !said) for (const table of ['suggestion_source', 'suggestion', 'change_set', 'record_search']) await t.db.execute(`DELETE FROM fh.${table}`).catch(() => 0);
       return said;
     };
     let tried = 0;
