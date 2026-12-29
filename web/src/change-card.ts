@@ -60,7 +60,7 @@ export function sourcesHtml(item: ProfileChangeItem, folded?: boolean): string {
   if (all.length && !lines.length) return '';
   /* a picture from the web says where it was found: that is its source */
   if (!lines.length && lifeChangePicture(item) && !!item.after && typeof item.after === 'object' && 'page' in item.after) return '';
-  if (!lines.length) return item.state === 'waiting' && !item.removal && !/remov|taken/i.test(item.summary) ? '<p class="note">No source was given.</p>' : '';
+  if (!lines.length) return item.state === 'waiting' && !item.removal && !lifeChangePicture(item) && !/remov|taken/i.test(item.summary) ? '<p class="note">No source was given.</p>' : '';
   const list = '<ul>' + lines.map((l) => {
     const url = u.safeUrl(l.url);
     /* the title is the sender's own label: the address says where it really goes */

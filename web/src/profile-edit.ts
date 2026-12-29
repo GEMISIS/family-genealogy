@@ -580,7 +580,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       /* ADD-A-PICTURE SLOT: adding a new picture from this dialog goes into `#pe-addpic`, under the chooser
          (profile-life-edit.ts fills it, `headerPicture`) */
       const picture = '<div class="pe-picture">' + choose + '<div id="pe-addpic" data-slot="add-picture"></div></div>';
-      const pictureFirst = ((own() || admin()) && pics.length > 0) || open.back === 'pe-pen-avatar';
+      const pictureFirst = ((own() || admin() || direct()) && pics.length > 0) || open.back === 'pe-pen-avatar';
       /* the middle names and those at birth are worth a second look where nobody has said them: they were worked out from the name */
       const read = (x: typeof h.middle): string => (x && x.value && x.reading === 'derived' ? '<span class="pe-read">Worked out from the name. Correct it if it is wrong.</span>' : '');
       const married = h.sex.value === 'M' ? '' : 'If a maiden name became a middle name, put it here, and the middle name from birth below.';
@@ -613,7 +613,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     }
     const P0 = P;
     if (k === 'died') {
-      const d = P0.died.value || {}, report = !!P0.died.report || (isLiving(P0) && !admin());
+      const d = P0.died.value || {}, report = !!P0.died.report || (isLiving(P0) && !admin() && !direct());
       return formOpen((report ? '<p class="pe-report">This goes to the administrators only. ' + esc(first()) + ' is not told.</p>' : '') +
         dateField('pe-dd', 'Date of death', false, dateIn(d.d || ''), { sure: true }) +
         placeField('pe-dp', 'Place of death', { value: d.p || '', cc: d.cc, rg: d.rg }) +
@@ -1010,7 +1010,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const can = (k: string): boolean => { const x = f(k); return !!x && !!x.form && x.editable(P0, w); };
     if (can('names')) items.push(['names', 'Another name: married, a nickname, another spelling']);
     if (can('born') && !f('born')!.has(P0)) items.unshift(['born', 'Date and place of birth']);
-    if (can('died') && !f('died')!.has(P0)) items.push(['died', isLiving(P0) ? 'Report that ' + first() + ' has died' : 'Date and place of death']);
+    if (can('died') && !f('died')!.has(P0)) items.push(['died', isLiving(P0) ? (direct() || admin() ? 'Say that ' : 'Report that ') + first() + ' has died' : 'Date and place of death']);
     if (can('buried') && !f('buried')!.has(P0)) items.push(['buried', 'Where they are buried']);
     if (can('about') && !f('about')!.has(P0)) items.push(['about', 'A few lines in your own words']);
     TEXT_FIELDS.forEach((k) => { if (w.admin && can('text:' + k) && !textOf(P0, k)) items.push(['text:' + k, cap(TEXT_WORDS[k])]); });

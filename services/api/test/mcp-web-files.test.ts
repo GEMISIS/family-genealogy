@@ -105,11 +105,11 @@ describe('a picture for a page', () => {
     const before = await left(w);
     const { error } = await tool(w, w.member, 'update_person', send([
       add({ url: undefined }), add({ url: 'http://files.example.org/a.jpg' }), add({ url: 'https://169.254.169.254/latest/meta-data/' }), add({ url: 'https://sam:pw@files.example.org/a.jpg' }),
-      add({ page: undefined }), add({ credit: ' ' }), add({ caption: undefined }), add({ place: '12 Hill Street' }), add({ people: ['ghost'] }), add({ people: ['hal'] }), add({ asPortrait: true }),
+      add({ page: undefined }), add({ credit: ' ' }), add({ caption: undefined }), add({ place: '12 Hill Street' }), add({ people: ['ghost'] }), add({ people: ['hal'] }),
       { ...home, pictures: [picture({ ref: 'x' })] },
     ], { records: [{ type: 'occupation', title: 'Beekeeper', scans: [{ url: DEED }] }] }));
     const line = (at: string) => error.split('\n').find((l) => l.startsWith(`- ${at} `)) ?? '';
-    for (const [i, words] of ['"url" is required', 'has to be a whole https address', 'not on the public internet', 'without a user name or password', '"page" is required', '"credit" is required', '"caption" is required', 'not a street address', 'not in the tree', 'branch_closed', 'profile picture is chosen by', 'picture-add'].entries()) expect(line(`changes[${i}]`), String(i)).toContain(words);
+    for (const [i, words] of ['"url" is required', 'has to be a whole https address', 'not on the public internet', 'without a user name or password', '"page" is required', '"credit" is required', '"caption" is required', 'not a street address', 'not in the tree', 'branch_closed', 'picture-add'].entries()) expect(line(`changes[${i}]`), String(i)).toContain(words);
     expect(line('records[0]')).toContain('"description" is required');
     expect(w.t.web.asked).toEqual([]);
     expect(await left(w)).toEqual(before);

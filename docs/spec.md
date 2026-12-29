@@ -171,15 +171,15 @@ push ([research-files.md](research-files.md#before-you-push)).
 - `infra/config.json`: `{ "awsProfile": "default", "account": "…", "region": "us-east-1",
   "domainName": "family.example.org", "hostedZoneName": "family.example.org",
   "siteTitle": "Family history", "siteShortName": "", "emailFrom": "", "emailViaSes": false, "dbRecoveryDays": 7, "budgetUsd": 10,
-  "alertEmail": "", "webFirewall": true, "selfContributions": "approve-first", "offline": false }`.
+  "alertEmail": "", "webFirewall": true, "memberChanges": "at-once", "offline": false }`.
   `apiMaxConcurrency` (optional, not set by default; 10 to 1000) is the api function's reserved concurrency.
   `webFirewall` (default `true`) puts the web firewall in front of the distribution ("Sessions and security model").
   `emailFrom` (default `no-reply@<domainName>`; its domain must be inside the hosted zone) is the sender of the
   pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
   sign-in codes and emailed invitations on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
-  the hosted zone. `selfContributions` says whether what a member adds about themselves is shown to the family
-  at once (`publish-then-review`) or after an administrator's approval (`approve-first`); a picture waits for that
-  approval in either mode. **There is no
+  the hosted zone. `memberChanges` says what becomes of a change a member makes by hand: `at-once` (the default) or
+  `approve-first`, the rules from before 28 Dec 2026 ("By hand, and through an assistant"). It took the place of
+  `selfContributions`, which is no longer read: a configuration that still has it gets the default. **There is no
   `adminEmails` and no email address of a person anywhere in the configuration**: the first administrator is made
   in the user pool (docs/deploy.md, "Become the first admin"). `offline: true` (or env
   `CI=true`) skips the Route 53 lookup so CI can synthesize without AWS credentials; such a template
@@ -240,8 +240,8 @@ assistant sends counts as its member's own. An administrator's own changes to a 
 
 | What | A day | Beside that | Where |
 |---|---|---|---|
-| Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story where the site shows them at once | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
-| Changes sent about other people's pages, family links and new people included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
+| Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
+| Changes to other people's pages, at once or sent: family links, new people, names on pictures, stories, journeys and records included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
 | Agreeing to changes others sent (turning one down is not counted) | 200 | | `ANSWERS_PER_DAY` |
 | Sets of changes | 30 | 10 waiting; 40 changes and 20 records each | `SETS_PER_DAY`, `MAX_SETS_WAITING` |
 | Files: uploads, and pictures and scans an assistant names by address | 30 | 15 MB each; 4 a call by address; 10 with one suggestion | `UPLOADS_PER_DAY` |
@@ -382,7 +382,7 @@ Auth
 - `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
 - `POST /api/me/sign-out-everywhere` `{assistants?: boolean}` → `{ok:true}` and the session cookies cleared: ends every browser session of the account on every device, this one included, and (unless `assistants` is `false`) every connected assistant and personal token. See "Signing out everywhere" below
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
-- `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
+- `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin?: boolean, changes?: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
 - `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin, to}]`: the assistants (OAuth apps) the
   account has connected, newest first, exactly what the server-rendered Connected apps page
   (`/oauth/connections`) lists. `id` is the authorization's id (not a secret); `name` what the app calls
@@ -401,7 +401,7 @@ Auth
   completes a new connection. One that was ever used or renewed is never removed this way. Never a token, a
   client id or a client secret. `DELETE /api/me/connections/{id}` → `{ok: true}` disconnects it as the
   page's Remove does: every token of that authorization stops working at once. An id that is not one of
-  the caller's own authorizations is `404 not_found`. `PATCH /api/me/connections/{id}` `{admin: boolean}` gives this
+  the caller's own authorizations is `404 not_found`. `PATCH /api/me/connections/{id}` `{admin?: boolean, changes?: boolean}` gives this
   one assistant the administrator right or takes it away, without connecting it again. The usual CSRF rule of `/api` writes applies.
 
 Tree
@@ -775,7 +775,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   (precomputed child map and search strings; no per-request full scans beyond a linear filter).
 - `core/snapshot.ts` — the record as the API serves it, loaded from SQL and kept in memory until the one-row
   tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
-  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
+  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?") with `core/joining.ts`, `core/joined.ts` and `core/join.ts` (somebody who adds themselves through a relative) and `core/own-details.ts` (what they say of themselves, on their page),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
   `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts`, `core/unseen.ts` and `core/hidden-changes.ts` with
   `db/hidden.ts` (what hiding covers, and removing for good), `core/life.ts`, `core/times.ts`,
@@ -888,7 +888,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     - The read-only build reads the whole line from its files before the first drawing.
   - Home (`src/views.ts`) asks for `GET /api/home` and nothing else of the record. The numbers are the answer's. The tree
     is grown from its people: the confirmed line is walked over them (`confirmedAncestors`; in a record that grew on the site,
-    where everyone stands on somebody's word, whoever is graded `probable` is on it too: `sureOf`), six generations at most, and
+    where everyone stands on somebody's word, whoever is graded `probable` is on it too, and in any record somebody who added themselves and waits to be confirmed, marked: `sureOf`), six generations at most, and
     the Ahnentafel numbers in `line` beyond those are only counted, at the twig they lead to ("12 more confirmed ancestors
     beyond"). Only where the answer says it is `truncated` are more descendants asked for, a generation at a time. The
     read-only build answers the same from its files.
@@ -1122,7 +1122,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
 
 | Function | Entry file (export `handler`) | Environment |
 |---|---|---|
-| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`), `EDGE_KEY` (what CloudFront sends in `x-fh-edge`: its word on a viewer's address is then believed; without it viewers count as the CloudFront address they came through) |
+| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `MEMBER_CHANGES` (`at-once`, the default, or `approve-first`), `EDGE_KEY` (what CloudFront sends in `x-fh-edge`: its word on a viewer's address is then believed; without it viewers count as the CloudFront address they came through) |
 | image | `services/api/src/imageHandler.ts` | `DATA_BUCKET` |
 | copy | `services/api/src/copyHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_copier`), `ARCHIVE_BUCKET` |
 | export | `services/api/src/exportHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_export`), `EXPORT_BUCKET`, `EXPORT_PREFIX` |
@@ -2267,14 +2267,15 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   and its expiry, and the page that makes one says so. The administrators get one notice (`identity-self-confirmed`; nothing is
   emailed), and what was said is kept as an `fh.identity_request` (`details.claim`, status `approved`, `decided_by` the account
   itself). A person who has an account cannot be claimed (`409 person_taken`, without saying whose it is), nor one who is hidden.
-- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`). Everything they add or
-  change about that person waits for an administrator, in every `selfContributions` mode: homes, events and pictures from My story, and
-  every change to the page. They cannot suggest changes to anybody else's page or add people (`403 link_unconfirmed`), nobody
-  asks them to agree to a change, and their consent to research opens no branch. They read the record as any member does, and may
-  send share links, connect an assistant, and send findings, stories and picture tags, all of which wait as every member's do.
+- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`; the owner, 28 Dec 2026: "Own page only,
+  hide the edit button from them until approved"). They change their own page by hand, at once: facts, names, homes, events, work, life story,
+  pictures, portrait. Nobody else's page, no family link, no new person, no name on a picture, no story, journey or record of others: `403
+  link_unconfirmed`, and the web app draws no control for it. Nobody asks them to agree to a change, and their consent to research opens no
+  branch. They read the record as any member does, and may send share links, connect an assistant (held to their own page as they are), and write
+  words to an administrator.
 - **What an administrator says of them**, on the Identity page, which lists each with who they say they are and how much they
   have added (`POST /api/admin/users/{sub}/link`, "Accounts" below):
-  - *"Yes, that is them"*: the link is `confirmed`. What they added stays in the contributions queue.
+  - *"Yes, that is them"*: the link is `confirmed`. What they added stays, and from then on they change any page.
   - *"They are someone else"*, in the tree or added to it as a new person: the link moves, and everything they added that no
     administrator has approved (what was turned down included) moves with it in the same transaction and waits there. What was approved stays on the
     first person's page, as do changes to that page they had asked for; the answer counts both (`left`). Put on somebody already in the
@@ -2284,6 +2285,66 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
     they are told that they were not matched with that entry, and asked how they are related. Unlinking such an account on the Accounts page is the same.
   The steps of the setup they had done, and their answer about research, stay theirs each time. Of two such answers at once one holds: the other is
   `409 link_changed` or `409 already_decided`. Tests: `test/claims.test.ts`.
+- **What they say about themselves reaches their page** (`core/own-details.ts`), at once, as their own change: when an account links itself to
+  somebody who is in the record (a claim, or one made earlier that opens), in the same transaction, from what they looked for themselves with; and
+  whenever a linked member saves their names (`PATCH /api/me`: "Your details" of the setup, and the account page). It is written by the page editor's planner
+  (`planProfileChange`, on "I know this myself"), so it is cited to their family statement, is in the change log under their account
+  (reason "What they said about themselves on signing up"), and can be undone there.
+  - *Surname.* One that differs from the page's becomes the surname. The page's becomes the surname at birth where none is on record, with its middle
+    names; one on record stays, unless they gave another. Who looked for themselves under the name the tree has, and has another family
+    name on their account (with the same first name), goes by that one.
+  - *First name.* It fills an empty one or an initial. Another spelling becomes theirs, and the name as it was is kept as "also known as". A short form, or another
+    name altogether, is only added as "also known as". Middle names are added where there are none, and never taken out.
+  - *Date of birth* (a claim's). It fills an empty one and completes a year. In place of another date, that one is kept beside it as a rival value
+    (`alternate_fact`), as a year is that is completed. A bare year changes nothing about a date of that year.
+  - The parent's name of the search is written nowhere. What the editor refuses (a hidden field, a name past its length) is left out, and never stands in the way.
+  - *"Not them"*, *"They are someone else"* and unlinking put the page back in the same transaction, sources of the name and the date
+    included, and the log shows both. What somebody else has changed since stays as they left it. A confirmed link keeps it all.
+  Everything else they changed by hand on that page since the account was linked to it is taken back in the same transaction too (the change-log entries
+  marked `detail.member`, newest first, at most 300), except where somebody else has changed it since; what they had added in My story is
+  theirs again, unseen. Tests: `test/hand.test.ts`, `test/own-details.test.ts`, whose last one walks a whole
+  sign-up and says who sees what.
+- **Whoever is not in the tree adds themselves, through a relative who is** (`core/joining.ts`; rule (c) of `core/setup.ts`), and is in at
+  once like a claimant. An account does it once, ever.
+  - *The relative.* They say what that person is to them (`parent`; `spouse`: a husband, wife or partner; `grandparent`;
+    `uncle-aunt`) and give a first name and a surname; a year of birth and a parent's name are optional, and rank. At most three
+    cards: name, years of birth and death, the parents' names. The dead and those with an account are found; a child, somebody hidden,
+    and somebody born too long ago to be that to anyone living are not. A name counts as in the search for oneself (close is
+    enough), with every other name on record and the surname of a husband or wife. 6 searches a day, of their own. The handles are of
+    this search alone: `claim` does not take one, and this does not take one of `claim`'s.
+  - *The parent in between*, for a grandparent (their children) and an uncle or aunt (their brothers and sisters, and those of their
+    husband or wife): chosen from the list, or named when not listed, and then made with them, as a child of the
+    grandparent, or of the parents of the uncle, the aunt or the one they married (whose brother or sister it is, they say).
+    One who is named and is on the list under that very name is that one.
+  - *Not placed.* When that uncle's or aunt's parents are not in the record there is nothing to tie a new parent to. Nobody is
+    invented: the newcomer is made, tied to nobody, and let in, and the Identity page says whose niece or nephew they are and what their parent is
+    called.
+  - *Somebody of the same name* who is living and no child, or a would-be brother, sister or partner of the relative with nearly the same first name,
+    is put to them first: "Is one of these you?" is the claim above. "No, I am someone else" goes on, and the Identity page names whoever has that very name.
+  - *One transaction* makes the person (and the parent), their links or partnership, links the account (`self-confirmed`, settled),
+    answers a request of theirs that waits, puts what they had added meanwhile on the person, and keeps what they said in an answered
+    `fh.identity_request` (`details.claim`, `details.join`: `core/join.ts`). One notice (`identity-self-confirmed`, `added: true`).
+    If any of it fails there is nothing of it.
+  - *Seen, and marked.* They are in the record for everybody from then on, shown as any living person is, graded `probable` with
+    the evidence "Added by themselves when they joined."; so are the parent they named, the links and the partnership. A mark of its own says that nobody has
+    confirmed them: a page of `fh.document` (kind `unconfirmed`, under the person's id; no migration), which the loader (`db/tree-store.ts`) reads. What is served then
+    has `unconfirmed`: `"self"` on them, `"named"` on that parent, `true` on both sides' entry in `unions`. It stays when the account is removed, and is shown no more once an
+    administrator has confirmed the account or given the person another grade on their page. The app says it wherever a person's grade is shown ("Added themselves · not yet confirmed", "Named by a new member · not yet
+    confirmed": the profile, the People list, a card in the tree), under the name on every chip in a page's Family part, and on Home's tree, which draws
+    them in every record though they are `probable` (`sureOf`). An assistant reads it as `unconfirmed`, in a sentence.
+  - *What they may do* is what a claimant may, below. Naming a relative gives nothing over that relative's page: no change, no approval, no consent.
+  - *What an administrator says*, on the Identity page, each all or nothing: *"Yes, that is them"* confirms the link, and the mark goes, from the parent they came through
+    as well: whatever came with them and is still `probable` is `confirmed`. *"They are someone else"*, somebody in the tree: the account moves there with all
+    it has added, approved or not, to wait there; what others tied to the entry (pictures, children, a marriage) goes to that person too; the entry goes for
+    good, and the parent named with it, unless anybody else hangs on that one or an administrator has graded it since. Nothing they had said of themselves is written on the
+    person. *"Not them"*: the entry goes in the same way, everything they entered is theirs again on a provisional person, and they wait with
+    a request (`details.notThem.added: {relation, relative}`): told that they could not be placed there, and asked how they are related.
+    The connection may be corrected on their page like any other before or after; what an administrator put there keeps its grade.
+    An entry another person was merged into is not theirs alone any more: it has no mark and is never taken out. An assistant does not
+    unlink such an account (`403 needs_person`), for that takes a person out of the record.
+  - Whoever can name nobody writes to the administrators in words (`request`), and may still add themselves while that waits. An
+    account an administrator has said no to has that note only. An administrator without a person adds themselves without a relative (`add`).
+  Tests: `test/joining.test.ts`, `test/hidden.test.ts`; the pages: `web/src/setup-join.test.ts`.
 - **A claim that waits though its account may link itself** (from when a group link's did) is carried out by `GET /api/setup`, which the
   page asks for on every visit and at "Check again": linked as above, with all they had added, the request answered by the member
   themselves, and its notice replaced. If the person has an account by then, or is not in the record, the request is closed by the
@@ -2299,8 +2360,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   `/api/me/story/events` and `/api/me/story/pictures`, `GET /api/story/pictures/{id}/file` (its own pictures only) and
   `POST /api/uploads` (JPEG and PNG only; the image function looks at the first bytes too, and opens nothing else for such an account). Its names
   count as changes of the day (`429 too_many_changes`). Nobody can be named in its pictures (`403 identity_required`), whether or not they are in the record.
-  *Linked*, by whatever way, all of it goes to that person in the same transaction, contributor and origin kept, and waits there (`review = 'pending'` whatever
-  `selfContributions` says): from then on it is an ordinary contribution, in the queue, the log and the notices; the provisional row is gone, and the steps they did stay
+  *Linked*, by whatever way, all of it goes to that person in the same transaction, contributor and origin kept, and waits there (`review = 'pending'`: it was sent before anybody could say whose it is): from then on it is an ordinary contribution, in the queue, the log and the notices; the provisional row is gone, and the steps they did stay
   done. An entry sent at that very moment answers `409 decided_meanwhile`, a request `409 already_linked`; no request is left waiting on a linked account. *"Not them"* declines the claim and in the same transaction sends a request of the other
   kind with what they had typed (`details.notThem: {name, note}`), so nothing is lost and the member is asked how they
   are related; the administrator then adds them as a new person (settled at once), links them to somebody else ("Is this you?";
@@ -2508,7 +2568,7 @@ section is the detail. `docs/database.md` describes every table and query.
   an approved suggestion changed still carry `overlay: true`).
 - **Functions**: `api` (`src/handler.ts`; env `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET`, `DSQL_ENDPOINT`,
   `DSQL_DB_ROLE=fh_api`, `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN`, `SITE_TITLE`, `SITE_SHORT_NAME` (only when the configuration gives one), `EMAIL_CODES`,
-  `SELF_CONTRIBUTIONS`, `IMAGE_FUNCTION`, `COPY_FUNCTION`), `export` (`src/exportHandler.ts`; `DSQL_ENDPOINT`,
+  `MEMBER_CHANGES`, `IMAGE_FUNCTION`, `COPY_FUNCTION`), `export` (`src/exportHandler.ts`; `DSQL_ENDPOINT`,
   `DSQL_DB_ROLE=fh_export`, `EXPORT_BUCKET`, `EXPORT_PREFIX`; nightly by EventBridge), `image`
   (`src/imageHandler.ts`; `DATA_BUCKET`; invoked by `api` only), `copy` (`src/copyHandler.ts`; `DSQL_ENDPOINT`,
   `DSQL_DB_ROLE=fh_copier`, `ARCHIVE_BUCKET`; invoked by `api` and four times a day). IAM: `dsql:DbConnect` on the cluster for
@@ -2593,7 +2653,7 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions, root?: true}` (`root`: the tree is built around them, "Research scope and consent"). `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?, added?, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `approvalFirst` and `askOnly`, together: an administrator has said no to them; `addSelf`, for an
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, added?, mayJoin?: true, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `mayJoin`, also with `waiting`: they may add themselves through a relative; `approvalFirst` and `askOnly`, together: an administrator has said no to them; `addSelf`, for an
   administrator: they may add themselves; `first` while the record has nobody in it, when there is nothing to search),
   `{mode: "waiting", request: {id, status, kind, note, created, decidedAt, details}, added: {homes, events, pictures}}` (a request is with the admins, and
   `state` and `steps` go on through the later steps with `settled: false`; `added`: how much is kept for them, also with `find` after a request was declined;
@@ -2616,6 +2676,18 @@ section is the detail. `docs/database.md` describes every table and query.
   `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
   account. Ask an administrator."), `409 already_linked`.
+- `POST /api/setup/relative/search` `{relation: "parent"|"spouse"|"grandparent"|"uncle-aunt", name, born?, parentName?}` →
+  `{candidates: [{ref, name, birthYear, deathYear, died, parents: [names]}], more, attemptsLeft}`: at most 3 (`more`: there are others). `400 invalid_input`
+  without a first name and a surname, `429 too_many_attempts` after 6 a day, `409 already_linked`, `403 ask_administrator` for an account an
+  administrator has said no to or that has added itself before; those two from the next two routes as well. Logged as the relation and counts. `ref` is an opaque
+  handle: 15 minutes, this account, once, and for the next route only.
+- `POST /api/setup/relative/choose` `{ref}` → `{choice, relation, relative, parents: [{ref, name, birthYear, deathYear, of}], sides: [{ref, name}]}`: `parents`, who may be the
+  parent in between, and `of`, through whom; `sides`, with an uncle or aunt, they and whoever they married. Kept for an hour. `400 invalid_choice`.
+- `POST /api/setup/relative/join` `{choice, name, born?, birthSurname?, sex?: "F"|"M", parent?: {ref} | {name, sex?, living?: true, side?}, allowDuplicate?: true}` → the status, settled,
+  `linkStatus: "pending"`. `400 parent_needed` (with a grandparent, an uncle or an aunt), `400 impossible_years` (the parent's or grandparent's years rule
+  theirs out, in words), `400 invalid_choice`, `409 namesake_exists {candidates: [{ref, name, birthYear, parents}]}` (`ref` for `claim`), `409 conflict` (nothing was
+  done), `429` after 10 tries a day.
+  (All three are under `/api/setup/`, which is what the router opens to an account that is not settled.)
 - An account has one request or claim with the administrators at a time (`409 already_requested`, also of many sent
   at once: a short-lived `IDREQUEST#<sub>`/`META` lets one through) and sends at most 5 a day (`429 too_many_attempts`).
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
@@ -2667,7 +2739,7 @@ section is the detail. `docs/database.md` describes every table and query.
   birth, baptism, work, military, migration, marriage, other. A residence needs `place`; anything else a
   sentence or a place. `place` is a town: `400 street_address` for anything that reads like a street address.
   `PATCH /api/me/story/events/{id}` (the same fields) → `{event, waiting}`; `DELETE …/{id}` → `{ok: true,
-  waiting}`. `202` with `waiting: true` when it waits for an administrator (see "Changing an entry" below).
+  waiting}`. `202` with `waiting: true` when it waits (see "Changing an entry" below).
 - `POST /api/me/story/pictures` `{uploadId, takenDate?, place?, caption?, people?: [person ids], profile?,
   crop?: {x, y, size}}` → `{picture}`. `uploadId` comes from `POST /api/uploads` (JPEG or PNG). The image
   function re-encodes it first (upright, all metadata dropped, at most 2400 px a side, JPEG, plus a 400 px
@@ -2685,15 +2757,16 @@ section is the detail. `docs/database.md` describes every table and query.
   agrees. Who is in a picture goes by the tag rules (each person added or taken off is a tag request). The square
   and the choice of the profile picture are the member's own, at once; a new profile picture that waits leaves the
   one the family sees until it is approved. An account whose link no administrator has confirmed waits for all of
-  it (its square cannot wait: `403 link_unconfirmed`), and what it adds waits in either mode. Every change that is
+  it under `approve-first` (its square cannot wait: `403 link_unconfirmed`). By hand, where `memberChanges` is `at-once`, all of
+  this applies at once, a removal of a picture included, for everyone linked to a person. Every change that is
   made is in the change log.
 - `GET /api/story/pictures/{id}/file[?avatar=1]` → `302` to a five-minute link: for the contributor and
   admins always, for everyone once approved (`403` otherwise). Approved pictures are also ordinary media
   (`/api/media`, `person.media`, `person.photo`).
-- Visibility: with `selfContributions: "approve-first"` (default) a new entry is `review: "pending"`, seen by
-  its author and admins only until an admin approves the contribution; with `"publish-then-review"` it is
-  `approved` at once and the queue item is for review afterwards. A picture is `pending` in either mode, unless an
-  administrator adds it: the family sees no member's picture before an administrator has approved it.
+- Visibility: an entry of somebody linked to a person, confirmed or not, is `review: "approved"` at once, a picture too, and is in the
+  change log; it makes no queue item. Whoever else is named in the picture and has an account is asked about their name in it. An entry
+  waits (`pending`, seen by its author and admins only) while the account is linked to nobody, when it was sent by an assistant without the right to
+  make changes, and for everything under `memberChanges: "approve-first"`.
 - `GET /api/people/{id}/life` → `{person: {id, name, years}, entries: [LifeEntry], undated: [LifeEntry],
   places: [LifePlace]}`. `LifeEntry`: `{kind, year, endYear?, date, text, placeText, place: LifePlace|null,
   sources: [n], media?, origin: "record"|"research"|"self", pending?: true}` (`kind` is an event kind or
@@ -2733,11 +2806,12 @@ section is the detail. `docs/database.md` describes every table and query.
   `{add: {person: {name, …}, parents?: [ids], allowDuplicate?: true}, personId}` (a member who linked themselves to `personId` is somebody the record
   does not have: made and linked, settled; `409 namesake_exists {candidates}` as for a request). `personId` (with `set`: `from`) is who the page showed, and
   `unconfirmed: true` that the link was the member's own: `409 link_changed` when it is not so any more. →
-  `{ok, personId, linkStatus, left?: {personId, approved, changes}}` (`left`: what stays on the page of the person a member had chosen and is not). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
+  `{ok, personId, linkStatus, left?: {personId, approved, changes, gone?: {parent?: {name, stays}}}}` (`left`: what stays on the page of the person a member had chosen and is not; `gone`: they had added that person themselves, who is out of the record, and `stays` whether the parent they named is still in it). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
-- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, approved}, details, candidates}],
+- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, approved}, details, candidates, join?, namesakes?}],
   requests: [{id, sub, email, details, created, candidates}], total, more}`: the oldest 50 requests, `total` how many
-  wait, `more` what to send as `?after=` for the next 50 (null at the end). `candidates` are the entries already in the
+  wait, `more` what to send as `?after=` for the next 50 (null at the end). `join`, of somebody who added themselves: `{relation, sex, placed, relative: {personId, name}, parent: {personId, name, made} | null, siblingOf}`
+  (a `personId` is null when they are not in the record, or not any more), and `namesakes` others of that very name. `candidates` are the entries already in the
   record the request may be about, at most 10, closest first: `[{personId, name, born, died, living, minor,
   parents: [names], hasAccount, match}]` (`born`/`died` years or null). There is no privacy cap here: living or
   not, children too. `match` is `name-and-year` (the name fits, same or close, and the birth year is the one
@@ -2763,7 +2837,7 @@ section is the detail. `docs/database.md` describes every table and query.
   `409 already_decided` also while another administrator is deciding it. (No: the link goes and the
   administrators get an `identity-declined` notice; the person row stays for them to deal with.)
   A notice goes when the request, link or contribution it announced has been decided, or the contribution is in the queue no more.
-  `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:
+  `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?, added?}]}` (`type`:
   identity-declined, identity-self-confirmed, identity-request, contribution, and `import-held` with `held`);
   `POST /api/admin/notices/{id}/dismiss`. Notices are shown on the admin pages; nothing is emailed.
 - Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,
@@ -3213,6 +3287,8 @@ anywhere: a tag exists only because somebody chose a person.
 - An import never moves or removes a tag made on the site.
 
 ### Tag requests: "this is someone else", someone not in the tree yet, and a reason when turned down
+
+A confirmed member's tag applies at once (`200`, as an administrator's), unless it names somebody else who has an account: that one waits for them or an administrator.
 
 Owner's request (25 Dec 2026): "this is someone else" is one request; someone not in the tree yet can be
 named, with a quick profile; turning a request down sends a reason. Storage is the suggestion row as
@@ -3793,7 +3869,42 @@ Server: `core/profile-changes.ts` (shapes, checks, `planProfileChange`, `planSou
 (docs/database.md). Later phases (other people's pages with the subject's approval, died and buried,
 moves, scans and pictures as sources, connections, the inbox, emails, the MCP tool) keep these shapes.
 
-### Who may change what (phase 1)
+### By hand, and through an assistant (owner, 28 Dec 2026; supersedes earlier wording anywhere in this spec)
+
+"If people manually put in updates, there's no admin approval required. Only agent changes require it unless the user allows it to
+make those changes." "Removing people is the only thing. Adding pictures to someone who has an account is the only thing that should require
+approval." Server: `core/hand.ts` (the rule), `core/profile-changes.ts`, `core/suggestions.ts`, `core/tags.ts`, `core/story.ts`,
+`core/story-pictures.ts`; tests: `test/hand.test.ts` (a table with a row for every kind of change and every route a member writes to).
+No migration.
+
+| Change | Confirmed member, by hand | Self-confirmed member, by hand | Assistant without the right | Assistant with it | Administrator, by hand |
+|---|---|---|---|---|---|
+| Facts, names, homes, events, work, military service, life story, of any page | at once | own page, at once; else `403 link_unconfirmed` | waits | as its member's hand | at once |
+| Family links, a new person in the tree | at once | `403` | waits | as its member's hand | at once |
+| Journeys, battles, what is said of a picture, taking a picture away | at once | `403` (a picture of My story is their own) | waits | as its member's hand | at once |
+| A story or a chapter, a structured record | at once | `403` | waits | as its member's hand | at once |
+| A picture, a portrait, or a name on a picture, for somebody **without** an account, or oneself | at once | own page, at once | waits | as its member's hand | at once |
+| The same for somebody **with** an account | waits for them or an administrator | `403` | waits | waits for them or an administrator | at once |
+| That somebody has died | at once; with an account: `403 ask_administrator` | `403` | waits | as its member's hand | at once |
+| Removing a person from the tree | not offered | not offered | not offered | not offered | at once |
+
+- **At once** means: applied in the request, shown to everyone, `200 {applied: true}`, stored as a suggestion of the member's own
+  (`decided_role = 'self'` on one's own page, `'member'` on another), and in the change log. `can.outcome` and every `onChange` read
+  `at-once`. The rules of "New information and critical pieces" and "Changes to someone else's page" below decide what waits for whom only for an
+  assistant without the right, and under `memberChanges: "approve-first"`. What was waiting when the rule changed waits on, and is decided as ever.
+- **A picture of somebody with an account** is asked about for each of them (`waitingOn`): they see it, or its place in a picture, under
+  "Changes to my page", and answer `POST /api/me/approvals/{id}`; an administrator may as well. Of an account no administrator has confirmed, an administrator
+  answers. A picture that shows on somebody else's page shows there at once, and only the names of account holders wait.
+- **What never applies at once, nor says why to a member:** a family link that would run into one an administrator has hidden. It is sent to
+  the administrators as before, whichever link near it is hidden, so that the answer tells nobody that something is.
+- **The limits of a day stay** ("How much one member can do in a day").
+- **The change log** marks each such entry: `detail.member: true` (made by a member), `detail.assistant` (the name of the connection or token it
+  came through). `GET /api/admin/changes?members=1` lists only those (`member`, `assistant?`); the page marks as "New" what is later than `seen`. Each administrator has a place in it
+  (`LOGSEEN#<sub>`): `GET /api/admin/changes/new` → `{count, seen}` (changes by members since; at most 99, at most 30 days back for one who never looked),
+  `POST /api/admin/changes/seen` `{upTo}` moves it forward. The number is shown with those of what waits. All of it can be undone there, life
+  lines, names on pictures and pictures included (`core/undo.ts`); a story's text is put back in the editor. Nothing is emailed.
+
+### Who may change what (phase 1; for an assistant without the right, and under `approve-first`)
 
 | Caller | Page | What happens |
 |---|---|---|
@@ -3802,7 +3913,7 @@ moves, scans and pictures as sources, connections, the inbox, emails, the MCP to
 | Member, link confirmed | anyone else | waits for that person, a parent, or an administrator: see "Changes to someone else's page" |
 | Administrator (cookie session) | anyone, closed branch included | applies at once, `decided_role = 'admin'` (own page: `self`) |
 
-### New information and critical pieces (owner, 25 Dec 2026: "for new information yes, for editing existing requires admin on critical pieces")
+### New information and critical pieces (where a change does not apply at once by hand; owner, 25 Dec 2026: "for new information yes, for editing existing requires admin on critical pieces")
 
 On a member's own page (one function: `changeNeedsAdmin` in `core/profile-changes.ts`):
 - **Critical fields:** display name, middle names and surname at birth, sex, born (the date and the place each on its own),
@@ -3833,9 +3944,8 @@ as sources); the site saves a copy of a cited web link where it can, safely, aft
 allowed for the subject's (or an administrator's) approval rather than refused, and a recorded parent with a
 confirmed account may approve changes to their child's page when the child has no account (both phase 2).
 
-The owner's decisions: facts and text about yourself apply at once whatever `selfContributions` says
-(that switch governs the homes and events sent from My story; a new picture always waits for an administrator); nothing sent through an assistant applies at once
-(but see "Change sets, and what an assistant may do"). A change about yourself needs no research consent; an
+Nothing sent through an assistant applies at once, unless its member lets it make changes, or an administrator lets it act as one
+("Change sets, and what an assistant may do"). A change about yourself needs no research consent; an
 administrator is not held to consent.
 
 ### `GET /api/people/{id}/profile` → `ProfileEdit`
@@ -3996,6 +4106,8 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 `409 changed_since` (with `now`), `already_pending`; `429 too_many_changes`, `too_many_pending`.
 
 ### Changes to someone else's page (phase 2, part A)
+
+By hand these apply at once ("By hand, and through an assistant"); what follows holds for what waits.
 
 Owner's rules (25 Dec 2026): a change about someone else needs "either their approval or an admin's
 approval"; a child's page: a parent may approve "if they don't have an account", otherwise "the account
@@ -4379,6 +4491,8 @@ old marks into `narrative`. The same run fills the column for everyone else (`Im
 
 ### Family connections (phase 3)
 
+By hand a confirmed member's apply at once, a new person and a removed link included; who agrees, below, is about what waits.
+
 Owner: "only allow direct connection updates to the person (grandparents should be done on the parents
 page)"; a new person gets "a quick fill out … searching for existing folks supported too"; rule 3: a
 connection both members agree to applies without an administrator; a new person, or removing a
@@ -4650,6 +4764,19 @@ people; `right: {on, one, name, to, host}` in `GET /api/admin/changes`), and
 giving it is emailed to the account. Older entries have no name, and those with neither id are of the account-wide choice
 there once was.
 
+**The right to make changes** ("May make changes without review") is a second right of one connection or token, for any member's own, kept and
+carried in the same way (`TOKENCHANGES#<sub>`, the same keys): off for every connection there was and every new one, set only in a browser
+session by `PATCH /api/me/connections/{id}` / `/api/me/tokens/{id}` `{changes: boolean}`, shown as `changes` in the lists, kept by a
+renewal, gone with the connection, and read at every use. It is not on the consent page. The page asks before it is turned on, and once more for an app at an address
+the site does not know. Each change of it is in the audit trail (`assistant-changes-changed`) and giving it is emailed to the account
+(`assistant-changes-connection`). It does not go with the administrator role. With it a bearer caller has `assistantChanges`, and the tools send `{via: 'mcp', asMember: true}`: what they
+send does what the member's own hand would, and no more. Under `approve-first` it does nothing.
+
+**A member keeps or declines what their own assistant sent** and still waits. `GET /api/me/assistant-changes` → `{sets}` lists it, `GET
+/api/review/sets/{ref}` opens it in the same dialog as every review, and `POST /api/me/approvals/decisions` answers, a piece at a time; a
+decline needs no reason. What is kept is then the member's own change by hand (`decided_role = 'member'` or `'self'`, `detail.assistant` in the log), so a picture of
+somebody with an account goes on to them. In a browser session only: an assistant cannot answer for its member. A member nobody has confirmed keeps what is about their own page only.
+
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
@@ -4668,6 +4795,7 @@ link, a shared journey, someone new, a picture):
 | | additions and changes | removals and pictures |
 |---|---|---|
 | without `asAdmin` | wait, for whoever the rules of the site name (the person, a parent, an administrator) | the same |
+| with `asMember` | apply at once, with the member as proposer and decider | the same, but for a picture of somebody with an account |
 | with `asAdmin` | apply at once, with the account as proposer and decider, `via` and `decidedVia` `mcp` | wait for an administrator on the site |
 
 A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture-`, `service-` or
@@ -4834,9 +4962,9 @@ in it; `page`, `credit`: where it was found and whose it is). The upload is chec
 picture is (JPEG, PNG or TIFF; all metadata dropped) and the person is tagged. An assistant names the file by its
 web address instead ("Files an assistant names by their web address"). A waiting one in a review has `after: {mediaId,
 url, w, h, caption, date, place, people?: PersonBrief[], credit?, page?, asPortrait?}`. An administrator's is on the site
-at once (`200`). Anyone else's waits for an administrator (`202`; nobody else is asked), opened by nobody but
-its sender and administrators; kept, it is tagged and, when asked, the portrait; turned down or withdrawn, its
-files are deleted. `asPortrait` is the person's own or an administrator's to ask (400 otherwise).
+at once (`200`), and so is a member's by hand on their own page and that of anybody without an account. Another waits (`202`), opened by nobody but
+its sender, whoever is asked and administrators; kept, it is tagged and, when asked, the portrait; turned down or withdrawn, its
+files are deleted. Under `approve-first`, `asPortrait` is the person's own or an administrator's to ask (400 otherwise).
 `lists.pictures: {canAdd, onChange, asPortrait}`.
 
 ### `GET /api/people/{id}` adds

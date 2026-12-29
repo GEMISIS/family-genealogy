@@ -77,6 +77,9 @@ export class El {
     return (options.find((o) => o.hasAttribute('selected')) ?? options[0])?.getAttribute('value') ?? '';
   }
   set value(v: string) { this.typed = String(v); }
+  private ticked: boolean | null = null;
+  get checked(): boolean { return this.ticked ?? this.attrs.has('checked'); }
+  set checked(on: boolean) { this.ticked = on; }
 
   get textContent(): string { return this.items.map((x) => (x instanceof El ? x.textContent : x.data)).join(''); }
   set textContent(v: string) { this.clear(); if (v) this.put(new Text(String(v))); }
@@ -93,6 +96,7 @@ export class El {
   appendChild(x: El): El { if (x.tag === 'template') for (const y of [...x.items]) this.put(y); else this.put(x); return x; }
   append(...all: (El | string)[]): void { for (const x of all) if (typeof x === 'string') this.put(new Text(x)); else this.appendChild(x); }
   remove(): void { this.parent?.drop(this); }
+  replaceWith(x: El): void { const p = this.parent; if (!p) return; x.parent?.drop(x); p.items[p.items.indexOf(this)] = x; x.parent = p; this.parent = null; }
   contains(x: El | null): boolean { for (let e = x; e; e = e.parent) if (e === this) return true; return false; }
 
   private get below(): El[] { return this.children.flatMap((c) => [c, ...c.below]); }

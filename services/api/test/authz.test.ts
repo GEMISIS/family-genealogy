@@ -354,21 +354,23 @@ describe('who hears what', () => {
     expect(await history(admin)).toContain('Between us');
   });
 
+  // (a surname they give there is their page's from then on, as their own change in the log: core/own-details.ts. Another
+  // first name is not, so an account cannot take on another relative's name)
   it("names the sender by the record, not by what they call their account", async () => {
     const { t, admin, bea, lee } = await world();
     expect((await lee.patch('/api/me', { givenName: 'Mia', familyName: 'Voss' })).status).toBe(200);
     const sent = await change(lee, 'bea', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, { sources: self });
     const mail = t.outbox.find((m) => /suggested a change/.test(m.subject))!;
-    expect(`${mail.subject}\n${mail.text}`).toContain('Lee Alder');
+    expect(`${mail.subject}\n${mail.text}`).toContain('Lee Voss');
     expect((await bea.post(`/api/me/approvals/${sent.body.change.id}`, { decision: 'approve' })).status).toBe(200);
     await change(lee, 'lee', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, { sources: self });
     await lee.post('/api/me/story/events', { kind: 'other', text: 'Took up rowing' });
     await lee.post('/api/actions/act-order-cert/take');
     const titles = (await bea.get('/api/sources?q=statement')).body.sources.map((s: any) => s.title);
     expect(titles).toEqual([expect.stringMatching(/^Family statement by Lee Alder, /)]);
-    expect((await admin.get('/api/admin/contributions')).body.contributions[0].by.name).toBe('Lee Alder');
-    const kept = JSON.stringify([mail, (await t.db.query('SELECT author_name FROM fh.suggestion')), (await t.db.query('SELECT reason, after FROM fh.change_log')), (await bea.get('/api/actions')).body]);
-    expect(kept).not.toContain('Voss');
+    expect((await admin.get('/api/admin/contributions')).body.contributions[0].by.name).toBe('Lee Voss');
+    const kept = JSON.stringify([mail, (await t.db.query('SELECT author_name FROM fh.suggestion')), (await t.db.query("SELECT reason, after FROM fh.change_log WHERE table_name <> 'person_name'")), (await bea.get('/api/actions')).body]);
+    expect(kept).not.toContain('Mia Voss');
   });
 
   it('never hints to someone that they are said to have died: nothing sent with the report reaches them', async () => {

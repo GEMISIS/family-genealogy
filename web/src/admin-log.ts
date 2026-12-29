@@ -117,7 +117,7 @@ function drawHidden(seq: number, said?: string): void {
 /* ================= the change log ================= */
 /* the kinds of record the log names (its `table`), in words */
 const TABLE_WORD: Record<string, string> = {
-  person: 'Person', 'person-names': 'Names of a person', parent_link: 'Parent link', partnership: 'Partnership', source: 'Source', source_file: 'File of a source', citation: 'Citation', media: 'Picture', media_person: 'Who is in a picture', story: 'Chapter', event: 'Life entry', occupation: 'Work', journey: 'Journey', organization: 'Organisation', service_record: 'Service record', place_to_visit: 'Place to visit',
+  person: 'Person', 'person-names': 'Names of a person', person_name: 'Name', parent_link: 'Parent link', partnership: 'Partnership', source: 'Source', source_file: 'File of a source', citation: 'Citation', media: 'Picture', media_person: 'Who is in a picture', story: 'Chapter', event: 'Life entry', occupation: 'Work', journey: 'Journey', organization: 'Organisation', service_record: 'Service record', place_to_visit: 'Place to visit',
   field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', share: 'Share link', 'web-file': 'File from the web', record: 'Record',
 };
 const ACTION_WORD: Record<string, string> = {
@@ -251,15 +251,17 @@ v.adminChanges = (seq, query) => {
   /* a kind the list does not know (from a link) is still shown as what is being filtered on */
   if (table && !TABLE_WORD[table]) kinds.push([table, table]);
   u.show('<div class="wrap">' + A.adminTabs('admin-changes') +
-    '<div class="filters"><div class="seg" role="group" aria-label="Whose changes"><a class="btn quiet small" href="#admin-changes"' + (members ? '' : ' aria-current="true"') + '>Everything</a><a class="btn quiet small" href="#admin-changes?who=members"' + (members ? ' aria-current="true"' : '') + '>What members changed</a></div></div>' +
+    '<div class="filters"><div class="seg" role="group" aria-label="Whose changes"><button type="button" data-who="" aria-pressed="' + !members + '">Everything</button><button type="button" data-who="members" aria-pressed="' + members + '">What members changed</button></div></div>' +
+    (members ? '<p class="note adm-lede">What members changed by hand, or through an assistant they let make changes, newest first. It is on the site already. Undo what is not right: say why, and the reason is kept.</p>' :
     '<p class="note adm-lede">Every change to the record, newest first: who, when, what, and the reason given. What an administrator, a member or an approved suggestion changed of a person, a name, a life, a picture, a source, a parent link, a partnership, a journey or a structured record can be undone here, with a reason. What the import of the research files wrote cannot: it is changed in the files, or hidden. Removals for good, and what was hidden, disabled or invited, are listed without their content, and so is every file the site asked another site for because a member’s assistant named it.</p>' +
     '<form class="form log-filter" id="log-f" novalidate>' + u.formTop() + '<div class="log-filter-row">' +
     u.field({ id: 'log-table', label: 'Kind of record', options: kinds, value: table }) +
     u.field({ id: 'log-row', label: 'Row', optional: true, value: row, hint: 'An id, as the log shows it: a person’s id, <code>s12</code> for source 12.', attrs: ' spellcheck="false" autocomplete="off" maxlength="200"' }) +
-    '<div class="actions"><button type="submit" class="btn">Show</button>' + (table || row ? '<a class="btn quiet" href="#admin-changes">Show everything</a>' : '') + '</div></div></form>' +
+    '<div class="actions"><button type="submit" class="btn">Show</button>' + (table || row ? '<a class="btn quiet" href="#admin-changes">Show everything</a>' : '') + '</div></div></form>') +
     '<div id="log-flash"></div><div id="log-list"></div><p id="log-more"></p></div>');
-  const form = u.el('log-f', HTMLFormElement);
-  form.addEventListener('submit', (e) => {
+  document.querySelectorAll<HTMLButtonElement>('[data-who]').forEach((b) => { b.addEventListener('click', () => { nav.go('admin-changes' + (b.dataset.who ? '?who=members' : '')); }); });
+  const form = u.$('log-f', HTMLFormElement);
+  if (form) form.addEventListener('submit', (e) => {
     e.preventDefault();
     const t = u.el('log-table', HTMLSelectElement).value, r = u.val('log-row');
     if (u.showErrors(form, r && !FILTER_OK.test(r) ? [{ id: 'log-row', msg: 'A row id has only letters, digits and the signs - _ . : / | ~ in it.' }] : [])) return;

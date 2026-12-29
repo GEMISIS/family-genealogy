@@ -106,6 +106,9 @@ export interface PersonBase {
   photo?: string;
   /** Set on every record an approved suggestion touched or created. */
   overlay?: true;
+  /** Nobody has confirmed that they belong here: `self`, they added themselves when they joined; `named`, the parent somebody
+      named who did. Gone once an administrator has said yes. */
+  unconfirmed?: 'self' | 'named';
 }
 
 /** How one partner link stands (served only; docs/spec.md, "Adding people, and ended marriages"). `end` by `death`:
@@ -115,6 +118,8 @@ export interface Union {
   kind: string;
   start: { d: string | null; year: number | null } | null;
   end: { reason: string | null; d: string | null; year: number | null; p?: string; by: 'link' | 'death'; who?: string } | null;
+  /** one of the two said so when they added themselves, and nobody has confirmed it */
+  unconfirmed?: true;
 }
 
 /** A full person record (a profile). */
@@ -226,6 +231,7 @@ export interface PersonLine {
   living?: number | boolean;
   rel?: string;
   status?: PersonStatus;
+  unconfirmed?: PersonBase['unconfirmed'];
 }
 
 /** A person in a tree answer. */

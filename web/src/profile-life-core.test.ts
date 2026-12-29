@@ -44,7 +44,7 @@ test('stops move up and down and stay inside the list', () => {
 
 test('what will happen, in one line', () => {
   assert.equal(lifeWhat({ admin: true, onChange: 'admin', first: 'Bea' }), 'Shows straight away. It is kept in the change log.');
-  assert.equal(lifeWhat({ admin: false, onChange: 'at-once', first: 'Bea' }), 'Shows straight away.');
+  assert.equal(lifeWhat({ admin: false, onChange: 'at-once', first: 'Bea' }), 'Shows straight away. It is kept in the change log.');
   assert.equal(lifeWhat({ admin: false, onChange: 'admin', first: 'Bea', removal: true }), 'An administrator checks this before anything is taken away.');
   assert.equal(lifeWhat({ admin: false, onChange: 'subject', alsoAdmin: true, first: 'Bea' }), 'Bea is asked to agree, and then an administrator checks it.');
   assert.equal(lifeWhat({ admin: false, onChange: 'subject', first: 'Bea', shared: true }), 'Everyone else on it who has an account is asked to agree.');

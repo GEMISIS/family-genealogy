@@ -71,7 +71,7 @@ async function allOn(t: TestApp, sub: string, personId: string, n = { events: 2,
 describe('somebody who joined with a group link and says "this is me"', () => {
   it('is in at once, as that person: the setup goes on with the record open, and the administrators are told once', async () => {
     const { t, admin, c, sub } = await world();
-    expect((await c.get('/api/setup')).body.identity).toEqual({ mode: 'find' });
+    expect((await c.get('/api/setup')).body.identity).toEqual({ mode: 'find', mayJoin: true });
     expect(ok(await claim(c)).body).toMatchObject({ settled: true, state: 'details', identity: { mode: 'settled' } });
     expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'bea', linkStatus: 'pending', settled: true });
     for (const path of ['/api/index', '/api/people/bea', '/api/people/gus', '/api/home']) expect((await c.get(path)).status, path).toBe(200);
@@ -120,7 +120,7 @@ describe('somebody who joined with a group link and says "this is me"', () => {
     const admin = await signInAdmin(t);
     const c = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder', { confirmIdentity: false });
     ok(await c.post('/api/setup/identity', { confirm: false }));
-    expect((await c.get('/api/setup')).body.identity).toEqual({ mode: 'find' });
+    expect((await c.get('/api/setup')).body.identity).toEqual({ mode: 'find', mayJoin: true });
     // (a living relative with no birth year on record is not offered to them: the name alone would say who is living)
     expect(await find(c, 'Uma Alder', '1980')).toEqual([]);
     expect(ok(await claim(c)).body).toMatchObject({ settled: true });

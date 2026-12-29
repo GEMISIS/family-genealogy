@@ -1,17 +1,16 @@
 /**
  * Taking back one entry of the change log: the record as it was before that entry goes back, by the same writers that
  * change it, and the entry is marked. An administrator does it from the change log (core/admin.ts `undo`); and what a
- * member changed on a page that turns out not to be theirs is taken back with their link (`undoOwn`).
+ * member put on a page that turns out not to be theirs goes with their link (`reopenOwn`, core/own-details.ts).
  */
 import type { JourneyRecord } from './journeys';
 import { loadJourneyRecords, planDeleteJourney, planJourney } from '../db/journey-writer';
 import { SOURCE_SPEC } from '../db/importer';
 import { LIFE_EVENT_SPEC, loadLifeEvent } from '../db/life-writer';
-import { PART_COLUMNS, PART_ROW_COLUMNS, isPartMark, planNameParts, storedColumns } from '../db/name-parts';
+import { planNameParts, planNamesUndo } from '../db/name-parts';
 import { comparable, planDeletePerson, planPeople } from '../db/people-writer';
 import type { SourceRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, SOURCE_COLUMNS, placeIdOf, placeName, sourceOf, sourceRow, yearIn } from '../db/records';
-import { marksOf } from '../db/site-fields';
 import type { TableSpec } from '../db/sync';
 import { Plan } from '../db/sync';
 import { TAG_COLUMNS, TAG_SPEC } from '../db/tag-writer';
@@ -43,7 +42,8 @@ const CITATION_ROW_SPEC: TableSpec = { table: 'fh.citation', key: ['id'], column
 
 const detailOf = (entry: Row): Record<string, unknown> => (isPlainObject(entry.detail) ? entry.detail : {});
 const isFactOf = (entry: Row): boolean => isFactType(detailOf(entry).type);
-const isLine = (entry: Row): boolean => entry.table_name === 'event' && detailOf(entry).type === 'life';
+/** A home or an event written on the site (db/life-writer.ts), and not a structured record. */
+export const isLine = (entry: Row): boolean => entry.table_name === 'event' && detailOf(entry).type === 'life';
 
 /** Whether an entry can be taken back from the change log. */
 export function canUndo(entry: Row): boolean {
@@ -160,21 +160,7 @@ export async function undoEntry(q: Queryable, by: string, changeId: string, opts
       await planPeople(q, plan, [entry.before as Person], { action: 'undo', undoes: changeId, siteEdit: { by, at } });
     }
   } else if (table === 'person-names') {
-    const was = isPlainObject(entry.before) ? entry.before : {};
-    const cols = [...Object.values(PART_COLUMNS), 'birth_surname'].filter((c) => c in was);
-    const current = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [rowId]))[0];
-    if (!current || !cols.length) return stale();
-    const marks = Object.fromEntries(Object.entries(marksOf(current.site_fields)).filter(([k]) => !isPartMark(k)));
-    if (isPlainObject(was.part_marks)) Object.assign(marks, was.part_marks);
-    // the log holds first and middle names as the page read them; where no mark says they were set, the columns hold a copy of what the name says
-    const back: Row = { ...current, ...Object.fromEntries(cols.map((c) => [c, was[c] ?? null])), site_fields: marks };
-    if (isPlainObject(was.part_marks)) {
-      const { given_names, middle_names, birth_middle_names } = storedColumns(back);
-      Object.assign(back, { given_names, middle_names, birth_middle_names });
-    }
-    plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => back[c] ?? null), Object.keys(marks).length ? marks : null], 1);
-    const { site_fields: _marks, display_name: _name, ...shown } = current;
-    plan.log({ table, rowId, action: 'undo', before: shown, after: was, undoes: changeId });
+    if (!(await planNamesUndo(q, plan, entry, changeId))) return stale();
   } else if (table === 'person-profile') {
     // About and the birth surname as they were (the person's own row, beside the record)
     const was = isPlainObject(entry.before) ? entry.before : {};
@@ -245,47 +231,33 @@ export async function undoEntry(q: Queryable, by: string, changeId: string, opts
   return { undone: changeId, table, rowId };
 }
 
-/** How many entries go back with one link: as many as one transaction carries with room to spare. What is older stays in the change log, to be taken back there. */
-const OWN_AT_ONCE = 200;
-
 /**
- * Inside the transaction that takes away a link its member had made themselves, and no administrator has confirmed: the
- * page they said was theirs is as it was. What they changed on it is taken back, newest first, unless somebody else has
- * changed it since; what they added of themselves (homes, events, pictures) is theirs again, for core/waiting.ts
- * `takeBack` to carry off, whether it was shown at once or not. `by`: the administrator.
+ * Inside the transaction that takes away a link its member had made themselves, or had never said was right: what they
+ * had put on that page of themselves (homes, events, pictures) is theirs again, whether it was shown at once or not, and
+ * core/waiting.ts `takeBack` carries it off with whatever waits. What was added with the page's own editor is part of no
+ * contribution, and becomes one. (What they changed of the page is core/own-details.ts `undoOwnDetails`.)
  */
-export async function undoOwn(q: Queryable, sub: string, from: string, by: string, nowMs: number): Promise<number> {
+export async function reopenOwn(q: Queryable, sub: string, from: string, nowMs: number): Promise<void> {
   const at = new Date(nowMs).toISOString();
-  const since = (await q.query<{ identity_settled_at: Date | string | null }>('SELECT identity_settled_at FROM fh.account WHERE id = $1', [sub]))[0]?.identity_settled_at;
-  // entries that are part of no contribution (added with the page's own editor) are carried off with the others
   const loose = "origin = 'self' AND contributed_by = $1 AND contribution_id IS NULL AND hidden_at IS NULL";
-  const id = `k${nowMs.toString(36)}-${sub.slice(0, 8)}`;
   const events = (await q.query<{ id: string }>(`SELECT id FROM fh.event WHERE person_id = $2 AND ${loose}`, [sub, from])).length;
   const pictures = (await q.query<{ id: string }>(`SELECT id FROM fh.media WHERE review = 'approved' AND ${loose} AND EXISTS (SELECT 1 FROM fh.media_person p WHERE p.media_id = fh.media.id AND p.person_id = $2)`, [sub, from])).map((r) => r.id);
   if (events || pictures.length) {
+    const id = `k${nowMs.toString(36)}-${sub.slice(0, 8)}`;
     await q.execute("INSERT INTO fh.contribution (id, account_id, person_id, status, created_at, updated_at) VALUES ($1, $2, $3, 'pending', $4, $4)", [id, sub, from, at]);
     await q.execute(`UPDATE fh.event SET contribution_id = $3 WHERE person_id = $2 AND ${loose}`, [sub, from, id]);
     for (const p of pictures) await q.execute('UPDATE fh.media SET contribution_id = $2 WHERE id = $1', [p, id]);
   }
   await q.execute("UPDATE fh.contribution SET status = 'pending' WHERE account_id = $1 AND person_id = $2 AND status = 'approved' AND decided_by = $1", [sub, from]);
+}
 
-  if (!since) return 0;
-  const mine = await q.query<Row>(
-    "SELECT * FROM fh.change_log WHERE account_id = $1 AND at >= $2 AND undone_at IS NULL AND action <> 'undo' AND (detail ->> 'member') = 'true' ORDER BY id DESC LIMIT $3",
-    [sub, new Date(since).toISOString(), OWN_AT_ONCE],
-  );
-  let undone = 0;
-  for (const entry of mine) {
-    // (their own entries go with them, above; a source stays in the record)
-    if (!canUndo(entry) || entry.table_name === 'source' || isLine(entry) || (entry.table_name === 'media' && entry.before === null && entry.action !== 'hidden')) continue;
-    try {
-      await undoEntry(q, by, String(entry.id), { reason: 'The member who changed this is not this person.', nowMs });
-      undone++;
-    } catch (e) {
-      if (!(e instanceof UndoError)) throw e;
-      // it stays as it is, in the log too
-      await q.execute('UPDATE fh.change_log SET undone_at = NULL, undone_by = NULL WHERE id = $1', [entry.id]);
-    }
+/** Takes back one entry where that can still be done; one that has been changed again since, or is not there any more, is left as it is, in the log too. */
+export async function undoIfStands(q: Queryable, by: string, entry: Row, reason: string, nowMs: number): Promise<void> {
+  if (!canUndo(entry)) return;
+  try {
+    await undoEntry(q, by, String(entry.id), { reason, nowMs });
+  } catch (e) {
+    if (!(e instanceof UndoError)) throw e;
+    await q.execute('UPDATE fh.change_log SET undone_at = NULL, undone_by = NULL WHERE id = $1', [entry.id]);
   }
-  return undone;
 }

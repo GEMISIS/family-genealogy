@@ -28,6 +28,7 @@ import { LIFE_EVENT_COLUMNS, LIFE_EVENT_SPEC, planPlace } from '../db/life-write
 import { placeIdOf, placeName } from '../db/records';
 import { Plan, bumpTreeVersion } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
+import { joinIn } from './join';
 import { earlierIds, scrubLog } from './kept-log';
 
 const PREFIX = 'waiting ';
@@ -172,10 +173,10 @@ export async function settleOn(q: Queryable, sub: string, into: string, nowMs: n
  * Inside the transaction that takes an account off a person its member has never said they are, or an administrator has
  * never confirmed: what they added there, and no administrator has approved, is theirs again. It waits from here on, also
  * what the page showed at once (`publish-then-review`: the record then moves), and what was turned down: it was looked at
- * as somebody else's.
+ * as somebody else's. `all`: what was approved as well, for the person goes (core/joined.ts), and their page with them.
  */
-export async function takeBack(q: Queryable, sub: string, from: string, at: string): Promise<void> {
-  const open = (await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status IN ('pending', 'declined')", [sub, from])).map((r) => r.id);
+export async function takeBack(q: Queryable, sub: string, from: string, at: string, all = false): Promise<void> {
+  const open = (await q.query<{ id: string }>(`SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2${all ? '' : " AND status IN ('pending', 'declined')"}`, [sub, from])).map((r) => r.id);
   if (!open.length) return;
   const id = placeOfAccount(sub);
   await makePlace(q, sub, at);
@@ -230,7 +231,9 @@ export async function keepClaim(q: Queryable, sub: string, personId: string, det
 }
 /** What the member had said when they linked themselves to this person: the request that keeps it. */
 export async function claimOf(q: Queryable, sub: string, personId: string): Promise<Row | undefined> {
-  return (await q.query<Row>("SELECT * FROM fh.identity_request WHERE account_id = $1 AND person_id = $2 AND status = 'approved' AND decided_by = $1 ORDER BY created_at DESC LIMIT 1", [sub, personId]))[0];
+  const said = await q.query<Row>("SELECT * FROM fh.identity_request WHERE account_id = $1 AND person_id = $2 AND status = 'approved' AND decided_by = $1 ORDER BY created_at DESC, id DESC", [sub, personId]);
+  // (a request that was answered by adding themselves is beside the one that says how)
+  return said.find((r) => joinIn(r.details)) ?? said[0];
 }
 
 /**
@@ -248,7 +251,9 @@ export async function refute(q: Queryable, sub: string, personId: string, by: st
   else await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, decided_at, decided_by, created_at, updated_at) VALUES ($1, $2, 'declined', $3, $4, $5, $6, $5, $5)", [requestId(nowMs), sub, details, personId, at, by]);
   if (!ask) return;
   const a = (await q.query<Row>('SELECT given_name, family_name, birth_surname FROM fh.account WHERE id = $1', [sub]))[0];
-  const asked = { name: `${textOf(a?.given_name)} ${textOf(a?.family_name)}`.trim(), birthSurname: textOf(details.typed?.birthSurname) || textOf(a?.birth_surname), born: textOf(details.typed?.born), parents: textOf(details.typed?.parents), spouse: '', relation: '', notThem: { name: textOf(details.name), note: '' } };
+  // (somebody who had added themselves is told which place that was: as they said it, and by no id)
+  const join = joinIn(said?.details);
+  const asked = { name: `${textOf(a?.given_name)} ${textOf(a?.family_name)}`.trim(), birthSurname: textOf(details.typed?.birthSurname) || textOf(a?.birth_surname), born: textOf(details.typed?.born), parents: textOf(details.typed?.parents), spouse: '', relation: '', notThem: { name: textOf(details.name), note: '', ...(join ? { added: { relation: join.relation, relative: join.relativeName } } : {}) } };
   await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $4)", [requestId(nowMs + 1), sub, asked, at]);
   await holdPlace(q, sub, at);
 }

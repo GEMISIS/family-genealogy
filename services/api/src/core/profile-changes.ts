@@ -1312,6 +1312,19 @@ function refuseLongStory(after: Person, current: CurrentFields): void {
 }
 
 /**
+ * The sources of a value go with it when it is replaced: they are kept with an entry of the change log, to be put back with
+ * the value should its sender turn out not to be this person (core/own-details.ts `undoOwnDetails`). `cited`: the fields.
+ */
+export async function planKeepCitations(q: Queryable, plan: Plan, personId: string, cited: readonly string[], sources: readonly number[]): Promise<void> {
+  if (!cited.length) return;
+  const had: Row[] = [];
+  for (const f of cited) had.push(...(await q.query<Row>('SELECT id, source_id, person_id, field, note, position FROM fh.citation WHERE person_id = $1 AND field = $2', [personId, f])));
+  plan.log({ table: 'citation', rowId: personId, action: 'update', before: { of: cited, sources: [...new Set(had.map((r) => Number(String(r.source_id).slice(1))))] }, after: { of: cited, sources }, detail: { citations: had, made: cited.flatMap((f) => sources.map((n) => `f:${personId}:${f}:${n}`)) } });
+}
+/** What each field of a page is cited as (`citation.field`). */
+const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', middle: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', birthMiddle: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
+
+/**
  * Plans one change to one person's page in `plan`, checking it against the page as it is now
  * (`was`: 409 changed_since when it has moved on, nothing to do when it holds the change already).
  * Pure planning: no service is called. Throws ProfileError.
@@ -1447,7 +1460,6 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     }
     if (naming) await planNameParts(q, plan, id, naming.parts, { name: naming.name ?? op.fields.name, written: saved, by: ctx.accountId, at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note });
     // each field changed is cited by the sources given (those of its earlier value go with it)
-    const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', middle: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', birthMiddle: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
     const cited = todo.map((k) => CITED_AS[k]).filter((x): x is string => !!x);
     for (const field of [...new Set(cited)]) {
       const old: Row[] = [];
@@ -3051,7 +3063,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   async function propose(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, approval: WhoApproves, parent: boolean, nowMs: number, how: Sending, pictured: Pictured): Promise<Prepared> {
     const { op } = change;
     if (op.op === 'fields' && 'about' in op.fields) return refuse(400, 'invalid_change', 'About is only ever written by the person themselves.');
-    if (op.op === 'portrait') return refuse(400, 'invalid_change', 'The profile picture is chosen by the person themselves or an administrator.');
+    if (op.op === 'portrait' && !atOnce) return refuse(400, 'invalid_change', 'The profile picture is chosen by the person themselves or an administrator.');
     // a removal, and a change to a picture (its own evidence), need no source
     if (memberNeedsSource(op) && !change.sources.length) return refuse(400, 'source_required', SOURCE_REQUIRED);
     // "I know this myself" about someone else is allowed, and marked for the person or an administrator to verify
@@ -3426,7 +3438,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const { blobs } = deps;
     const images = imagesFor(how);
     if (!images || !blobs) return refuse(503, 'unavailable', 'Pictures cannot be added at the moment.');
-    if (op.asPortrait && !user.isAdmin && !mine && !how.hand) return refuse(400, 'invalid_change', 'The profile picture is chosen by the person themselves or an administrator.');
+    if (op.asPortrait && !user.isAdmin && !mine && !atOnce) return refuse(400, 'invalid_change', 'The profile picture is chosen by the person themselves or an administrator.');
     if ((await db.query("SELECT 1 FROM fh.hidden_field WHERE person_id = $1 AND field = 'media'", [personId])).length) return refuse(400, 'invalid_change', 'Pictures are not offered on this page.');
     const inIt = [...new Set([personId, ...picturePeople(op.people ?? [], (id) => snap.index.pos.has(id))])];
     if (!isConfirmed(user) && inIt.length > 1) return refuse(403, 'link_unconfirmed', 'You can say who else is in a picture once an administrator has confirmed who you are.');
@@ -3754,6 +3766,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                       // a birth parent too many, where one is somebody hidden: to refuse it, or to let it wait, would tell of them. It applies, and the change log says it to the administrators
                       const unsaid = byMember && !user.isAdmin && c.op.op.startsWith('connection-') ? await hiddenInTheWay(q, o.snap ?? snap, personId, c.op as ConnectionOp) : [];
                       const applied = await planProfileChange(q, plan, o.snap ?? snap, c, ctxFor(suggestionId));
+                      if (how.hand && !isConfirmed(user) && c.op.op === 'fields') await planKeepCitations(q, plan, personId, [...new Set(applied.fields.flatMap((f) => CITED_AS[f] ?? []))], applied.sources);
                       // an administrator's reason, when they gave one, is kept with every entry
                       if (user.isAdmin && how.via === 'mcp') plan.reasonForAll(`${c.note ? `${c.note} ` : ''}(Made through an assistant of account ${user.sub}.)`);
                       else if (user.isAdmin && c.note) plan.reasonForAll(c.note);

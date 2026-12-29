@@ -347,7 +347,8 @@ administrator's edit, an approved proposal and an undo alike.
 questions, the count of men checked: the records themselves are rows) and `visit/main` (the list of graves and the region table: the entries are rows);
 `action-list/main` + `action/<id>`, `wall-list/main` + `wall/<person id>`; and the live state of the
 task list (`action-state`, `action-taken`, `action-edit`, `action-note`, `action-proposal`) and
-`admin-notice`.
+`admin-notice`; and `unconfirmed/<person id>` (`{how, parents, partnership?}`): somebody who added themselves to the tree, or the parent they named with it,
+whom no administrator has confirmed yet (core/join.ts). It goes when one has, and with the person.
 
 **`tree_version`** — one row. Bumped in the same transaction as every write to anything the function
 keeps in memory.
@@ -364,7 +365,7 @@ active, disabled, unlinked), names, `research_consent`, `research_consent_at`, `
 `mfa_set_at`, `mfa_reset_at`/`mfa_reset_by`, `last_seen_at`. `assistant_admin` and
 `assistant_admin_at` (migration 012) are **unused**: they held a switch for all of an administrator's assistants at
 once. Nothing reads or writes them any more, whatever they say; the right belongs to one connection and is kept in the
-key-value store (`TOKENADMIN#<sub>`, see `docs/spec.md`, "Change sets, and what an assistant may do").
+key-value store (`TOKENADMIN#<sub>`, and `TOKENCHANGES#<sub>` for the right to make changes without review, see `docs/spec.md`, "Change sets, and what an assistant may do").
 `start_person_id` (the person the member chose to see the family from; null: their own) and
 `recent_starts` (`jsonb`: their earlier choices, newest first), both from migration 004.
 
@@ -381,7 +382,7 @@ ALTER the earlier migrations use on DSQL; the registration route looks a code up
 **`invite_use`** (007) — who joined with which group invite: key `account_id` (no foreign key, so
 the row outlives a removed account), `invite_id` → group_invite.id, `used_at`, `confirmed_at` (the
 emailed code was entered or the account has signed in; until then an abandoned registration gives
-its place back). An account made with a group invite is unlinked until its member picks themselves in the tree, which links it (`self-confirmed`).
+its place back). An account made with a group invite is unlinked until its member picks themselves in the tree, or adds themselves to it, which links it (`self-confirmed`).
 
 **`suggestion`**, **`attachment`** — who, about which person, the proposed change, its sources,
 status, who decided and when, the patch that was applied; uploaded files by S3 key.
@@ -403,7 +404,8 @@ The sources a life story marks by `ref` are in `change.sources`, its new picture
 `review = 'pending'`) in `change.pictures`.
 Migration 008 adds `other_person_id` (the second person of a change that joins two; phase 3),
 `approvals` (`jsonb` `[{personId, by?, at?}]`: who besides an administrator must agree; null or empty:
-an administrator only), `decided_role` (`self`: the person's own change, applied at once; `admin`;
+an administrator only), `decided_role` (`self`: the person's own change, applied at once; `member`: a member's change to
+somebody else's page, by hand or through an assistant they let make changes, applied at once, or one of their assistant's that they kept; `admin`;
 `subject` and `sender` from phase 2), and indexes (`person_id`, `status`) and (`other_person_id`, `status`).
 A change applied at once is stored already `approved`, in the transaction that applies it.
 Migration 012 adds, for every kind, `batch_id` (the change set it was sent in; null: on its own; no foreign
@@ -419,7 +421,8 @@ story), `target_id` (no foreign key; null for something not made yet), `target_n
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
 administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`: a member who picked themselves) it is the person they chose. A claim is
 `approved` with `decided_by` the account itself when it linked them at once, `declined` by an administrator who said it is not them, and `pending` only
-for an account an administrator had said no to; one the account closed itself (`details.fell`) counts for nothing against it. While one waits, what the account adds is on a provisional person (`person.id` =
+for an account an administrator had said no to; `details.join` with it says that they added that person themselves, and what was made with them (core/join.ts: ids of people, for
+administrators and the loader only); one the account closed itself (`details.fell`) counts for nothing against it. While one waits, what the account adds is on a provisional person (`person.id` =
 `waiting <account id>`, hidden: core/waiting.ts). **`contribution`** — what a member added about themselves, as one item of
 the administrators' queue. `account_id` is no foreign key (migration 021): a contribution outlives a removed account.
 
@@ -432,7 +435,8 @@ only a pointer for members. A preview is one lookup by `token_hash` with the mak
 
 **`change_log`** — `id` (time-ordered), `at`, `account_id`, `actor` (account, import, script),
 `table_name`, `row_id`, `action`, `before`, `after` (`jsonb`: the whole record before and after),
-`suggestion_id`, `reason`, `detail`, `undone_at`/`undone_by`, `undoes`. Every write to the tree by
+`suggestion_id`, `reason`, `detail` (`member: true` for what a member changed, `assistant`: the name of the assistant it came
+through), `undone_at`/`undone_by`, `undoes`. Every write to the tree by
 anyone, imports included. An entry for hiding or removing has no `before`/`after`; removing something
 for good also blanks what earlier entries kept of it.
 

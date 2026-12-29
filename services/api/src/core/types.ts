@@ -20,6 +20,8 @@ export interface Union {
    * recorded and one of the two has a recorded death (`who`: whose, the earlier of the two).
    */
   end: { reason: string | null; d: string | null; year: number | null; p?: string; by: 'link' | 'death'; who?: string } | null;
+  /** One of the two said so when they added themselves, and nobody has confirmed it (`Person.unconfirmed`). */
+  unconfirmed?: true;
 }
 
 export interface TimelineEntry {
@@ -99,6 +101,11 @@ export interface Person {
   photo?: string;
   /** Set on every record an approved suggestion touched or created. */
   overlay?: true;
+  /**
+   * Served only: nobody has confirmed that they belong here. `self`: they added themselves when they joined; `named`: the
+   * parent somebody named who did (core/joined.ts). Gone once an administrator has said yes to that account, or graded them.
+   */
+  unconfirmed?: 'self' | 'named';
 }
 
 /**

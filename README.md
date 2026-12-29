@@ -36,12 +36,12 @@ A private website for your family's history: the tree, the stories, the places a
 ## What it does
 
 - **Private by default.** Every page is behind a sign-in with a second step. Nobody can sign up: an administrator invites each relative.
-- **Nothing changes unseen.** What a relative adds or corrects waits for an administrator, or for the person it is about. Changes are
-  kept in a log, and nearly all can be undone there.
+- **Nothing changes unseen.** What a relative corrects by hand shows at once and is kept in a log, where an administrator sees what is new and can
+  undo nearly all of it. A picture of somebody who has an account waits for them, and only an administrator removes a person.
 - **Every statement can carry its sources**, down to a single date. The site keeps its own copy of the web pages you cite, for the day
   they are gone.
 - **Relatives can bring their own AI assistant.** It connects through a standard connector (MCP), sees what that relative may see, and
-  proposes under the same rules. People decide.
+  proposes. That relative or an administrator decides, unless the relative lets that assistant make changes itself.
 - **As tangled as real families are.** One site takes the families of everyone who married in, second marriages, step-families and
   adoptions, branches that never meet, even a family with no tie to yours. Each person sees it from where they stand.
 - **It is yours.** It runs in your own AWS account or on your own machine, and you can export the whole record whenever you like.

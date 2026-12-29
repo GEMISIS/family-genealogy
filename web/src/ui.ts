@@ -163,7 +163,7 @@ declare module './core.ts' {
     sideClass(p: { id?: string; side?: string }): string;
     avatar(p: { name?: string; side?: string; photo?: string }, extra?: string): string;
     statusWord(s: string): string;
-    pill(p: { status?: string }): string;
+    pill(p: { status?: string; unconfirmed?: 'self' | 'named'; id?: string }): string;
     /** A lifespan for a list, a chip, a card or a heading: "1907 – 1970"; a living person "1961 – now";
         "Living" only when a living person has no year on record. */
     when(p: Lifespan): string;
@@ -292,7 +292,9 @@ const SIDE: Record<string, string> = { b: 'r', s: 'n' };
 u.avatar = (p, extra) => '<span class="avatar ' + u.sideClass(p) + (extra ? ' ' + extra : '') + '" aria-hidden="true">' + (p.photo ? '<img src="' + esc(p.photo) + '" alt="" loading="lazy">' : esc(u.initials(p))) + '</span>';
 const STATUS_WORD: Record<string, string> = { confirmed: 'Confirmed', probable: 'Probable', lead: 'Lead only', unknown: 'Name not yet found', rejected: 'Rejected' };
 u.statusWord = (s) => STATUS_WORD[s] || s;
-u.pill = (p) => (p.status ? '<span class="pill ' + esc(p.status) + '">' + esc(u.statusWord(p.status)) + '</span>' : '');
+/* somebody nobody has confirmed yet is marked with that, in place of how sure the record is of them */
+const UNCONFIRMED = { self: 'Added themselves · not yet confirmed', named: 'Named by a new member · not yet confirmed' };
+u.pill = (p) => (p.unconfirmed ? '<span class="pill unconfirmed">' + (p.unconfirmed === 'self' && st.user && p.id && st.user.personId === p.id ? 'You added yourself · not yet confirmed' : UNCONFIRMED[p.unconfirmed]) + '</span>' : p.status ? '<span class="pill ' + esc(p.status) + '">' + esc(u.statusWord(p.status)) + '</span>' : '');
 /* The lifespan under a name. The record's years read "1907 – 1970", "c. 1850 – aft. 1900", "d. 1890", and
    "b. 1961" for someone whose death is not on record. A living person has a lifespan like everyone else:
    "1961 – now"; "Living" alone only when no year is known. living/minor are only labels: nobody's details
@@ -321,7 +323,7 @@ u.whenWords = (p) => {
 u.whenOf = (id, years) => { const p = id ? st.P[id] : undefined; return (p ? u.when(p) : '') || String(years || '').trim(); };
 /* start.ts words relationships to the starting person; someone who is not in the index keeps the label they came with */
 u.relOf = (p) => (typeof A.rel === 'function' && st.P[p.id] ? A.rel(p.id, { short: true }) : p.rel || '');
-u.chip = (p, sub) => '<a class="chip ' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span><span class="chip-y">' + esc(sub != null ? sub : (u.when(p) || u.relOf(p))) + '</span></span></a>';
+u.chip = (p, sub) => '<a class="chip ' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span><span class="chip-y">' + esc(sub != null ? sub : (u.when(p) || u.relOf(p))) + '</span>' + (p.unconfirmed ? '<span class="chip-y">Not yet confirmed</span>' : '') + '</span></a>';
 u.yearOf = (p) => { const m = knownYears((p.born && p.born.d) || p.years).match(/\b(1[4-9]\d\d|20\d\d)\b/); return m ? +m[1] : 0; };
 u.byBirth = (a, b) => (u.yearOf(a) || 9999) - (u.yearOf(b) || 9999);
 /* parents to draw: proven and probable ones, plus unproven leads when the viewer has them switched on */

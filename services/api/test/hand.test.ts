@@ -18,7 +18,7 @@ const register = [{ kind: 'link', url: 'https://example.org/register/12', title:
 
 function raw(): RawData {
   const base = fixtureRaw();
-  const service = (id: string, person_id: string, person_name: string) => ({ service_id: id, person_id, person_name, conflict: 'Cold War and later', unit: 'Signals', rank: 'Corporal', from: '1994', to: '1996', grade: 'confirmed', order: 1, src: [1], battles: [{ battle: 'Harwell exercise', battle_name: 'Harwell exercise', presence: 'present', outcome: 'unharmed', grade: 'probable' }] });
+  const service = (id: string, person_id: string, person_name: string) => ({ service_id: id, person_id, person_name, conflict: 'Civil War', side: 'Union', unit: 'Signals', rank: 'Corporal', from: '1862', to: '1865', grade: 'confirmed', order: 1, src: [1], battles: [{ battle: 'Battle of Shiloh', battle_name: 'Battle of Shiloh', presence: 'present', outcome: 'unharmed', grade: 'probable' }] });
   return {
     ...base,
     media: [...fixtureMedia(), { id: 'm-two', file: 'p/def456.jpg', w: 10, h: 12, people: ['bea', 'gus', 'ivy'], kind: 'photo', caption: 'The family at York', year: 1996, avatarFor: 'ivy', avatar: 'p/d4e5f6.jpg' }],
@@ -202,7 +202,7 @@ describe('the same on the other routes', () => {
   const journey = { title: 'To Dunmere', kind: 'relocation', from: 'Leeds', to: 'Dunmere', people: [{ id: 'gus' }] };
   const story = { title: 'The mill race', markdown: 'They ran it every May.', summary: 'A race at the mill', sources: goodSources };
   const OTHERS: [string, (c: Client) => Promise<{ status: number; body: any }>, (c: Client) => Promise<boolean>][] = [
-    ['a person on their own', (c) => c.post('/api/people', { name: 'Hal Linden', sources: register }), async (c) => (await c.get('/api/namesakes?name=Hal%20Linden')).body.candidates.length === 1],
+    ['a person on their own', (c) => c.post('/api/people', { name: 'Hal Linden', sources: register }), async (c) => JSON.stringify((await c.get('/api/namesakes?name=Hal%20Linden')).body).includes('hal-linden')],
     ['a person as somebody’s child', (c) => c.post('/api/people', { name: 'Hal Linden', sources: register, link: { relation: 'child', personId: 'gus' }, allowUnusual: true }), async (c) => (await page(c, 'gus')).includes('Hal Linden')],
     ['a journey', (c) => c.post('/api/suggestions', { kind: 'journey', summary: 'A journey', details: '', sources: goodSources, journey }), async (c) => (await page(c, 'gus')).includes('Dunmere')],
     ['a record', (c) => c.post('/api/suggestions', { kind: 'fact', summary: 'A record', details: '', sources: goodSources, fact }), async (c) => (await page(c, 'gus')).includes('Finished at the mill school')],
@@ -247,5 +247,231 @@ describe('the same on the other routes', () => {
     expect((await w.admin.get('/api/admin/suggestions')).body.suggestions.map((s: { id: string }) => s.id)).toEqual([sent.id]);
     // and on another page they are not for somebody nobody has confirmed
     expect((await w.bea.post('/api/suggestions', { personId: 'gus', kind: 'correction', summary: 'The mill was in Tarrow', details: 'So my mother said.', sources: goodSources })).body.error).toBe('link_unconfirmed');
+  });
+});
+
+describe('what a newcomer enters about themselves', () => {
+  it.each(['confirmed', 'self-confirmed'] as const)('a portrait, a home and an event are on their page at once, for everybody (%s)', async (state) => {
+    const w = await world();
+    await w.t.db.execute('UPDATE fh.account SET link_state = $1 WHERE person_id = $2', [state, 'bea']);
+    w.t.app.deps.forgetUser((await w.bea.get('/api/me')).body.user.sub);
+    const picture = ok(await w.bea.post('/api/me/story/pictures', { uploadId: await uploadFile(w.t, w.bea), profile: true, caption: 'At the shore' })).body.picture;
+    ok(await w.bea.post('/api/me/story/events', { kind: 'residence', place: 'Millbrook, England', fromYear: 1998 }));
+    ok(await w.bea.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill', date: '1995' }));
+    const seen = await page(w.lee, 'bea');
+    for (const words of ['Millbrook', 'Began at the mill', 'At the shore']) expect(seen).toContain(words);
+    expect((await w.lee.get('/api/people/bea')).body.person.photo).toBeTruthy();
+    expect((await w.lee.get(`/api/story/pictures/${picture.id}/file`)).status).toBe(302);
+    expect((await w.admin.get('/api/admin/contributions')).body.contributions).toEqual([]);
+  });
+});
+
+describe('the two that still wait', () => {
+  /** Mia is Lee's cousin and has an account; Bea is confirmed here. */
+  async function holders() {
+    const w = await world();
+    await w.t.db.execute("UPDATE fh.account SET link_state = 'confirmed' WHERE person_id = 'bea'");
+    w.t.app.deps.forgetUser((await w.bea.get('/api/me')).body.user.sub);
+    return w;
+  }
+  const waitingFor = async (c: Client) => (await c.get('/api/me/approvals')).body.waiting;
+
+  it('a picture added to the page of somebody with an account: they look at it, and it shows once they agree', async () => {
+    const w = await holders();
+    const upload = async () => ({ op: { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), caption: 'At the forge', asPortrait: true } });
+    const sent = await w.lee.post('/api/people/bea/profile/changes', await upload());
+    expect([sent.status, sent.body.change.needs, sent.body.change.waitingOn.map((p: { id: string }) => p.id)]).toEqual([202, 'subject', ['bea']]);
+    const other = await signUpRelative(w.t, await inviteFor(w.t, 'uma'), 'uma@family.test', 'Uma', 'Alder');
+    expect(await page(other, 'bea')).not.toContain('At the forge');
+    const [item] = await waitingFor(w.bea);
+    expect(item).toMatchObject({ critical: false, after: { caption: 'At the forge', asPortrait: true } });
+    // the picture opens for whoever is asked, and for nobody else
+    expect((await w.bea.get(item.after.url)).status).toBe(302);
+    expect((await other.get(item.after.url)).status).toBe(403);
+    // its sender cannot answer for them
+    expect((await w.lee.post(`/api/me/approvals/${item.id}`, { decision: 'approve' })).status).toBe(404);
+    expect(ok(await w.bea.post(`/api/me/approvals/${item.id}`, { decision: 'approve' })).body.change.state).toBe('applied');
+    expect(await page(other, 'bea')).toContain('At the forge');
+    // or an administrator answers
+    const again = ok(await w.lee.post('/api/people/bea/profile/changes', { op: { ...(await upload()).op, caption: 'By the race' } })).body.change;
+    ok(await w.admin.post(`/api/admin/suggestions/${again.id}/decision`, { decision: 'approve' }));
+    expect(await page(other, 'bea')).toContain('By the race');
+  });
+
+  it('another portrait of theirs, and a name on a picture: the same; what is on nobody’s page but theirs waits alone', async () => {
+    const w = await holders();
+    const portrait = await w.lee.post('/api/people/bea/profile/changes', { op: { op: 'portrait', mediaId: 'm-two' } });
+    expect([portrait.status, portrait.body.change.needs]).toEqual([202, 'subject']);
+    const tag = await w.lee.post('/api/media/m-gus/tags', { personId: 'bea' });
+    expect([tag.status, tag.body.applied, tag.body.pending.length]).toEqual([202, false, 1]);
+    const items = await waitingFor(w.bea);
+    expect(items.map((i: { key: string }) => i.key).sort()).toEqual(['picture:m-gus', 'portrait']);
+    const named = items.find((i: { key: string }) => i.key === 'picture:m-gus');
+    expect((await w.bea.post(`/api/me/approvals/${named.id}`, { decision: 'reject' })).body.error).toBe('reason_required');
+    ok(await w.bea.post(`/api/me/approvals/${named.id}`, { decision: 'approve' }));
+    expect((await w.lee.get('/api/media/m-gus')).body.tags.map((x: any) => x.person.id)).toContain('bea');
+    expect((await waitingFor(w.bea)).length).toBe(1);
+    // a new picture on the page of somebody without an account shows at once; whoever in it has one is asked about their name
+    const both = ok(await w.lee.post('/api/people/gus/profile/changes', { op: { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), caption: 'Both of them', people: ['bea'] } })).body;
+    expect(both.applied).toBe(true);
+    expect(await page(w.bea, 'gus')).toContain('Both of them');
+    expect(await page(w.lee, 'bea')).not.toContain('Both of them');
+    expect((await waitingFor(w.bea)).length).toBe(2);
+    // one's own page is one's own
+    expect(ok(await w.lee.post('/api/people/lee/profile/changes', { op: { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), caption: 'Only me' } })).body.applied).toBe(true);
+  });
+
+  it('removing a person: on no route of a member’s, and an assistant with every right has no such change', async () => {
+    const w = await holders();
+    for (const c of [w.lee, w.bea]) expect((await c.post('/api/admin/remove', { kind: 'person', id: 'gus', reason: 'x' })).status).toBe(403);
+    await expect(sendBy(w, await assistant(w, true), { own: 'refused', op: async () => ({ op: 'person-remove', id: 'gus' }) }, 'gus')).rejects.toThrow();
+    expect(PROFILE_OPS).not.toContain('person-remove');
+  });
+
+  it('an assistant with the right waits for the same people, and what its member keeps goes on to them', async () => {
+    const w = await holders();
+    // (research by an assistant stays where it is allowed)
+    ok(await w.bea.patch('/api/me', { researchConsent: true }));
+    const x: Case = { own: 'refused', op: async () => ({ op: 'portrait', mediaId: 'm-two' }) };
+    const direct = await sendBy(w, await assistant(w, true), x, 'bea');
+    expect(direct.results).toMatchObject([{ outcome: 'waiting', needs: 'subject' }]);
+    ok(await w.lee.post(`/api/suggestions/${direct.results[0].id}/withdraw`));
+    const held = await sendBy(w, await assistant(w, false), x, 'bea');
+    const id = held.results[0].id;
+    expect((await w.lee.post('/api/me/approvals/decisions', { decisions: [{ id, decision: 'keep' }] })).body.results).toEqual([{ id, outcome: 'waiting' }]);
+    ok(await w.bea.post(`/api/me/approvals/${id}`, { decision: 'approve' }));
+    expect((await profile(w.lee, 'bea')).header.pictures.find((p: { mediaId: string }) => p.mediaId === 'm-two').chosen).toBe(true);
+  });
+});
+
+describe('a death', () => {
+  it('of somebody without an account is recorded like any change; of somebody with one, by an administrator', async () => {
+    const w = await world();
+    const died = (id: string) => w.lee.post(`/api/people/${id}/profile/changes`, { op: { op: 'fields', fields: { died: { d: '3 May 2024' }, living: false }, was: { died: {}, living: true } }, sources: register });
+    expect((await profile(w.lee, 'tom')).died).toMatchObject({ editable: true, onChange: 'at-once' });
+    expect(ok(await died('tom')).body.applied).toBe(true);
+    expect((await w.bea.get('/api/people/tom')).body.person).toMatchObject({ died: { d: '3 May 2024' } });
+    expect((await w.bea.get('/api/people/tom')).body.person.living).toBeFalsy();
+    expect((await profile(w.lee, 'bea')).died).toMatchObject({ editable: false });
+    const no = await died('bea');
+    expect([no.status, no.body.error]).toEqual([403, 'ask_administrator']);
+    expect(no.body.message).toContain('Bea Alder has an account here');
+    // a line that says so is the same; one about somebody else’s funeral is a line like any other
+    const event = (title: string) => w.lee.post('/api/people/bea/profile/changes', { op: { op: 'life-add', item: { type: 'event', kind: 'other', title, date: '2024' } }, sources: register });
+    expect((await event('Funeral at Millbrook')).body.error).toBe('ask_administrator');
+    expect(ok(await event('Funeral of her uncle')).body.applied).toBe(true);
+    // nor of oneself
+    expect((await w.lee.post('/api/people/lee/profile/changes', { op: { op: 'fields', fields: { living: false }, was: { living: true } }, sources: register })).body.error).toBe('ask_administrator');
+  });
+});
+
+describe('the switch', () => {
+  it('is off for every connection, set by the member alone, lasts while the connection does, and is asked of the server at every use', async () => {
+    const w = await world();
+    const made = ok(await w.lee.post('/api/me/tokens', { label: 'Helper' })).body;
+    const { verifyBearer } = w.t.app.deps.tokens;
+    expect(await verifyBearer(made.token)).toMatchObject({ assistantChanges: false, isAdmin: false });
+    expect((await w.lee.get('/api/me/tokens')).body[0]).toMatchObject({ changes: false, admin: false });
+    // nobody else, nor the assistant itself (no route under /api takes a token), nor both rights in one go
+    expect((await w.bea.patch(`/api/me/tokens/${made.id}`, { changes: true })).status).toBe(404);
+    expect((await w.admin.patch(`/api/me/tokens/${made.id}`, { changes: true })).status).toBe(404);
+    const itself = await w.t.app.handle({ method: 'PATCH', path: `/api/me/tokens/${made.id}`, query: {}, headers: { authorization: `Bearer ${made.token}`, 'x-fh': '1', 'content-type': 'application/json' }, cookies: {}, body: JSON.stringify({ changes: true }) } as never);
+    expect(itself.status).toBe(401);
+    expect((await w.lee.patch(`/api/me/tokens/${made.id}`, { changes: true, admin: true })).status).toBe(400);
+    expect((await w.lee.patch(`/api/me/tokens/${made.id}`, { changes: 'yes' })).status).toBe(400);
+    expect(await verifyBearer(made.token)).toMatchObject({ assistantChanges: false });
+    // on: the token made before has it from its next use; it is in the audit trail, and the member is told
+    ok(await w.lee.patch(`/api/me/tokens/${made.id}`, { changes: true }));
+    expect(await verifyBearer(made.token)).toMatchObject({ assistantChanges: true, assistantAdmin: false, isAdmin: false });
+    const entry = (await w.admin.get('/api/admin/changes?table=account')).body.changes.find((c: { action: string }) => c.action === 'assistant-changes-changed');
+    expect(entry).toMatchObject({ right: { on: true, one: true, name: 'Helper' } });
+    expect(w.t.outbox.some((m) => m.subject.startsWith('An assistant may now make changes in your name'))).toBe(true);
+    // off again, at once
+    ok(await w.lee.patch(`/api/me/tokens/${made.id}`, { changes: false }));
+    expect(await verifyBearer(made.token)).toMatchObject({ assistantChanges: false });
+  });
+
+  it('nothing an assistant says of itself counts: without the right it cannot ask to be taken as its member’s hand, nor answer for them', async () => {
+    const w = await world();
+    const user = await assistant(w, false), edits = w.t.app.deps.profileEdits;
+    await expect(edits.submitSet(user, 'gus', { summary: 'What it says', changes: [{ op: { op: 'life-add', item: line }, sources: register }] }, { via: 'mcp', asMember: true })).rejects.toMatchObject({ code: 'forbidden' });
+    const sent = await sendBy(w, user, CASES['life-add'] as Case, 'gus');
+    await expect(w.t.app.deps.suggestions.decide(user, sent.results[0].id, { decision: 'approve' }, { via: 'mcp', as: 'hand' })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(w.t.app.deps.suggestions.decide(user, sent.results[0].id, { decision: 'approve' }, { via: 'mcp' })).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('an unconfirmed member’s assistant changes their own page and no other, with the right or without', async () => {
+    const w = await world();
+    const made = ok(await w.bea.post('/api/me/tokens', { label: 'Helper' })).body;
+    ok(await w.bea.patch(`/api/me/tokens/${made.id}`, { changes: true }));
+    const user = (await w.t.app.deps.tokens.verifyBearer(made.token)) as SessionUser;
+    expect((await sendBy(w, user, CASES['life-add'] as Case, 'bea')).results[0].outcome).toBe('applied');
+    await expect(sendBy(w, user, CASES['life-add'] as Case, 'gus')).rejects.toMatchObject({ code: 'link_unconfirmed' });
+  });
+});
+
+describe('"Not them"', () => {
+  it('what an unconfirmed member changed of the page is as it was, and what they added is theirs again', async () => {
+    const w = await world();
+    const sub = (await w.bea.get('/api/me')).body.user.sub as string;
+    // (they said that they are Bea a while ago; what is from before that is none of it)
+    w.t.advance(60_000);
+    const before = await profile(w.admin, 'bea');
+    const as = async (x: Case) => ok(await send(w, w.bea, x, 'bea'));
+    await as(CASES.fields as Case);
+    await as(CASES['name-add'] as Case);
+    await as(CASES['service-edit'] as Case);
+    await as(CASES.portrait as Case);
+    await as(CASES['life-add'] as Case);
+    await as(CASES['picture-add'] as Case);
+    ok(await w.bea.post('/api/people/bea/profile/changes', { op: { op: 'fields', fields: { about: 'Keeps bees.' }, was: { about: null } } }));
+    ok(await w.bea.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' }));
+    // an administrator has put one thing right since: it stays
+    ok(await w.admin.post('/api/people/bea/profile/changes', { op: { op: 'service-edit', id: 's-bea', service: { rank: 'Major' }, was: { rank: 'Sergeant' } } }));
+    ok(await w.admin.post(`/api/admin/users/${sub}/link`, { unlink: true, personId: 'bea', unconfirmed: true }));
+    const after = await profile(w.admin, 'bea');
+    for (const k of ['about', 'born', 'texts'] as const) expect(after[k].value ?? after[k].narrative?.value ?? null, k).toEqual(before[k].value ?? before[k].narrative?.value ?? null);
+    expect(after.born.sources).toEqual(before.born.sources);
+    expect(after.header.names.map((n: { full: string }) => n.full)).toEqual(before.header.names.map((n: { full: string }) => n.full));
+    expect(after.header.pictures.filter((p: { chosen: boolean }) => p.chosen)).toEqual(before.header.pictures.filter((p: { chosen: boolean }) => p.chosen));
+    expect(after.facts.find((f: { key: string }) => f.key === 'service:s-bea').value.rank).toBe('Major');
+    expect(await page(w.lee, 'bea')).not.toMatch(/Tarrow|At the forge|Learned to sail|Keeps bees|Hal Linden|1951/);
+    // the entries are the account's own again
+    const mine = `waiting ${sub}`;
+    expect(Number((await w.t.db.query<{ n: number }>('SELECT count(*) AS n FROM fh.event WHERE person_id = $1', [mine]))[0].n)).toBe(2);
+    expect(Number((await w.t.db.query<{ n: number }>('SELECT count(*) AS n FROM fh.media_person WHERE person_id = $1', [mine]))[0].n)).toBe(1);
+  });
+});
+
+describe('what administrators see of it', () => {
+  it('what members changed since they last looked: counted by change, newest first, for each administrator alone, and taken back', async () => {
+    const w = await world();
+    const news = async () => (await w.admin.get('/api/admin/changes/new')).body;
+    expect(await news()).toEqual({ count: 0, seen: null });
+    ok(await send(w, w.lee, CASES.fields as Case, 'gus'));
+    w.t.advance(1000);
+    ok(await send(w, w.lee, CASES['life-add'] as Case, 'gus'));
+    await given(w, 'gus', { op: 'name-add', name: { kind: 'alias', full: 'Ned Voss' } });
+    expect((await news()).count).toBe(2);
+    const { changes } = (await w.admin.get('/api/admin/changes?members=1')).body;
+    expect(changes[0]).toMatchObject({ table: 'event', member: true, canUndo: true });
+    ok(await w.admin.post('/api/admin/changes/seen', { upTo: changes[0].id }));
+    expect(await news()).toEqual({ count: 0, seen: changes[0].id });
+    // (an older place in the log does not bring them back)
+    ok(await w.admin.post('/api/admin/changes/seen', { upTo: changes[changes.length - 1].id }));
+    expect((await news()).seen).toBe(changes[0].id);
+    ok(await w.admin.post(`/api/admin/changes/${changes[0].id}/undo`, { reason: 'Another family' }));
+    expect(await page(w.lee, 'gus')).not.toContain('Tarrow');
+    for (const path of ['/api/admin/changes/new', '/api/admin/changes?members=1']) expect((await w.lee.get(path)).status).toBe(403);
+  });
+
+  it.each(['life-edit', 'life-remove', 'portrait', 'picture-add', 'picture-edit', 'picture-untag', 'picture-remove', 'journey-remove', 'service-remove', 'journey-edit'] as const)('%s can be taken back from the change log', async (op) => {
+    const w = await world(), x = CASES[op] as Case;
+    await x.before?.(w, 'gus');
+    ok(await send(w, w.lee, x, 'gus'));
+    expect(await shows(w, x, w.bea, 'gus')).toBe(true);
+    const entry = (await w.admin.get('/api/admin/changes?members=1')).body.changes.find((c: { canUndo: boolean; table: string }) => c.canUndo && c.table !== 'source');
+    ok(await w.admin.post(`/api/admin/changes/${entry.id}/undo`, { reason: 'Not so' }));
+    expect(await shows(w, x, w.bea, 'gus')).toBe(false);
   });
 });

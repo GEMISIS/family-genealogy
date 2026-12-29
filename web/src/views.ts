@@ -250,18 +250,21 @@ function mountHomeTree(p: LightPerson, own: boolean, h: HomeAnswer, seq: number)
     const ancestors = line.map((a) => { const q = P(a.id)!; return { id: a.id, name: q.name, years: u.when(q), ahn: a.ahn, rel: lib.genOf(a.ahn) <= maxGen ? A.rel(a.id) : '' }; }).concat(beyond);
     const family = homeFamily(p, HOME_DOWN, (q) => lib.sureOf(q, onSite));
     const model = lib.buildTree({ root: { id: p.id, name: p.name, years: u.when(p), rel: own ? 'you' : '' }, ancestors, family, wide, maxGen });
+    /* who added themselves, or was named by somebody who did, and is not confirmed yet, says so under the name, on the card and in the list */
+    const notYet = (id: string): string => (P(id)?.unconfirmed ? 'not yet confirmed' : '');
+    model.nodes.forEach((x) => { if (notYet(x.id)) x.mark = notYet(x.id); });
     /* the text alternative, and what Tab walks through: the same people, generation by generation, each a link; then the families */
     const byGen = new Map<number, typeof model.nodes>();
     model.nodes.forEach((x) => { if (x.kind !== 'anc') return; const l = byGen.get(x.gen) || []; l.push(x); byGen.set(x.gen, l); });
     const gens = [...byGen.keys()].sort((a, c) => a - c);
-    const said = (x: (typeof model.nodes)[number]): string => [x.name, x.years, x.rel, x.more ? x.more.toLocaleString('en-US') + (grownOnSite(st.meta) ? ' more ' : ' more confirmed ') + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond, on the full tree' : ''].filter(Boolean).join(', ');
+    const said = (x: (typeof model.nodes)[number]): string => [x.name, x.years, x.rel, x.mark, x.more ? x.more.toLocaleString('en-US') + (grownOnSite(st.meta) ? ' more ' : ' more confirmed ') + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond, on the full tree' : ''].filter(Boolean).join(', ');
     const named = new Map(model.nodes.map((x) => [x.id, x] as [string, (typeof model.nodes)[number]]));
-    const link = (id: string): string => { const x = named.get(id); return x ? '<a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc([x.name, x.years, x.rel].filter(Boolean).join(', ')) + '</a>' : ''; };
+    const link = (id: string): string => { const x = named.get(id); return x ? '<a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc([x.name, x.years, x.rel, x.mark].filter(Boolean).join(', ')) + '</a>' : ''; };
     const g = model.grove, alone = g ? g.acorns.filter((a) => a.family < 0).map((a) => a.id) : [];
     const famLine = (f: GroveFamily): string => link(f.person.id) + (f.partner ? ' and ' + link(f.partner.id) : '') + (f.families.length || f.acorns.length ? '; their children: ' + f.families.map((j) => g!.families[j].person.id).concat(f.acorns).map(link).join('; ') : '');
     const families = g ? alone.map((id) => '<li>' + link(id) + '</li>').join('') + g.families.map((f) => '<li>' + famLine(f) + '</li>').join('') + (g.more ? '<li><a href="#tree">' + esc('and ' + g.more + (g.more === 1 ? ' more family' : ' more families') + ', on the full tree') + '</a></li>' : '') : '';
     const list = u.el('t3-list');
-    list.innerHTML = '<ol><li><a href="#p-' + esc(p.id) + '" data-t3="' + esc(p.id) + '">' + esc([p.name, own ? 'you' : '', 'the trunk'].filter(Boolean).join(', ')) + '</a></li>' +
+    list.innerHTML = '<ol><li><a href="#p-' + esc(p.id) + '" data-t3="' + esc(p.id) + '">' + esc([p.name, own ? 'you' : '', notYet(p.id), 'the trunk'].filter(Boolean).join(', ')) + '</a></li>' +
       gens.map((g) => '<li><span>' + genWord(g) + '</span><ul>' + byGen.get(g)!.map((x) => '<li><a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc(said(x)) + '</a></li>').join('') + '</ul></li>').join('') +
       (families ? '<li><span>Children and their families</span><ul>' + families + '</ul></li>' : '') + '</ol>';
     const tip = u.el('t3-tip'), canvas = u.el('t3-canvas', HTMLCanvasElement);
@@ -273,7 +276,7 @@ function mountHomeTree(p: LightPerson, own: boolean, h: HomeAnswer, seq: number)
         if (!x || !at) { tip.hidden = true; return; }
         tip.innerHTML = x.kind === 'more'
           ? '<b>' + esc(x.name.charAt(0).toUpperCase() + x.name.slice(1)) + '</b><span>On the full tree</span>'
-          : '<b>' + esc(x.name) + '</b>' + (x.years ? '<span>' + esc(x.years) + '</span>' : '') + (x.rel ? '<span>' + esc(x.rel.charAt(0).toUpperCase() + x.rel.slice(1)) + '</span>' : '') +
+          : '<b>' + esc(x.name) + '</b>' + (x.years ? '<span>' + esc(x.years) + '</span>' : '') + (x.rel ? '<span>' + esc(x.rel.charAt(0).toUpperCase() + x.rel.slice(1)) + '</span>' : '') + (x.mark ? '<span>' + esc(x.mark.charAt(0).toUpperCase() + x.mark.slice(1)) + '</span>' : '') +
             (x.more ? '<span class="t3-more">' + x.more.toLocaleString('en-US') + (grownOnSite(st.meta) ? ' more ' : ' more confirmed ') + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond this twig</span>' : '');
         tip.hidden = false; place(at);
       },
@@ -511,7 +514,11 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const fam = (label: string, list: PersonLine[], ghost?: string, link?: 'parent' | 'child' | 'partner', subs?: Record<string, string>): string => (list.length || ghost ? '<p class="fam-label">' + label + '</p>' + list.map((q) => (link && withLinks ? '<div class="fam-link" data-link="' + link + '" data-id="' + esc(q.id) + '">' + chip(q, subs && subs[q.id]) + '<div class="fam-ev"></div></div>' : chip(q, subs && subs[q.id]))).join('') + (ghost || '') : '');
   /* husbands, wives and partners: those of now first, then former ones by date, each saying how it ended */
   const partners = partnerLines(p.id, (p.spouses || []).map((s) => s.id).filter((x) => !!P(x)), p.unions, (x) => P(x));
-  const partnerSubs: Record<string, string> = {}; partners.forEach((x) => { if (x.label) partnerSubs[x.id] = x.label; });
+  const partnerSubs: Record<string, string> = {}; partners.forEach((x) => {
+    /* (a marriage that somebody who added themselves told of: their own chip says it already) */
+    const waits = !P(x.id)?.unconfirmed && (p.unions || []).some((y) => y.id === x.id && y.unconfirmed) ? 'not yet confirmed' : '', sub = [x.label, waits].filter(Boolean).join(' · ');
+    if (sub) partnerSubs[x.id] = sub.charAt(0).toUpperCase() + sub.slice(1);
+  });
   const stepCard = (side: 'parent' | 'child', q: PersonLine, sub?: string): string => (ownStep[q.id] && withLinks ? '<div class="fam-link" data-link="' + side + '" data-id="' + esc(q.id) + '">' + chip(q, sub) + '<div class="fam-ev"></div></div>' : chip(q, sub));
   const more = (which: 'parents' | 'children'): string => (withLinks ? '<div class="fam-more" data-more="' + which + '" hidden></div>' : '');
   /* the record's own timeline: all there is on the static site, and what stands when the life cannot be read */

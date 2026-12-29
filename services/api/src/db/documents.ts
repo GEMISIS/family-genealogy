@@ -4,7 +4,7 @@
  * taken a task, its notes, a member's proposed task.
  *
  * None of this is part of the tree the function holds in memory, so writing here does not move the
- * tree version.
+ * tree version. (One kind is, and is written in the transactions that make and confirm people: core/join.ts, `unconfirmed`.)
  */
 import type { Db, Queryable, Row } from './types';
 import { isDuplicate } from './types';
