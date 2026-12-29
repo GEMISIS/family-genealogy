@@ -74,8 +74,8 @@ const decide = (admin: Client, id: string, body: unknown) => admin.post(`/api/ad
 async function noPlaceLeft(t: TestApp): Promise<void> {
   for (const from of ["fh.person WHERE hidden_by = 'waiting'", "fh.event WHERE person_id LIKE 'waiting%'", "fh.media_person WHERE person_id LIKE 'waiting%'", "fh.contribution WHERE person_id LIKE 'waiting%'"]) expect(await count(t, from), from).toBe(0);
 }
-async function world(email = 'rowan@family.test') {
-  const t = makeApp();
+async function world(email = 'rowan@family.test', memberChanges: 'at-once' | 'approve-first' = 'at-once') {
+  const t = makeApp({ memberChanges });
   const admin = await signInAdmin(t);
   return { t, admin, ...(await join(t, email)) };
 }
@@ -170,8 +170,8 @@ describe('what somebody who waits can reach', () => {
 });
 
 describe('an administrator says it is them', () => {
-  it('all of it is on the person they said they are, waiting for review as a member\'s is, and the steps they did stay done', async () => {
-    const { t, admin, c, sub } = await world();
+  it.each(['at-once', 'approve-first'] as const)('all of it is on the person they said they are, as a member\'s own entries are (%s), and the steps they did stay done', async (mode) => {
+    const { t, admin, c, sub } = await world('rowan@family.test', mode);
     const held = await claimBea(c);
     expect(held).toMatchObject({ settled: false, state: 'details', identity: { mode: 'waiting', request: { kind: 'claim' } } });
     expect(steps(held)).toEqual(['done', 'current', 'todo', 'todo', 'todo']);
@@ -183,7 +183,10 @@ describe('an administrator says it is them', () => {
     // consent given while they wait opens nothing yet
     expect(await t.app.deps.profiles.consents()).toEqual([]);
 
+    const version = async () => Number((await one(t, 'SELECT version FROM fh.tree_version')).version);
+    const before = await version();
     expect(ok(await decide(admin, request.id, { decision: 'approve' })).body).toMatchObject({ status: 'approved', personId: 'bea', settled: true });
+    if (mode === 'at-once') expect(await version()).toBeGreaterThan(before);
     expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'bea', settled: true, setup: 'done', researchConsent: true, birthSurname: 'Voss' });
     expect((await t.app.deps.profiles.consents()).map((x) => x.personId)).toEqual(['bea']);
     const story = (await c.get('/api/me/story')).body;
@@ -192,17 +195,41 @@ describe('an administrator says it is them', () => {
     expect(story.pictures.map((p: { id: string; profile: boolean; people: string[] }) => [p.id, p.profile, p.people]).sort()).toEqual([[portrait.id, true, ['bea']], [other.id, false, ['bea']]].sort());
     await noPlaceLeft(t);
 
-    // nobody else sees them before an administrator has looked: they are in the ordinary queue, and announced once
     const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
-    expect(JSON.stringify((await lee.get('/api/people/bea/life')).body)).not.toContain('Millbrook');
+    const life = async () => JSON.stringify((await lee.get('/api/people/bea/life')).body);
+    const notices = async () => (await admin.get('/api/admin/notices')).body.notices.filter((n: { accountId: string }) => n.accountId === sub);
+    // (nobody else is named in a picture of somebody who waits)
+    expect(await count(t, "fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE m.contributed_by = $1 AND mp.person_id <> 'bea'", [sub])).toBe(0);
+    expect(await count(t, "fh.place WHERE name LIKE 'Millbrook%'")).toBe(1);
+    const lines = () => t.db.query<{ action: string; marked: boolean }>("SELECT action, (detail ->> 'member') = 'true' AS marked FROM fh.change_log WHERE table_name IN ('event', 'media') AND account_id = $1", [sub]);
+    if (mode === 'at-once') {
+      // the family sees all of it at once, and nothing is left for an administrator to approve
+      for (const words of ['Millbrook', 'Began at the mill', 'At the shore']) expect(await life()).toContain(words);
+      expect((await lee.get('/api/people/bea')).body.person.photo).toBeTruthy();
+      expect((await lee.get(`/api/story/pictures/${portrait.id}/file`)).status).toBe(302);
+      expect((await admin.get('/api/admin/contributions')).body.contributions).toEqual([]);
+      expect(await notices()).toEqual([]);
+      // the rows a member's own entry by hand has: decided by them, and marked as theirs in the log
+      const made = await t.db.query<{ id: string; status: string; person_id: string; decided_by: string; decided: boolean }>('SELECT id, status, person_id, decided_by, decided_at IS NOT NULL AS decided FROM fh.contribution WHERE account_id = $1', [sub]);
+      expect(made).toEqual([{ id: made[0].id, status: 'approved', person_id: 'bea', decided_by: sub, decided: true }]);
+      for (const table of ['event', 'media']) expect(await count(t, `fh.${table} WHERE contributed_by = $1 AND review = 'approved' AND contribution_id = $2`, [sub, made[0].id]), table).toBe(2);
+      expect(await lines()).toEqual(Array(4).fill({ action: 'create', marked: true }));
+      const changed = (await admin.get('/api/admin/changes?members=1&table=event')).body.changes as { id: string; rowId: string; canUndo: boolean }[];
+      expect(changed.map((x) => [x.rowId, x.canUndo]).sort()).toEqual([[home.id, true], [event.id, true]].sort());
+      ok(await admin.post(`/api/admin/changes/${changed.find((x) => x.rowId === home.id)!.id}/undo`, { reason: 'Not so' }));
+      expect(await life()).not.toContain('Millbrook');
+      return;
+    }
+    // nobody else sees them before an administrator has looked: they are in the ordinary queue, and announced once
+    expect(await life()).not.toContain('Millbrook');
+    expect(await lines()).toEqual(Array(4).fill({ action: 'create', marked: null }));
     const [item] = (await admin.get('/api/admin/contributions')).body.contributions;
     expect(item).toMatchObject({ personId: 'bea', by: { sub } });
     expect([item.events.length, item.pictures.length]).toEqual([2, 2]);
-    expect((await admin.get('/api/admin/notices')).body.notices.filter((n: { accountId: string }) => n.accountId === sub)).toEqual([expect.objectContaining({ type: 'contribution', refId: item.id, personId: 'bea' })]);
+    expect(await notices()).toEqual([expect.objectContaining({ type: 'contribution', refId: item.id, personId: 'bea' })]);
     ok(await admin.post(`/api/admin/contributions/${item.id}/decision`, { decision: 'approve', events: item.events.map((e: { id: string }) => e.id), pictures: item.pictures.map((p: { id: string }) => p.id) }));
-    expect(JSON.stringify((await lee.get('/api/people/bea/life')).body)).toContain('Millbrook');
+    expect(await life()).toContain('Millbrook');
     expect((await lee.get(`/api/story/pictures/${portrait.id}/file`)).status).toBe(302);
-    expect(await count(t, "fh.place WHERE name LIKE 'Millbrook%'")).toBe(1);
   });
 
   it('the person has got an account meanwhile: it is refused, and nothing is lost', async () => {
@@ -260,7 +287,8 @@ describe('an administrator says it is them', () => {
     await noPlaceLeft(t);
     expect(await count(t, "fh.event WHERE person_id = 'lee' AND origin = 'self'")).toBe(2);
     expect(await queue(admin)).toEqual([]);
-    expect((await admin.get('/api/admin/notices')).body.notices.map((n: { type: string }) => n.type)).toEqual(['contribution']);
+    expect((await admin.get('/api/admin/notices')).body.notices).toEqual([]);
+    expect(await count(t, "fh.event WHERE person_id = 'lee' AND origin = 'self' AND review = 'approved'")).toBe(2);
     // no branch is open before they have said that it is them
     expect(await t.app.deps.profiles.consents()).toEqual([]);
     expect(openBranchOf(await t.app.deps.profiles.get(sub, { fresh: true }))).toBeNull();
@@ -293,7 +321,8 @@ describe('an administrator says it is not them', () => {
     const story = (await c.get('/api/me/story')).body;
     expect(story.events.map((e: { id: string }) => e.id)).toContain(home.id);
     expect(story.pictures.find((p: { id: string }) => p.id === portrait.id)).toMatchObject({ profile: true, people: ['rowan-linden'] });
-    expect((await admin.get('/api/admin/contributions')).body.contributions).toEqual([expect.objectContaining({ personId: 'rowan-linden' })]);
+    expect((await admin.get('/api/admin/contributions')).body.contributions).toEqual([]);
+    expect(await count(t, "fh.event WHERE person_id = 'rowan-linden' AND review = 'approved'")).toBe(3);
   });
 
   it('or are linked to somebody else, with it; and have it back when they say that is not them either', async () => {
@@ -303,7 +332,7 @@ describe('an administrator says it is not them', () => {
     ok(await decide(admin, (await queue(admin))[0].id, { decision: 'decline' }));
     ok(await decide(admin, (await queue(admin))[0].id, { decision: 'approve', existingPersonId: 'lee' }));
     await noPlaceLeft(t);
-    expect(await count(t, "fh.event WHERE person_id = 'lee' AND origin = 'self' AND review = 'pending'")).toBe(2);
+    expect(await count(t, "fh.event WHERE person_id = 'lee' AND origin = 'self' AND review = 'approved'")).toBe(2);
     expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'confirm', person: { name: 'Lee Alder' } });
     // linked and not yet settled: the routes of the later steps are closed until they have answered
     expect((await c.get('/api/me/story')).status).toBe(403);
@@ -349,7 +378,7 @@ describe('nobody in the tree matched them', () => {
       await noPlaceLeft(t);
       expect(await count(t, 'fh.person WHERE hidden_at IS NULL')).toBe(people + (how === 'new' ? 1 : 0));
       expect(await count(t, "fh.event WHERE person_id = $1 AND origin = 'self'", [personId])).toBe(2);
-      expect(await count(t, "fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE mp.person_id = $1 AND m.origin = 'self' AND m.review = 'pending'", [personId])).toBe(2);
+      expect(await count(t, "fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE mp.person_id = $1 AND m.origin = 'self' AND m.review = 'approved'", [personId])).toBe(2);
     }
   });
 });

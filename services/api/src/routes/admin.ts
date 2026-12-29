@@ -194,7 +194,7 @@ export const adminRoutes: Route[] = [
   //                        moves the link (`409 namesake_exists` {candidates} as for a request to be added).
   // `personId` (with set: `from`) is who the page showed the account linked to, and `unconfirmed: true` that the link was
   // the member's own: `409 link_changed` when it is not so any more. Taken from such a link, all they added that no
-  // administrator has approved goes with them, and `left` says what stays: {personId, approved, changes}.
+  // administrator has approved goes with them, and `left` says what stays: {personId, onPage, changes}.
   adminOnly('POST', '/api/admin/users/:sub/link', ({ req, params, user, deps }) =>
     answering(async () => {
       const body = readJsonBody(req);

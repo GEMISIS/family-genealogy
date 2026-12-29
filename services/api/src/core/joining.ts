@@ -167,6 +167,8 @@ export interface Joining {
 
 export function createJoining(deps: {
   db: Db; kv: KV; tree: TreeService; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void;
+  /** Members' changes show at once: so does what they added while they waited (core/waiting.ts `settleOn`). */
+  atOnce: boolean;
   profileOf(sub: string): Promise<Profile>;
   /** Whether an administrator has said no to them. */
   refused(sub: string, profile: Profile): Promise<boolean>;
@@ -320,7 +322,7 @@ export function createJoining(deps: {
             personId: id, relation, relativeId, relativeName: relative.name, ...(sex ? { sex } : {}), ...(parent ? { parent } : {}), ...(side ? { siblingOf: { id: side.id, name: side.name } } : {}), ...(unplaced ? { unplaced: true as const } : {}),
           };
           await keepClaim(q, user.sub, id, { name, born, typed: { name, birthSurname, born, parents: relation === 'parent' ? relative.name : (parent?.name ?? '') }, join: said }, now());
-          await settleOn(q, user.sub, id, now());
+          await settleOn(q, user.sub, id, now(), deps.atOnce);
           await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: id, added: true } });
           return id;
         });

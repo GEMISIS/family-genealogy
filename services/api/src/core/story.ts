@@ -46,7 +46,7 @@ import { approversOf } from './profile-approvals';
 import type { ProfileEditService } from './profile-changes';
 import { waitingPicturesOf } from './story-pictures';
 import { OWN_CHANGES_PER_DAY } from './profile-changes';
-import { OWN_PAGE_ONLY, actorOf, isConfirmed } from './hand';
+import { OWN_PAGE_ONLY, actorOf, holdersAmong, isConfirmed } from './hand';
 import { allowToday } from './rate';
 import type { TreeService } from './snapshot';
 import { squareIn } from './square';
@@ -125,7 +125,7 @@ export interface Story {
   personId: string;
   events: StoryEvent[];
   pictures: StoryPicture[];
-  /** What is waiting with the administrators, if anything. */
+  /** What an administrator has said, or is asked, of something that is still here. Null: nothing (what a member decides themselves is nobody's approval). */
   contribution: { id: string; status: string; note: string } | null;
   mode: 'approve-first' | 'publish-then-review';
 }
@@ -192,6 +192,17 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   const nowIso = () => new Date(now()).toISOString();
   /** Whether what this member writes is shown at once. */
   const reviewFor = (user: SessionUser): 'pending' | 'approved' => (user.waiting || mode === 'approve-first' ? 'pending' : 'approved');
+
+  /** A picture that names somebody else with an account waits for them or an administrator, and for somebody nobody has confirmed one that names anybody else does (core/hand.ts). */
+  async function namesAnother(q: Queryable, user: SessionUser, people: readonly string[]): Promise<boolean> {
+    const others = people.filter((p) => p !== me(user));
+    return !user.isAdmin && others.length > 0 && (!isConfirmed(user) || (await holdersAmong(q, user, others)).length > 0);
+  }
+  /**
+   * What an administrator declined is sent again once something it says is different: where members' changes show at
+   * once, sending it as it was, or only choosing it as the portrait, would show what they said no to.
+   */
+  const stillTheSame = (old: Row, changed: boolean): boolean => mode !== 'approve-first' && old.contribution_status === 'declined' && !changed;
 
   const me = (user: SessionUser): string => (user.waiting ? placeOfAccount(user.sub) : user.personId && user.settled !== false ? user.personId : refuse(403, 'identity_required', 'Settle who you are in the tree first.'));
 
@@ -480,11 +491,17 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const hidden = await hiddenFieldsOf(db, personId);
       const { index } = await tree.get();
       const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => p.person_id === personId || (!user.waiting && index.pos.has(String(p.person_id))));
-      const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 1', [user.sub, personId]))[0];
+      const lines = events.filter((e) => lineShown(hidden, e));
+      // newest first. One the member decided themselves is what showed at once; one with nothing left in it says nothing;
+      // and an approval that something has been shown after says nothing of what they added since
+      const all = await db.query<Row>('SELECT id, status, note, decided_by, created_at FROM fh.contribution WHERE account_id = $1 AND person_id = $2 ORDER BY created_at DESC, id DESC', [user.sub, personId]);
+      const here = new Set([...lines, ...pictures].map((x) => x.contribution_id));
+      const since = (at: unknown): boolean => all.some((o) => o.decided_by === user.sub && new Date(o.created_at as Date).getTime() >= new Date(at as Date).getTime());
+      const c = all.find((x) => x.decided_by !== user.sub && here.has(x.id) && !(x.status === 'approved' && since(x.created_at)));
       const mine = pictures.map((p) => ({ ...pictureView(p, people), ...mark(String(p.id)) }));
       // a new choice of portrait that waits stands before the one the family sees until then
       const chosen = mine.filter((p) => p.profile).sort((a, b) => Number(b.review === 'pending') - Number(a.review === 'pending'))[0];
-      return { personId, events: events.filter((e) => lineShown(hidden, e)).map((e) => ({ ...eventView(e), ...mark(String(e.id)) })), pictures: mine.map((p) => (p.profile && p !== chosen ? { ...p, profile: false } : p)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
+      return { personId, events: lines.map((e) => ({ ...eventView(e), ...mark(String(e.id)) })), pictures: mine.map((p) => (p.profile && p !== chosen ? { ...p, profile: false } : p)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
     },
 
     async addEvent(user, body) {
@@ -525,6 +542,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         const waiting = await changeEvent(user, old, fields);
         return { event: await eventNow(user, id), waiting };
       }
+      if (stillTheSame(old, ['kind', 'date_text', 'year', 'end_year', 'place_text', 'text'].some((k) => k in fields && (fields[k] ?? null) !== (old[k] ?? null)))) return refuse(409, 'declined', 'An administrator declined this. Correct what it says before you send it again.');
       // the family does not see it yet: the changed entry is sent in its place, with whatever else is waiting
       const again = newId(now(), 'self-');
       const review = reviewFor(user);
@@ -623,30 +641,34 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         tree.invalidate();
         return { picture: await pictureNow(user, id), waiting };
       }
+      const { index } = await tree.get();
+      const seenIn = (await peopleOf(db, [id])).map((p) => String(p.person_id)).filter((p) => p === personId || index.pos.has(p));
+      const changed = ['caption', 'taken_date', 'place_text'].some((k) => k in row && (row[k] ?? null) !== (old[k] ?? null)) || (people !== undefined && (people.some((p) => !seenIn.includes(p)) || seenIn.some((p) => !people.includes(p))));
+      if (stillTheSame(old, changed)) return refuse(409, 'declined', 'An administrator declined this picture. Correct its caption, date, place or who is in it before you send it again, or choose another picture.');
       // the family does not see it yet: the changed picture is sent in its place, with whatever else is waiting
       if (user.waiting) await countToday(user);
       const cut = body.crop !== undefined ? await recut(user, old, body.crop) : null;
       const again = newId(now(), 'self-');
-      const review = reviewFor(user);
-      const { index } = await tree.get();
+      let review = reviewFor(user);
       let made: { id: string; fresh: boolean } | undefined;
       try {
         await db.tx(async (q) => {
           await hold(q, user);
           const { contribution_status: _status, contribution_person: _person, ...stored } = await ownPicture(q, user, id);
           if (stored.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
+          const inIt = (await peopleOf(q, [id])).sort((a, b) => Number(a.position) - Number(b.position));
+          // (someone hidden is not among the people the member was shown, and stays in the picture)
+          const had = inIt.map((p) => String(p.person_id));
+          const shown = people ? [...people, ...had.filter((p) => !people.includes(p) && !index.pos.has(p))] : had;
+          if (review === 'approved' && (await namesAnother(q, user, shown))) review = 'pending';
           made = await contributionFor(q, user, personId, review);
           if (place) await ensurePlace(q, place, user.sub);
-          const inIt = (await peopleOf(q, [id])).sort((a, b) => Number(a.position) - Number(b.position));
           const profile = body.profile !== undefined ? body.profile === true : inIt.some((p) => p.person_id === personId && p.is_profile_picture === true);
           await q.execute('DELETE FROM fh.media_person WHERE media_id = $1', [id]);
           await q.execute('DELETE FROM fh.media_journey WHERE media_id = $1', [id]);
           await q.execute('DELETE FROM fh.media WHERE id = $1', [id]);
           if (body.profile === true) await clearPortrait(q, user, personId, review === 'approved');
           const next: Row = { ...stored, ...row, ...cut, id: again, contribution_id: made.id, review, updated_at: nowIso(), updated_by: user.sub, ...(body.profile !== undefined ? { kind: profile ? 'portrait' : 'photo' } : {}) };
-          // (someone hidden is not among the people the member was shown, and stays in the picture)
-          const had = inIt.map((p) => String(p.person_id));
-          const shown = people ? [...people, ...had.filter((p) => !people.includes(p) && !index.pos.has(p))] : had;
           await writePicture(q, next, shown, personId, profile);
           const plan = new Plan();
           logGone(plan, id);

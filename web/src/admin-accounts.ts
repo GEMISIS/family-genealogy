@@ -45,7 +45,7 @@ const ACCOUNT_REFUSED: Record<string, string> = {
   not_found: 'That account is no longer there.',
 };
 /* what becomes of a member's own homes, events and pictures when their account goes */
-const STAYS = 'Homes, events and pictures of theirs that an administrator approved stay on the page they are on, and those still waiting stay under Contributions, sent by “A member”, for you to decide.';
+const STAYS = 'Homes, events and pictures of theirs that are on a page stay there, and those still waiting stay under Contributions, sent by “A member”, for you to decide.';
 /* what goes with an account that is taken off a person it had chosen itself */
 const GOES_WITH = 'What they have added and nobody has approved yet goes with them, and off this person’s page.';
 const ASKED_AGAIN = 'they are asked “Is this you?” about that person at their next visit and see no family data until they answer yes';
@@ -130,9 +130,9 @@ function leftSaid(r: { left?: LeftBehind }): string {
   const l = r.left, gone = l?.gone;
   if (gone) return ' The entry they had added is out of the tree again' + (gone.parent ? gone.parent.stays ? '. ' + gone.parent.name + ', the parent they had named, stays: others hang on that entry by now.' : ', and so is ' + gone.parent.name + ', the parent they had named.' : '.');
   const who = l ? personName(l.personId) : '', n = (k: number, one: string, many: string): string => (k === 1 ? '1 ' + one : k + ' ' + many);
-  if (!l || !(l.approved + l.changes)) return '';
-  return ' On the page of ' + who + (l.approved ? ' ' + n(l.approved, 'entry of theirs stays', 'entries of theirs stay') + ' that an administrator had approved: remove ' + (l.approved === 1 ? 'it' : 'them') + ' there if wrong.' : '') +
-    (l.changes ? (l.approved ? ' And ' : ' ') + n(l.changes, 'change they asked for there still waits', 'changes they asked for there still wait') + ' in the review queue.' : '');
+  if (!l || !(l.onPage + l.changes)) return '';
+  return ' On the page of ' + who + (l.onPage ? ' ' + n(l.onPage, 'entry of theirs stays', 'entries of theirs stay') + ': remove ' + (l.onPage === 1 ? 'it' : 'them') + ' there if wrong.' : '') +
+    (l.changes ? (l.onPage ? ' And ' : ' ') + n(l.changes, 'change they asked for there still waits', 'changes they asked for there still wait') + ' in the review queue.' : '');
 }
 
 function drawUnlinked(seq: number, list: UnlinkedAccount[]): void {
@@ -182,7 +182,7 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   const pname = x.personId ? personName(x.personId, x.personName) : '', waits = x.linkStatus === 'pending';
   const btn = (act: string, label: string, cls?: string): string => '<button type="button" class="btn ' + (cls === undefined ? 'quiet ' : cls) + 'small" data-do="' + act + '">' + label + '</button>';
   const group = (title: string, text: string, acts: string): string => '<div class="acc-group"><h3 class="fam-label">' + title + '</h3><p class="note">' + text + '</p><div class="actions">' + acts + '</div></div>';
-  let h = group('In the tree', x.personId ? (waits ? esc(name) + ' says they are ' + esc(pname) + ', and is in as them. Until you confirm it, what they add waits for you, and their branch is closed to research.' :
+  let h = group('In the tree', x.personId ? (waits ? esc(name) + ' says they are ' + esc(pname) + ', and is in as them. Until you confirm it, ' + (approveFirst() ? 'what they add waits for you' : 'they can change their own page only') + ', and their branch is closed to research.' :
     x.settled ? 'Linked to ' + esc(pname) + ' by an administrator.' : 'Linked to ' + esc(pname) + ' by an administrator. ' + esc(name) + ' has not answered “Is this you?” yet: until they answer yes, they see no family data.') : 'Not linked to anyone: this account sees no family data.',
     (x.personId && waits ? btn('confirm', 'Confirm the link', '') : '') + btn('link', x.personId ? 'Link to someone else' : 'Link to a person') + (x.personId && !self ? btn('unlink', 'Unlink') : ''));
   if (self) h += '<div class="acc-group"><h3 class="fam-label">Your own account</h3><p class="note">Another administrator changes your role, helps you when you cannot sign in, and disables or removes this account: you cannot do those to yourself.</p></div>';
@@ -254,7 +254,7 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
     '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Is this them?</h2>' +
-    '<p class="note">They joined with an invitation, said who they are in the tree, and are in as that person already; or they were not in the tree, and added themselves as a relative of somebody who is. What they add there waits for you before the family sees it, and their branch is closed to research until you say yes. If you are not sure, ask them, or ask a relative.</p><div id="idn-self"></div>' +
+    '<p class="note">They joined with an invitation, said who they are in the tree, and are in as that person already; or they were not in the tree, and added themselves as a relative of somebody who is. ' + (approveFirst() ? 'What they add there waits for you before the family sees it, and their branch is closed to research until you say yes.' : 'What they add about themselves shows to the family straight away. Until you say yes, they can change no other page, and their branch is closed to research.') + ' If you are not sure, ask them, or ask a relative.</p><div id="idn-self"></div>' +
     '<div id="idn-held" hidden><h3 class="h3 idn-h">Waiting to be let in</h3><p class="note">These have to wait: an administrator had said no to them before, or they have not been back since they chose. The family record is closed to them until you approve.</p><div id="idn-claim"></div></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. They fill in their own details meanwhile, which go to whoever you link them to. Their account sees no family data until you have decided and, when you link it to somebody already in the tree, until they have answered “Is this you?”.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
   drawIdentity(seq);
@@ -285,14 +285,30 @@ function drawIdentity(seq: number, said?: string, after?: string): void {
   }, (e: StoreError) => { const box = u.$('idn-self'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">The identity questions could not be loaded: ' + esc(e.message) + '</p>'; });
 }
 
+/* (the site's setting, which is what becomes of members' changes: the reader here is an administrator, whose own never wait) */
+const approveFirst = (): boolean => !!(st.meta && st.meta.approveFirst);
+
 /* how much somebody has filled in, and nothing of what */
 function countAdded(a: { homes: number; events: number; pictures: number } | undefined): string {
   const one = (n: number, word: string): string[] => (n ? [n + ' ' + word + (n === 1 ? '' : 's')] : []);
   return a ? [...one(a.homes, 'home'), ...one(a.events, 'life event'), ...one(a.pictures, 'picture')].join(', ') : '';
 }
+/* where what a member added to the page they are on stands: on it, waiting, or neither */
+function stands(a: SelfConfirmedLink['added']): string {
+  const all = a.homes + a.events + a.pictures, rest = all - a.onPage - a.waiting;
+  if (a.onPage === all) return all === 1 ? 'It is on the page.' : 'All of it is on the page.';
+  return [a.onPage ? a.onPage + ' on the page' : '', a.waiting ? a.waiting + ' waiting under <a href="#admin-contributions">Contributions</a>' : '', rest ? rest + ' declined or hidden' : ''].filter(Boolean).join(', ') + '.';
+}
+/* said after “Yes, that is them” */
+function theirsNow(a: SelfConfirmedLink['added']): string {
+  if (approveFirst()) return ' What they have added is under Contributions, for you to look at.';
+  const all = a.homes + a.events + a.pictures;
+  return (!a.onPage ? '' : (a.onPage === all ? ' What they have added is on the page already, and' : ' What is on the page of it was there already, and') + ' the change log lists it under “What members changed”.') +
+    (a.waiting ? ' What still waits is under Contributions.' : '');
+}
 function addedLine(x: IdentityRequest): string {
   const said = countAdded(x.added);
-  return said ? '<p class="note idn-added">Has added ' + said + ' meanwhile. You review them once the account is linked.</p>' : '';
+  return said ? '<p class="note idn-added">Has added ' + said + ' meanwhile. ' + (approveFirst() ? 'You review them once the account is linked.' : 'It shows on the page once the account is linked; anything declined or hidden stays so.') + '</p>' : '';
 }
 
 /* who an account is here: the name on it, and its address */
@@ -317,10 +333,10 @@ function joinedAs(x: SelfConfirmedLink, pname: string): { said: string; more: st
 /* Whoever linked themselves, one tap each: yes, that is them; they are someone else (chosen or added under the line); not them. */
 function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said: string) => void): void {
   box.innerHTML = links.length ? '<ul class="idn-claim-list idn-self-list">' + links.map((x, i) => {
-    const who = whose(x), pname = personName(x.personId, x.personName), some = countAdded(x.added), ok = x.added ? x.added.approved : 0, joined = joinedAs(x, pname);
+    const who = whose(x), pname = personName(x.personId, x.personName), some = countAdded(x.added), joined = joinedAs(x, pname);
     const act = (what: string, cls: string, label: string, more: string): string => '<button type="button" class="btn' + cls + ' small" data-self="' + what + '" data-i="' + i + '"' + (what === 'other' ? ' aria-expanded="false" aria-controls="idn-other-' + i + '"' : '') + '>' + label + '<span class="sr">: ' + esc(more) + '</span></button>';
     return '<li><p><b>' + esc(who) + '</b> ' + (joined ? joined.said + ' <span class="note">· in the tree as <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a>, ' + (x.birthYear ? 'born ' + x.birthYear : 'year of birth not given') : 'says they are <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(bornOf(x)) + ')') + (x.since ? ' · since ' + esc(u.date(x.since)) : '') + '</span></p>' + (joined ? joined.more : '') +
-      '<p class="note idn-added">' + (some ? 'Has added ' + some + (ok ? '; ' + (ok === 1 ? '1 of them is' : ok + ' of them are') + ' approved already.' : '. You review that under <a href="#admin-contributions">Contributions</a>.') : 'Has added nothing yet.') + '</p>' +
+      '<p class="note idn-added">' + (some ? 'Has added ' + some + '. ' + stands(x.added) : 'Has added nothing yet.') + '</p>' +
       '<span class="actions">' + act('yes', '', 'Yes, that is them', who + ' is ' + pname) + act('other', ' quiet', 'They are someone else', who + ' is not ' + pname) + act('no', ' quiet', 'Not them', who + ' is not ' + pname) + '</span>' +
       '<p class="field-err" id="idn-self-err-' + i + '" role="alert" hidden></p><div class="idn-other" id="idn-other-' + i + '" hidden></div></li>';
   }).join('') + '</ul>' : '<p class="note">Nobody is waiting for an answer.</p>';
@@ -341,7 +357,7 @@ function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said:
         busy(b, true, 'Saving…');
         (what === 'yes' ? adminApi.yesThem(x) : adminApi.notThem(x)).then((r) => {
           if (x.join) { store.invalidate(); A.reloadIndex(); }
-          done(what === 'yes' ? (x.join ? pname + ' is confirmed, and is in the tree like everybody else.' : name + ' is ' + pname + '.') + ' What they have added is under Contributions, for you to look at.' : (x.join ? 'Noted. ' + name + ' is told, and is' : 'Noted: ' + name + ' is not ' + pname + '. They are told, and are') + ' among the requests to be added now, with everything they have filled in.' + leftSaid(r));
+          done(what === 'yes' ? (x.join ? pname + ' is confirmed, and is in the tree like everybody else.' : name + ' is ' + pname + '.') + theirsNow(x.added) : (x.join ? 'Noted. ' + name + ' is told, and is' : 'Noted: ' + name + ' is not ' + pname + '. They are told, and are') + ' among the requests to be added now, with everything they have filled in.' + leftSaid(r));
         }, (e: StoreError) => {
           busy(b, false);
           if (decidedMeanwhile(e)) { done(say(e, LINK_REFUSED)); return; }

@@ -61,8 +61,9 @@ const contributions = async (admin: Client) => (await admin.get('/api/admin/cont
 const cousin = async (t: TestApp) => signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
 const seen = async (c: Client, id: string) => JSON.stringify([(await c.get(`/api/people/${id}/life`)).body, (await c.get(`/api/people/${id}`)).body]);
 /** Every entry of theirs is on this person, once, and nothing is left on a provisional one unless that is where it is. */
-async function allOn(t: TestApp, sub: string, personId: string, n = { events: 2, pictures: 1 }): Promise<void> {
-  expect(await count(t, "fh.event WHERE contributed_by = $1 AND person_id = $2 AND review = 'pending'", [sub, personId])).toBe(n.events);
+async function allOn(t: TestApp, sub: string, personId: string, review: 'pending' | 'approved' = 'pending', n = { events: 2, pictures: 1 }): Promise<void> {
+  expect(await count(t, 'fh.event WHERE contributed_by = $1 AND person_id = $2 AND review = $3', [sub, personId, review])).toBe(n.events);
+  expect(await count(t, 'fh.media WHERE contributed_by = $1 AND review = $2', [sub, review])).toBe(n.pictures);
   expect(await count(t, 'fh.event WHERE contributed_by = $1', [sub])).toBe(n.events);
   expect(await count(t, 'fh.media_person WHERE person_id = $2 AND media_id IN (SELECT id FROM fh.media WHERE contributed_by = $1)', [sub, personId])).toBe(n.pictures);
   if (personId !== placeOfAccount(sub)) expect(await count(t, "fh.person WHERE id LIKE 'waiting%'")).toBe(0);
@@ -82,7 +83,7 @@ describe('somebody who joined with a group link and says "this is me"', () => {
     expect(await noticesOf(admin, sub)).toEqual(['identity-self-confirmed']);
     const { selfConfirmed, requests } = await identity(admin);
     expect(requests).toEqual([]);
-    expect(selfConfirmed).toEqual([expect.objectContaining({ sub, email: 'rowan@family.test', personId: 'bea', personName: 'Bea Alder', birthYear: 1975, added: { homes: 0, events: 0, pictures: 0, approved: 0 }, details: expect.objectContaining({ name: 'Rowan Linden', born: '1975' }) })]);
+    expect(selfConfirmed).toEqual([expect.objectContaining({ sub, email: 'rowan@family.test', personId: 'bea', personName: 'Bea Alder', birthYear: 1975, added: { homes: 0, events: 0, pictures: 0, onPage: 0, waiting: 0 }, details: expect.objectContaining({ name: 'Rowan Linden', born: '1975' }) })]);
     expect((await admin.get('/api/admin/audit')).body.entries.map((e: { action: string }) => e.action)).toContain('identity-self-confirmed');
     // whether they are in is not said of a claim that waits: the list of the invite says they said it themselves
     expect((await admin.get('/api/admin/invites')).body.invites[0].joined[0]).toMatchObject({ personId: 'bea', unconfirmed: true, claimPersonId: null });
@@ -191,16 +192,18 @@ describe('an administrator says', () => {
     ok(await admin.post(`/api/admin/contributions/${item.id}/decision`, { decision: 'approve', events: [home.id], pictures: [] }));
     ok(await admin.post(`/api/admin/contributions/${item.id}/decision`, { decision: 'decline', events: [event.id], pictures: [] }));
     ok(await c.post('/api/people/bea/profile/changes', { op: { op: 'fields', fields: { about: 'Keeps bees.' }, was: { about: null } }, sources: [{ kind: 'self' }] }));
-    expect((await identity(admin)).selfConfirmed[0].added).toEqual({ homes: 1, events: 1, pictures: 1, approved: 1 });
+    expect((await identity(admin)).selfConfirmed[0].added).toEqual({ homes: 1, events: 1, pictures: 1, onPage: 1, waiting: 1 });
 
-    expect(ok(await link(admin, sub, { set: 'uma', from: 'bea', unconfirmed: true })).body).toEqual({ ok: true, personId: 'uma', linkStatus: 'confirmed', left: { personId: 'bea', approved: 1, changes: 1 } });
+    expect(ok(await link(admin, sub, { set: 'uma', from: 'bea', unconfirmed: true })).body).toEqual({ ok: true, personId: 'uma', linkStatus: 'confirmed', left: { personId: 'bea', onPage: 1, changes: 1 } });
     expect(await seen(lee, 'bea')).toContain('Millbrook');
-    expect(await one(t, 'SELECT person_id, review FROM fh.event WHERE id = $1', [event.id])).toEqual({ person_id: 'uma', review: 'pending' });
+    // what was turned down goes with them, turned down still
+    expect(await one(t, 'SELECT e.person_id, e.review, c.status FROM fh.event e JOIN fh.contribution c ON c.id = e.contribution_id WHERE e.id = $1', [event.id])).toEqual({ person_id: 'uma', review: 'pending', status: 'declined' });
     expect(await one(t, 'SELECT person_id FROM fh.media_person WHERE media_id = $1', [picture.id])).toEqual({ person_id: 'uma' });
     expect(await count(t, "fh.person WHERE id LIKE 'waiting%'")).toBe(0);
     const [moved, ...rest] = await contributions(admin);
     expect(rest).toEqual([]);
-    expect(moved).toMatchObject({ personId: 'uma', events: [{ id: event.id }], pictures: [{ id: picture.id }] });
+    expect(moved).toMatchObject({ personId: 'uma', events: [], pictures: [{ id: picture.id }] });
+    expect((await admin.get('/api/admin/contributions?status=declined')).body.contributions).toEqual([expect.objectContaining({ personId: 'uma', events: [expect.objectContaining({ id: event.id })] })]);
     // they are asked once whether that is them; the steps they had done and their answer stay
     expect((await c.get('/api/setup')).body).toMatchObject({ settled: false, identity: { mode: 'confirm', person: { name: 'Uma Alder' } } });
     expect(ok(await c.post('/api/setup/identity', { confirm: true })).body).toMatchObject({ settled: true, state: 'picture' });
@@ -232,7 +235,7 @@ describe('an administrator says', () => {
     expect(await link(admin, sub, { add: { person: { name: 'Bea Alder' } }, personId: 'bea' })).toMatchObject({ status: 409, body: { error: 'namesake_exists', candidates: [expect.objectContaining({ personId: 'bea' })] } });
     expect(await count(t, 'fh.person')).toBe(people);
     const made = ok(await link(admin, sub, { add: { person: { name: 'Rowan Linden', born: { d: '1976' } }, parents: ['hal'] }, personId: 'bea' })).body;
-    expect(made).toEqual({ ok: true, personId: 'rowan-linden', linkStatus: 'confirmed', left: { personId: 'bea', approved: 0, changes: 0 } });
+    expect(made).toEqual({ ok: true, personId: 'rowan-linden', linkStatus: 'confirmed', left: { personId: 'bea', onPage: 0, changes: 0 } });
     expect(await count(t, 'fh.person')).toBe(people + 1);
     await allOn(t, sub, 'rowan-linden');
     await c.post('/api/auth/refresh');
@@ -250,7 +253,7 @@ describe('an administrator says', () => {
     ok(await c.post('/api/setup/research', { consent: true }));
     await add(t, c);
     const { token } = ok(await c.post('/api/me/tokens', { label: 'a tool' })).body;
-    expect(ok(await link(admin, sub, { unlink: true, personId: 'bea', unconfirmed: true })).body).toEqual({ ok: true, personId: null, linkStatus: 'none', left: { personId: 'bea', approved: 0, changes: 0 } });
+    expect(ok(await link(admin, sub, { unlink: true, personId: 'bea', unconfirmed: true })).body).toEqual({ ok: true, personId: null, linkStatus: 'none', left: { personId: 'bea', onPage: 0, changes: 0 } });
     expect(await t.app.deps.tokens.verifyBearer(token)).toBeNull();
     await c.post('/api/auth/refresh');
     for (const path of ['/api/index', '/api/people/bea', '/api/stories']) expect((await c.get(path)).body.error, path).toBe('unlinked');
@@ -271,7 +274,7 @@ describe('an administrator says', () => {
     const { requests } = await identity(admin);
     expect(requests).toEqual([expect.objectContaining({ sub, kind: 'request', added: { homes: 1, events: 2, pictures: 1 } })]);
     ok(await admin.post(`/api/admin/identity/requests/${requests[0].id}/decision`, { decision: 'approve', person: { name: 'Rowan Linden' } }));
-    await allOn(t, sub, 'rowan-linden', { events: 3, pictures: 1 });
+    await allOn(t, sub, 'rowan-linden', 'pending', { events: 3, pictures: 1 });
     expect((await c.get('/api/index')).status).toBe(200);
   });
 
@@ -359,13 +362,14 @@ describe('a claim that waits from before', () => {
     expect(now).toMatchObject({ settled: true, state: 'done', identity: { mode: 'settled' } });
     expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'bea', linkStatus: 'pending', settled: true, setup: 'done' });
     expect((await c.get('/api/index')).status).toBe(200);
-    await allOn(t, sub, 'bea');
+    await allOn(t, sub, 'bea', 'approved');
     expect((await c.get('/api/me/story')).body.pictures[0]).toMatchObject({ profile: true, people: ['bea'] });
-    expect(await seen(lee, 'bea')).not.toMatch(/Millbrook|mill|shore/);
+    for (const words of ['Millbrook', 'Began at the mill', 'At the shore']) expect(await seen(lee, 'bea')).toContain(words);
     // answered by its member, not by an administrator
     expect(await one(t, 'SELECT status, decided_by, person_id FROM fh.identity_request WHERE id = $1', [id])).toEqual({ status: 'approved', decided_by: sub, person_id: 'bea' });
-    expect(await identity(admin)).toMatchObject({ requests: [], total: 0, selfConfirmed: [{ sub, personId: 'bea', added: { homes: 1, events: 1, pictures: 1, approved: 0 } }] });
-    expect(await noticesOf(admin, sub)).toEqual(['contribution', 'identity-self-confirmed']);
+    expect(await identity(admin)).toMatchObject({ requests: [], total: 0, selfConfirmed: [{ sub, personId: 'bea', added: { homes: 1, events: 1, pictures: 1, onPage: 3, waiting: 0 } }] });
+    expect(await noticesOf(admin, sub)).toEqual(['identity-self-confirmed']);
+    expect(await contributions(admin)).toEqual([]);
     expect(await count(t, "fh.change_log WHERE action = 'identity-self-confirmed' AND row_id = $1", [sub])).toBe(1);
     // and an administrator's "Not them" gives all of it back, as of any other
     ok(await link(admin, sub, { unlink: true, personId: 'bea', unconfirmed: true }));

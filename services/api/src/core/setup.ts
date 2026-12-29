@@ -480,6 +480,7 @@ function typedIn(details: unknown): { name: string; birthSurname: string; born: 
 export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree: TreeService; profiles: ProfileService; admin: AdminService; mode: 'approve-first' | 'publish-then-review'; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void; forgetUser(sub: string): void; /** The account is nobody any more: what it could reach the record with goes. */ declined?: (sub: string) => Promise<void> }): SetupService {
   const { db, kv, docs, tree, profiles, now } = deps;
   const nowIso = () => new Date(now()).toISOString();
+  const atOnce = deps.mode !== 'approve-first';
 
   function card(snap: Snapshot, personId: string): PersonCard | null {
     const i = snap.index.pos.get(personId);
@@ -625,7 +626,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
    */
   async function linkSelf(user: SessionUser, personId: string, from: { waited: string } | { said: Record<string, unknown> }): Promise<boolean> {
     const at = nowIso(), snap = await tree.get(), profile = await profiles.get(user.sub, { fresh: true });
-    let done = false, wrote = false;
+    let done = false, wrote = false, brought = false;
     try {
       done = await db.tx(async (q) => {
         if ('waited' in from && !(await q.execute("UPDATE fh.identity_request SET status = 'approved', decided_at = $2, decided_by = $3, updated_at = $2 WHERE id = $1 AND status = 'pending'", [from.waited, at, user.sub]))) return false;
@@ -641,7 +642,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         const claimed = 'said' in from ? from.said : (await q.query<Row>('SELECT details FROM fh.identity_request WHERE id = $1', [from.waited]))[0]?.details;
         wrote = (await writeOwnDetails(q, snap, { sub: user.sub, personId }, (page) => ownDetailsOf(page, profile, typedIn(isPlainObject(claimed) ? claimed.typed : undefined)), now(), deps.log)) !== null;
         if ('said' in from) await keepClaim(q, user.sub, personId, from.said, now());
-        await settleOn(q, user.sub, personId, now());
+        brought = await settleOn(q, user.sub, personId, now(), atOnce);
         const root = user.isAdmin && (await plantRoot(q, personId, at));
         await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: personId, ...(root ? { root: true } : {}) } });
         return true;
@@ -652,7 +653,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       throw e;
     }
     if (!done) return false;
-    if (user.isAdmin || wrote) tree.invalidate();
+    if (user.isAdmin || wrote || brought) tree.invalidate();
     deps.forgetUser(user.sub);
     await arrived(user.sub);
     await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId });
@@ -741,7 +742,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     return candidates;
   }
   const joining = createJoining({
-    db, kv, tree, now, log: deps.log, offer,
+    db, kv, tree, now, log: deps.log, offer, atOnce,
     profileOf: (sub) => profiles.get(sub, { fresh: true }),
     refused: async (sub, profile) => (await claimRule(sub, profile)) === 'removed',
     async joined(user, personId) {
@@ -818,7 +819,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         if (!(await q.execute("UPDATE fh.identity_request SET status = 'approved', note = $2, person_id = $3, decided_at = $4, decided_by = $5, updated_at = $4 WHERE id = $1 AND status = 'pending'", [id, note, personId, at, admin.sub]))) return refuse(409, 'already_decided', 'That request has already been decided.');
         // (it had one request at a time; should there be another, this answers that too)
         await answerRequests(q, sub, personId, admin.sub, at);
-        const brought = await settleOn(q, sub, personId, now());
+        const brought = await settleOn(q, sub, personId, now(), atOnce);
         // An administrator linked the account to somebody its member has not been shown: they are asked "Is this you?" once,
         // at their next request. Not of the very person they chose themselves, nor of one made of what they wrote.
         settled = (claimed !== null && personId === claimed) || (made && brought);
@@ -834,6 +835,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       if (isDuplicate(e)) return clash(personId, sub, 'That person already has an account. One account per person.');
       throw e;
     }
+    tree.invalidate();
     deps.forgetUser(sub);
     await arrived(sub);
     return { id, status: 'approved', sub, personId, ...(claimed !== null || made ? { settled } : {}) };
@@ -1005,7 +1007,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
           if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
           // a request they had sent to themselves is answered by this
           await answerRequests(q, user.sub, person.id, user.sub, at);
-          await settleOn(q, user.sub, person.id, now());
+          await settleOn(q, user.sub, person.id, now(), atOnce);
           const root = await plantRoot(q, person.id, at);
           await writeAudit(q, now(), user, { action: 'identity-confirmed', kind: 'account', target: user.sub, reason: '', detail: { how: 'added-themselves', person: person.id, ...(root ? { root: true } : {}) } });
         });
