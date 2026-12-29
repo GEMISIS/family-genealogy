@@ -55,12 +55,11 @@ export interface DeployConfig {
    */
   dbRecoveryDays: number;
   /**
-   * What members add about themselves (their own homes, events and pictures). `approve-first`
-   * (default): the member and administrators see it at once, the rest of the family once an
-   * administrator has approved it. `publish-then-review`: everyone sees it at once and an
-   * administrator looks at it afterwards. A picture waits for an administrator's approval in either.
+   * What members change by hand. `at-once` (default): it shows to the family straight away and is kept in the
+   * change log. `approve-first`: an administrator approves it first. (It takes the place of `selfContributions`,
+   * which may still be in the file and is not read any more.)
    */
-  selfContributions: 'approve-first' | 'publish-then-review';
+  memberChanges: 'at-once' | 'approve-first';
   /** Skip every AWS lookup (CI, or synth without credentials). */
   offline: boolean;
 }
@@ -155,14 +154,14 @@ export function loadConfig(): DeployConfig {
     }
     dbRecoveryDays = raw.dbRecoveryDays;
   }
-  let selfContributions: DeployConfig['selfContributions'] = 'approve-first';
-  if (raw.selfContributions !== undefined) {
-    if (raw.selfContributions !== 'approve-first' && raw.selfContributions !== 'publish-then-review') {
-      throw new Error('infra/config.json: "selfContributions" must be "approve-first" or "publish-then-review"');
+  let memberChanges: DeployConfig['memberChanges'] = 'at-once';
+  if (raw.memberChanges !== undefined) {
+    if (raw.memberChanges !== 'at-once' && raw.memberChanges !== 'approve-first') {
+      throw new Error('infra/config.json: "memberChanges" must be "at-once" or "approve-first"');
     }
-    selfContributions = raw.selfContributions;
+    memberChanges = raw.memberChanges;
   }
   const offline = raw.offline === true || process.env.CI === 'true';
 
-  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteTagline, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, webFirewall, ...(apiMaxConcurrency === undefined ? {} : { apiMaxConcurrency }), dbRecoveryDays, selfContributions, offline };
+  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteTagline, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, webFirewall, ...(apiMaxConcurrency === undefined ? {} : { apiMaxConcurrency }), dbRecoveryDays, memberChanges, offline };
 }

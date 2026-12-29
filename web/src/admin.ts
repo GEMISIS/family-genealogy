@@ -220,15 +220,16 @@ const TABS: readonly (readonly [string, string])[] = [
   ['admin', 'Review queue'], ['admin-contributions', 'Contributions'], ['admin-identity', 'Identity'], ['admin-invites', 'Invites'], ['admin-users', 'Accounts'],
   ['admin-people', 'People'], ['admin-sources', 'Sources'], ['admin-unsourced', 'Unsourced links'], ['admin-hidden', 'Hidden'], ['admin-changes', 'Change log'],
 ];
-/* how many things wait on a page, by its hash: suggestions and proposals, contributions, identity questions */
+/* how many things wait on a page, by its hash: suggestions and proposals, contributions, identity questions; and what
+   members changed since this administrator last looked through the change log */
 type Waiting = Record<string, number>;
 let waitingP: Promise<Waiting> | null = null, waitingAt = 0;
 function waiting(): Promise<Waiting> {
   if (waitingP && Date.now() - waitingAt < 20000) return waitingP;
   const count = (p: Promise<unknown[]>): Promise<number> => p.then((l) => l.length, () => 0);
   waitingAt = Date.now();
-  waitingP = Promise.all([count(store.admin.suggestions('pending')), count(store.admin.proposals('pending')), count(adminApi.contributions('pending')), adminApi.identity().then((q) => q.selfConfirmed.length + q.total, () => 0)])
-    .then((r): Waiting => ({ admin: r[0] + r[1], 'admin-contributions': r[2], 'admin-identity': r[3] }));
+  waitingP = Promise.all([count(store.admin.suggestions('pending')), count(store.admin.proposals('pending')), count(adminApi.contributions('pending')), adminApi.identity().then((q) => q.selfConfirmed.length + q.total, () => 0), adminApi.newChanges().then((c) => c.count, () => 0)])
+    .then((r): Waiting => ({ admin: r[0] + r[1], 'admin-contributions': r[2], 'admin-identity': r[3], 'admin-changes': r[4] }));
   return waitingP;
 }
 /* a fade on the right edge says there are more tabs to scroll to, until the end is reached (as in the header) */
@@ -250,7 +251,10 @@ function fillTabs(): void {
   tabIntoView(nav); tabEdges(nav);
   waiting().then((w) => {
     if (!nav.isConnected) return;
-    nav.querySelectorAll<HTMLElement>('[data-n]').forEach((s) => { const n = w[s.dataset.n || ''] || 0; s.hidden = !n; s.innerHTML = n ? n + '<span class="sr"> waiting</span>' : ''; });
+    nav.querySelectorAll<HTMLElement>('[data-n]').forEach((s) => { const n = w[s.dataset.n || ''] || 0; s.hidden = !n; s.innerHTML = n ? n + '<span class="sr">' + (s.dataset.n === 'admin-changes' ? ' new' : ' waiting') + '</span>' : '';
+      /* what members changed since is shown by itself */
+      if (s.dataset.n === 'admin-changes' && n && s.parentElement) s.parentElement.setAttribute('href', '#admin-changes?who=members');
+    });
     /* the counts make the strip wider */
     tabIntoView(nav); tabEdges(nav);
   });

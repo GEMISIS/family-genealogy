@@ -15,7 +15,7 @@ const self = [{ kind: 'self' }];
 const register = [{ kind: 'link', url: 'https://example.org/register', title: 'Register' }];
 
 async function world() {
-  const t = makeApp();
+  const t = makeApp({ memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const join = async (id: string) => signUpRelative(t, await inviteFor(t, id), `${id}@family.test`, id[0].toUpperCase() + id.slice(1), 'Alder');
   return { t, admin, join };
@@ -219,7 +219,7 @@ describe('a brother or sister, who answers', () => {
   it('each parent, and the brother or sister with an account; then it applies without an administrator', async () => {
     // nil, here, is a living person with an account and no parents
     const raw = fixtureRaw();
-    const t = makeApp({ raw: { ...raw, people: raw.people.map((p) => (p.id === 'nil' ? { ...p, years: '', died: undefined, living: 1 } : p)) } });
+    const t = makeApp({ memberChanges: 'approve-first', raw: { ...raw, people: raw.people.map((p) => (p.id === 'nil' ? { ...p, years: '', died: undefined, living: 1 } : p)) } });
     const admin = await signInAdmin(t);
     const join = async (id: string, name: string) => signUpRelative(t, await inviteFor(t, id), `${id}@family.test`, name, 'Alder');
     const pip = await join('pip', 'Pip');

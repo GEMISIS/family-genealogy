@@ -32,6 +32,7 @@ import type { ShareService } from './core/shares';
 import { createShareService } from './core/shares';
 import type { StoryService } from './core/story';
 import { createStoryService } from './core/story';
+import type { MemberChanges } from './core/hand';
 import { ADMINS_GROUP, createSessionService, endIdTokens } from './core/session';
 import type { TreeService } from './core/snapshot';
 import { createTreeService } from './core/snapshot';
@@ -86,12 +87,11 @@ export interface AppConfig {
   /** What CloudFront puts on each request it sends on, so that its word on the viewer's address is believed (core/caller.ts). */
   edgeKey?: string;
   /**
-   * What a member adds about themselves (their own events, homes and pictures):
-   * `approve-first` (default): shown to the member and to administrators at once, to the rest of
-   * the family once an administrator has approved it. `publish-then-review`: shown to everyone at
-   * once, and an administrator reviews it afterwards; a picture waits for their approval all the same.
+   * What a member changes by hand (core/hand.ts). `at-once` (default): it applies and shows to the family at once.
+   * `approve-first`: what a member adds is seen by the family once an administrator has approved it, and a change to
+   * somebody else's page, or to what the record holds already, waits for them or for the person it is about.
    */
-  selfContributions?: 'approve-first' | 'publish-then-review';
+  memberChanges?: MemberChanges;
 }
 
 /** Structured log line. Never pass tokens, passwords, cookies, request bodies or search text. */
@@ -301,12 +301,13 @@ export function createDeps(base: BaseDeps): AppDeps {
   };
 
   const tokens = createTokenService({ kv, now, loadUser });
+  const memberChanges = base.config.memberChanges ?? 'at-once';
   const uploads = createUploadService({ db, kv, blobs: base.blobs, images: base.images, web: base.web, perDay: base.config.uploadsPerDay, now, log });
   // an approved record's scans are filed under its source exactly as an administrator files one by hand
   // (`admin` is made below; this is only called once a decision is being made)
   // (`notices` is made below too; a turned-down picture tag is only told once a decision is being made)
-  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '', by: what.by }) });
-  const tags = createTagService({ db, tree, suggestions, research, now, log });
+  const suggestions = createSuggestionService({ db, kv, memberChanges, asked: (approvers, who, line) => profileEdits.tellAsked(approvers, who, line), askInPicture: (user, who) => profileEdits.askInPicture(user, who), tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '', by: what.by }) });
+  const tags = createTagService({ db, kv, memberChanges, asked: (approvers, who, line) => profileEdits.tellAsked(approvers, who, line), tree, suggestions, research, now, log });
   const facts = createFactAdmin({ db, tree, now, log });
   const actions = createActionService({ kv, docs, tree, suggestions, now, log });
   const walls = createWallService({ tree, suggestions, log });
@@ -324,12 +325,13 @@ export function createDeps(base: BaseDeps): AppDeps {
     log,
     timeoutMs: base.noticeTimeoutMs,
   });
-  const admin = createAdminService({ db, tree, auth, tokens, endSessions: (sub) => endIdTokens(kv, sub, now()), registrationGone: (email) => forgetRegistration(kv, email), settled: (refId) => setup.resolved(refId), uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
+  const admin = createAdminService({ db, kv, tree, auth, tokens, endSessions: (sub) => endIdTokens(kv, sub, now()), registrationGone: (email) => forgetRegistration(kv, email), settled: (refId) => setup.resolved(refId), uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
 
-  const mode = base.config.selfContributions ?? 'approve-first';
+  // (what the setup and My story say of it, in their own words)
+  const mode = memberChanges === 'approve-first' ? 'approve-first' : 'publish-then-review';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser, declined: async (sub) => { await endIdTokens(kv, sub, now()); await tokens.revokeAllForUser(sub); } });
-  const profileEdits = createProfileEditService({ db, tree, research, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images });
-  const review = createReviewService({ db, tree, suggestions, profileEdits, log });
+  const profileEdits = createProfileEditService({ memberChanges, tags, db, tree, research, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images });
+  const review = createReviewService({ memberChanges, db, tree, suggestions, profileEdits, log });
   const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, edits: profileEdits, tags, mode, kv, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
 
   const shares = createShareService({ db, kv, tree, images: base.images, config: base.config, now, log });

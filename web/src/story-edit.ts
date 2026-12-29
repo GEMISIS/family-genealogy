@@ -13,6 +13,7 @@
    again gives it back. Leaving with something unsaved asks first. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { approveFirst } from './hand.ts';
 import { hold } from './hold.ts';
 import { nav } from './nav.ts';
 import { isWithdrawn, proposeApi } from './propose.ts';
@@ -134,7 +135,7 @@ v.storyWrite = (seq, again) => {
     const s = list.find((x) => x.id === again), draft = draftOf(s);
     if (!s || !draft || s.status === 'approved' || isWithdrawn(s)) {
       const up = s && s.status === 'approved', slug = draft ? toDoc(draft).slug : '';
-      u.show('<div class="wrap narrow"><div class="page-h"><h1>This story cannot be changed here</h1><p>' + (up ? 'It has been approved and is up. You can suggest a change to it on its own page.' : 'It is not among the stories you have sent that still wait for an administrator.') + '</p></div><p class="actions">' + (up && slug ? '<a class="btn" href="#s-' + esc(slug) + '">Open the story</a>' : '<a class="btn" href="#stories">Back to the stories</a>') + '<a class="btn quiet" href="#mine">My suggestions</a></p></div>');
+      u.show('<div class="wrap narrow"><div class="page-h"><h1>This story cannot be changed here</h1><p>' + (up ? 'It has been approved and is up. You can change it on its own page.' : 'It is not among the stories you have sent that still wait for an administrator.') + '</p></div><p class="actions">' + (up && slug ? '<a class="btn" href="#s-' + esc(slug) + '">Open the story</a>' : '<a class="btn" href="#stories">Back to the stories</a>') + '<a class="btn quiet" href="#mine">My suggestions</a></p></div>');
       u.title('Write a story');
       return;
     }
@@ -167,7 +168,7 @@ function open(seq: number, from: Start): void {
 }
 
 function page(seq: number, from: Start): void {
-  const admin = !!st.user && st.user.isAdmin, { doc, old } = from, isNew = from.kind === 'new', waits = !!old && old.status === 'pending';
+  const admin = !!st.user && !approveFirst(), { doc, old } = from, isNew = from.kind === 'new', waits = !!old && old.status === 'pending';
   const was = doc.markdown ?? serialiseStory(textOf(doc)), key = keptAs(from);
   const first: Kept = { title: doc.title, kicker: doc.kicker || '', dek: doc.dek || '', hero: doc.hero ? 'picture:' + doc.hero : '', md: was, version: from.version, pictures: [], fresh: doc.fresh || [], general: onlyGeneral([...(doc.general || []), ...(doc.fresh || []).map((d) => d.ref)], citedSources(parseStory(was))) };
   const back = kept(key);

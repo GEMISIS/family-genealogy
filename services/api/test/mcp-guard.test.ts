@@ -22,7 +22,7 @@ const journeys = () => ({
 });
 
 async function world() {
-  const t = makeApp({ raw: { ...fixtureRaw(), service: fixtureService(), journeys: journeys(), structured: structured() } as any, extras: true });
+  const t = makeApp({ raw: { ...fixtureRaw(), service: fixtureService(), journeys: journeys(), structured: structured() } as any, extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const tokenOf = async (c: Client) => (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;

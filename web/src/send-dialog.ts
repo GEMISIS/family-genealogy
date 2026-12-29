@@ -19,6 +19,7 @@ import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { hold } from './hold.ts';
 import { store } from './store.ts';
+import { approveFirst } from './hand.ts';
 import { draftOf } from './stories-api.ts';
 import { ALT_FIELDS, MEANS_OPTIONS, draftPeople, endsOf, factDraftOf, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
 import type { FactDraft, ProposalBase } from './propose.ts';
@@ -35,6 +36,9 @@ const BRANCH_CLOSED = 'No one in this branch of the family has approved research
 /** Dates of history: from the year 1000 to now, as a journey (160 characters) or a fact (80) keeps them. */
 const JOURNEY_DATE = { min: 1000, maxLen: 160 };
 const SENT = 'Sent. An administrator will look at it. It is listed in My suggestions.';
+/* a journey or a record joins the page at once (services/api/src/core/hand.ts); words are for an administrator to act on */
+const directly = (): boolean => !(st.user && st.user.isAdmin) && !approveFirst();
+const ADDED = 'Added. It shows straight away, and is kept in the change log.';
 
 /** What every one of these dialogs takes. */
 export interface SendOptions {
@@ -59,6 +63,8 @@ interface Fields {
 }
 interface Shell {
   title: string;
+  /** it joins the page, and waits for nobody */
+  atOnce?: boolean;
   /** what has to be here before the fields can be drawn (null: nothing) */
   wait?: Promise<unknown> | null;
   html(): string;
@@ -141,7 +147,7 @@ function openDialog(s: Shell): void {
     if (!sending) return;
     busy = true;
     const release = hold(d, u.el('sd-ok'), 'Sending…');
-    sending.then(() => { busy = false; release(); hide(); s.o.done(SENT); }, (err: StoreError) => {
+    sending.then(() => { busy = false; release(); hide(); s.o.done(s.atOnce ? ADDED : SENT); }, (err: StoreError) => {
       busy = false;
       release();
       u.showErrors(form, [err.code === 'branch_closed' ? { id: '', msg: BRANCH_CLOSED } : now.refused ? now.refused(err) : { id: '', msg: err.message || 'It could not be sent. Try again.' }]);
@@ -226,7 +232,7 @@ export function journeyDialog(o: SendOptions): void {
   const dateAt = (id: string, legend: string, value: string): string => dateField(id, legend, false, value, { sure: true });
   const srcs = sourceRowsOf(s);
   openDialog({
-    title: s ? 'Change and send again' : 'A journey', o, wait: both([o.personId, ...draftPeople(s)]),
+    title: s ? 'Change and send again' : 'A journey', o, atOnce: directly(), wait: both([o.personId, ...draftPeople(s)]),
     html: () => '<div class="field" id="sd-j-who"></div><p class="hint">Fill in what the source tells you; leave the rest empty. Places are towns or cities, never street addresses.</p>' +
       placeAt('sd-j-from', 'Where the journey started', j ? j.from : '') + placeAt('sd-j-to', 'Where it ended', j ? j.to : '') +
       '<div class="pl-stops"><p class="rowset-h" id="sd-j-stops-h">Stops on the way <span class="opt">(optional)</span></p><div id="sd-j-stops" role="group" aria-labelledby="sd-j-stops-h"></div><p class="field-err" id="sd-j-stops-err" hidden></p><button type="button" class="btn quiet small" id="sd-j-stop-add">Add a stop</button></div>' +
@@ -296,7 +302,7 @@ export function recordDialog(o: SendOptions): void {
   const text = (k: string): string => { const x = f ? f[k] : ''; return typeof x === 'string' ? x : ''; };
   const about = o.personId || text('subject') || null;
   openDialog({
-    title: s ? 'Change and send again' : 'A record that says something different', o, wait: both([about]),
+    title: s ? 'Change and send again' : 'A record that says something different', o, atOnce: directly(), wait: both([about]),
     html: () => '<p class="pe-q">About <b>' + esc(nameOf(about)) + '</b>. The family record keeps what it says now; what you send is shown beside it.</p>' +
       field({ id: 'sd-f-field', label: 'What the two records disagree about', options: ALT_FIELDS, value: text('field') || 'birth_date' }) + '<div id="sd-f-box"></div>' +
       field({ id: 'sd-f-note', label: 'Anything to add', optional: true, textarea: true, rows: 2, value: text('note'), hint: 'How sure the source is, or why it might be wrong.', attrs: ' maxlength="2000"' }) +

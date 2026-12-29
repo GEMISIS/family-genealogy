@@ -10,6 +10,7 @@ import { draw as drawQr } from './qr.ts';
 import { shortAddress } from './profile-life-core.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
+import { approveFirst } from './hand.ts';
 import { connectHtml, rightSwitch, wireConnect, wireRight } from './account-connect.ts';
 import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
@@ -694,11 +695,14 @@ function drawTokens(): void {
   const mayLend = !!(st.user && st.user.isAdmin);
   u.whileLoading(at, 'Fetching your tokens…', store.tokens(), { shape: 'rows', count: 2 }).then((list) => {
     const box = u.$('tok-list'); if (!box) return;
-    box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Your personal access tokens</caption><thead><tr><th scope="col">Label</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th>' + (mayLend ? '<th scope="col">Rights</th>' : '') + '<th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
-      list.map((t, i) => { return '<tr><td data-th="Label">' + esc(t.label || '(no label)') + '</td><td data-th="Created">' + esc(u.date(t.created)) + '</td><td data-th="Last used">' + esc(t.lastUsed ? u.date(t.lastUsed) : 'Never') + '</td><td data-th="Expires">' + esc(t.expires ? u.date(t.expires) : '—') + '</td>' + (mayLend ? '<td data-th="Rights">' + rightSwitch('tok-right-' + i, t.label || 'this token', t.admin === true) + '</td>' : '') + '<td><button type="button" class="btn quiet small" data-revoke="' + esc(t.id) + '" data-label="' + esc(t.label || '') + '">Revoke “' + esc(t.label || 'token') + '”</button></td></tr>'; }).join('') + '</tbody></table><p class="note" id="tok-said" role="status"></p>' : '<p class="note">You have no personal access tokens.</p>';
+    box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Your personal access tokens</caption><thead><tr><th scope="col">Label</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th>' + (mayLend || !approveFirst() ? '<th scope="col">Rights</th>' : '') + '<th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
+      list.map((t, i) => { return '<tr><td data-th="Label">' + esc(t.label || '(no label)') + '</td><td data-th="Created">' + esc(u.date(t.created)) + '</td><td data-th="Last used">' + esc(t.lastUsed ? u.date(t.lastUsed) : 'Never') + '</td><td data-th="Expires">' + esc(t.expires ? u.date(t.expires) : '—') + '</td>' + (mayLend || !approveFirst() ? '<td data-th="Rights">' + (mayLend ? rightSwitch('tok-right-' + i, t.label || 'this token', t.admin === true) : '') + (approveFirst() ? '' : rightSwitch('tok-changes-' + i, t.label || 'this token', t.changes === true, 'changes')) + '</td>' : '') + '<td><button type="button" class="btn quiet small" data-revoke="' + esc(t.id) + '" data-label="' + esc(t.label || '') + '">Revoke “' + esc(t.label || 'token') + '”</button></td></tr>'; }).join('') + '</tbody></table><p class="note" id="tok-said" role="status"></p>' : '<p class="note">You have no personal access tokens.</p>';
+    const told = (said: string): void => { const p = u.$('tok-said'); if (p) p.textContent = said; };
     list.forEach((t, i) => {
       const right = u.$('tok-right-' + i);
-      if (right instanceof HTMLInputElement) wireRight(right, '“' + (t.label || 'This token') + '”', (on) => store.setTokenAdmin(t.id, on), (said) => { const p = u.$('tok-said'); if (p) p.textContent = said; });
+      if (right instanceof HTMLInputElement) wireRight(right, '“' + (t.label || 'This token') + '”', (on) => store.setTokenRight(t.id, 'admin', on), told);
+      const changes = u.$('tok-changes-' + i);
+      if (changes instanceof HTMLInputElement) wireRight(changes, '“' + (t.label || 'This token') + '”', (on) => store.setTokenRight(t.id, 'changes', on), told, undefined, 'changes');
     });
     buttons(box, '[data-revoke]').forEach((b) => {
       b.addEventListener('click', () => {

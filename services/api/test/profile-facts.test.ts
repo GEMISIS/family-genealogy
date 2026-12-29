@@ -14,7 +14,7 @@ const self = [{ kind: 'self' }];
 const link = [{ kind: 'link', url: 'https://example.org/obituary', title: 'Obituary' }];
 
 async function world() {
-  const t = makeApp();
+  const t = makeApp({ memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');

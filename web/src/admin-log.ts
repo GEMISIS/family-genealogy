@@ -16,7 +16,7 @@ import { fetchWords } from './fetch-words.ts';
 import type { Fetched } from './fetch-words.ts';
 import { storiesApi } from './stories-api.ts';
 import type { AdminAccount, Change, HiddenList, HiddenStamp, ModerationTarget } from './admin-api.ts';
-import { accountsBySub, busy, buttons, flashAt, part, plural, reasonForm, say, stamp, whoIs } from './admin.ts';
+import { accountsBySub, refreshTabs, busy, buttons, flashAt, part, plural, reasonForm, say, stamp, whoIs } from './admin.ts';
 import { linked, named, needLinks, needNames, pictureCaption } from './admin-names.ts';
 import { recordApi } from './admin-record-api.ts';
 import { logRefs } from './log-refs.ts';
@@ -123,7 +123,7 @@ const TABLE_WORD: Record<string, string> = {
 const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Helped to sign in again (second step reset)', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled', 'signed-out-everywhere': 'Signed out everywhere',
-  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed what an assistant may do', 'assistant-connected': 'Connected an assistant', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-sent-again': 'Sent again', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
+  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed what an assistant may do', 'assistant-changes-changed': 'Changed what an assistant may do', 'assistant-connected': 'Connected an assistant', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-sent-again': 'Sent again', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
   'share-created': 'Shared a link', 'share-stopped': 'Stopped a link’s preview',
   'web-file-fetched': 'Asked for', 'web-copy-wanted': 'Cited, to be copied',
@@ -136,8 +136,9 @@ const connectedSaid = (r: { token: boolean; name: string | null; to?: string; ho
 /* an invitation the site emailed: for whom, and where it went */
 const invitedSaid = (r: { personId: string; to: string | null }): string => { const x = named(r.personId); return '<p class="note">For ' + (x ? '<a href="#p-' + esc(r.personId) + '">' + esc(x.line.name) + '</a>' : '<code>' + esc(r.personId) + '</code>') + (r.to ? ', emailed to <b>' + esc(r.to) + '</b>' : ', by email') + '.</p>'; };
 /* which of the account's assistants (or tokens) was let act as an administrator, or no longer */
-const rightSaid = (r: { on: boolean; one: boolean; name: string | null; to?: string; host?: string }): string => {
+const rightSaid = (r: { on: boolean; one: boolean; name: string | null; to?: string; host?: string }, changes: boolean): string => {
   const who = r.host ? appSaid(r) : r.name ? '<b>' + esc(r.name) + '</b>' : r.one ? 'One of their assistants' : 'Their assistants';
+  if (changes) return '<p class="note">' + who + (r.on ? ' may make changes without review from here on.' : ' may no longer make changes without review.') + '</p>';
   return '<p class="note">' + who + (r.on ? ' may act as an administrator from here on.' : ' may no longer act as an administrator.') + '</p>';
 };
 /* changes to the record keep the row before and after; every other action is an audit entry, which never has content */
@@ -244,13 +245,14 @@ function rowName(c: Change, accounts: Accounts): Said {
 function logHref(table: string, row: string): string { return '#admin-changes?table=' + encodeURIComponent(table) + '&row=' + encodeURIComponent(row); }
 
 v.adminChanges = (seq, query) => {
-  const params = new URLSearchParams(query || ''), table = params.get('table') || '', row = params.get('row') || '';
+  const params = new URLSearchParams(query || ''), table = params.get('table') || '', row = params.get('row') || '', members = params.get('who') === 'members';
   const kinds: [string, string][] = [['', 'Everything']];
   Object.keys(TABLE_WORD).sort((a, b) => TABLE_WORD[a].localeCompare(TABLE_WORD[b])).forEach((k) => { kinds.push([k, TABLE_WORD[k]]); });
   /* a kind the list does not know (from a link) is still shown as what is being filtered on */
   if (table && !TABLE_WORD[table]) kinds.push([table, table]);
   u.show('<div class="wrap">' + A.adminTabs('admin-changes') +
-    '<p class="note adm-lede">Every change to the record, newest first: who, when, what, and the reason given. A change an administrator or an approved suggestion made to a person, a source, a parent link, a partnership, a journey or a structured record can be undone here, with a reason. What the import of the research files wrote cannot: it is changed in the files, or hidden. Removals for good, and what was hidden, disabled or invited, are listed without their content, and so is every file the site asked another site for because a member’s assistant named it.</p>' +
+    '<div class="filters"><div class="seg" role="group" aria-label="Whose changes"><a class="btn quiet small" href="#admin-changes"' + (members ? '' : ' aria-current="true"') + '>Everything</a><a class="btn quiet small" href="#admin-changes?who=members"' + (members ? ' aria-current="true"' : '') + '>What members changed</a></div></div>' +
+    '<p class="note adm-lede">Every change to the record, newest first: who, when, what, and the reason given. What an administrator, a member or an approved suggestion changed of a person, a name, a life, a picture, a source, a parent link, a partnership, a journey or a structured record can be undone here, with a reason. What the import of the research files wrote cannot: it is changed in the files, or hidden. Removals for good, and what was hidden, disabled or invited, are listed without their content, and so is every file the site asked another site for because a member’s assistant named it.</p>' +
     '<form class="form log-filter" id="log-f" novalidate>' + u.formTop() + '<div class="log-filter-row">' +
     u.field({ id: 'log-table', label: 'Kind of record', options: kinds, value: table }) +
     u.field({ id: 'log-row', label: 'Row', optional: true, value: row, hint: 'An id, as the log shows it: a person’s id, <code>s12</code> for source 12.', attrs: ' spellcheck="false" autocomplete="off" maxlength="200"' }) +
@@ -265,18 +267,20 @@ v.adminChanges = (seq, query) => {
     if (nav.route() === next.slice(1)) v.adminChanges(seq, query); else nav.go(next.slice(1));
   });
   if ((table && !FILTER_OK.test(table)) || (row && !FILTER_OK.test(row))) { u.el('log-list').innerHTML = '<p class="field-err">That filter cannot be used: a kind or a row id has only letters, digits and the signs - _ . : / | ~ in it.</p>'; }
-  else drawLog(seq, { table: table, row: row });
+  else drawLog(seq, { table: table, row: row, members });
   u.title('Admin · change log');
 };
 
-function drawLog(seq: number, filter: { table: string; row: string }, said?: string): void {
+function drawLog(seq: number, filter: { table: string; row: string; members: boolean }, said?: string): void {
   let entries: Change[] = [], accounts: Accounts = null;
   const box = u.el('log-list'), more = u.el('log-more');
   const filtered = !!(filter.table || filter.row);
-  function page(before?: string): Promise<Change[]> { return adminApi.changes({ table: filter.table, row: filter.row, before: before, limit: PAGE }); }
+  /* the newest entry this administrator had seen before: what is newer is marked, and from here on they have seen it */
+  let seen: string | null = null, news = 0;
+  function page(before?: string): Promise<Change[]> { return adminApi.changes({ table: filter.table, row: filter.row, before: before, limit: PAGE, members: filter.members }); }
   function add(list: Change[]): void {
     entries = entries.concat(list);
-    list.forEach((c) => { box.appendChild(entryCard(c, accounts, filtered, undo)); });
+    list.forEach((c) => { box.appendChild(entryCard(c, accounts, filtered, undo, news > 0 && !!c.member && (seen === null || c.id > seen))); });
     sourceTitles(box);
     more.innerHTML = list.length === PAGE ? '<button type="button" class="btn quiet" id="log-older">Load older</button>' : entries.length ? '<span class="note">That is the whole log' + (filtered ? ' for this filter' : '') + ': ' + plural(entries.length, 'entry', 'entries') + '.</span>' : '';
     const older = u.$('log-older', HTMLButtonElement);
@@ -331,23 +335,27 @@ function drawLog(seq: number, filter: { table: string; row: string }, said?: str
       done: () => { store.invalidate(); A.reloadIndex(); drawLog(seq, filter, 'Undone: the change of ' + stamp(c.at) + ' to ' + name + '. The undo is in the log as an entry of its own, with your reason.'); },
     });
   }
-  u.whileLoading(u.el('log-list'), 'Fetching the change log…', Promise.all([page().then(namesFor), accountsBySub().then((m) => m, () => null)]), { shape: 'cards', count: 4 }).then((r) => {
+  u.whileLoading(u.el('log-list'), 'Fetching the change log…', Promise.all([page().then(namesFor), accountsBySub().then((m) => m, () => null), adminApi.newChanges().then((x) => x, () => ({ count: 0, seen: null }))]), { shape: 'cards', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     accounts = r[1];
-    box.innerHTML = r[0].length ? '' : '<p class="note">' + (filtered ? 'The log has nothing for this filter.' : 'The log is empty.') + '</p>';
+    seen = r[2].seen; news = r[2].count;
+    if (news && !filtered && !said) flashAt('log-flash', (news === 1 ? '1 change' : (news >= 99 ? '99 changes or more' : news + ' changes')) + ' by members since you last looked' + (filter.members ? ', marked “New”.' : '. Choose “What members changed” to see them by themselves.'));
+    /* looked through: only where members’ changes are shown by themselves, from the newest */
+    if (news && filter.members && !filtered && r[0][0]) adminApi.sawChanges(r[0][0].id).then(() => { refreshTabs(); }, () => undefined);
+    box.innerHTML = r[0].length ? '' : '<p class="note">' + (filter.members ? 'No member has changed anything here yet.' : filtered ? 'The log has nothing for this filter.' : 'The log is empty.') + '</p>';
     add(r[0]);
     if (said) flashAt('log-flash', said);
   }, (e: StoreError) => { if (A.current(seq)) box.innerHTML = '<p class="field-err">The change log could not be loaded: ' + esc(e.message) + '</p>'; });
 }
-function byWhom(c: Change, accounts: Accounts): string { return c.by ? whoIs(accounts, c.by) : c.actor === 'import' ? 'the import of the record' : c.actor; }
+function byWhom(c: Change, accounts: Accounts): string { return c.by ? whoIs(accounts, c.by) + (c.assistant ? ', through ' + c.assistant : '') : c.actor === 'import' ? 'the import of the record' : c.actor; }
 
-function entryCard(c: Change, accounts: Accounts, filtered: boolean, undo: (c: Change, b: HTMLButtonElement, formBox: HTMLElement) => void): HTMLElement {
+function entryCard(c: Change, accounts: Accounts, filtered: boolean, undo: (c: Change, b: HTMLButtonElement, formBox: HTMLElement) => void, fresh: boolean): HTMLElement {
   const el = document.createElement('article'), name = rowName(c, accounts);
   el.className = 'card log-entry' + (c.undoneAt ? ' st-rejected' : '');
   el.innerHTML = '<header class="card-h"><p class="note"><time datetime="' + esc(c.at) + '">' + esc(stamp(c.at)) + '</time> · by ' + esc(byWhom(c, accounts)) + '</p>' +
     '<h2>' + esc(ACTION_WORD[c.action] || c.action) + ' <span class="log-kind">· ' + esc((TABLE_WORD[c.table] || c.table).toLowerCase()) + '</span> ' + name.html + '</h2>' +
-    (c.undoneAt || c.suggestionId || c.undoes ? '<p class="log-tags">' + (c.undoneAt ? '<span class="status rejected">Undone ' + esc(u.date(c.undoneAt)) + '</span>' : '') + (c.suggestionId ? '<span class="status approved">From a suggestion</span>' : '') + (c.undoes ? '<span class="status">Takes back an earlier change</span>' : '') + '</p>' : '') + '</header>' +
-    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + (c.right ? rightSaid(c.right) : '') + (c.connected ? connectedSaid(c.connected) : '') + (c.invited ? invitedSaid(c.invited) : '') + content(c) +
+    (c.undoneAt || c.suggestionId && !c.member || c.undoes || fresh ? '<p class="log-tags">' + (fresh ? '<span class="status pending">New</span>' : '') + (c.undoneAt ? '<span class="status rejected">Undone ' + esc(u.date(c.undoneAt)) + '</span>' : '') + (c.suggestionId && !c.member ? '<span class="status approved">From a suggestion</span>' : '') + (c.undoes ? '<span class="status">Takes back an earlier change</span>' : '') + '</p>' : '') + '</header>' +
+    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + (c.right ? rightSaid(c.right, c.action === 'assistant-changes-changed') : '') + (c.connected ? connectedSaid(c.connected) : '') + (c.invited ? invitedSaid(c.invited) : '') + content(c) +
     /* the button is there for the entries the API says can be taken back (never what the import wrote) */
     '<div class="actions">' + (c.canUndo ? '<button type="button" class="btn quiet small" data-undo>Undo this change<span class="sr"> of ' + esc(stamp(c.at)) + ' to ' + esc(name.text) + '</span></button>' : '') +
     (filtered ? '' : '<a class="log-row" href="' + esc(logHref(c.table, c.rowId)) + '">Only this row<span class="sr">: ' + esc(name.text) + '</span></a>') + '</div><div class="log-undo" hidden></div>';

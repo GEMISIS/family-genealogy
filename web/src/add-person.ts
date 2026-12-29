@@ -7,6 +7,7 @@
    confirmed in plain words. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
+import { approveFirst } from './hand.ts';
 import { nav } from './nav.ts';
 import { api, enc, store } from './store.ts';
 import { personDialog } from './personfield.ts';
@@ -36,7 +37,7 @@ interface Added { applied: boolean; personId?: string }
 const nameOf = (id: string): string => (st.P[id] ? st.P[id].name : 'someone');
 
 export function addPerson(opener: HTMLElement): void {
-  const admin = !!(st.user && st.user.isAdmin);
+  const admin = !!(st.user && st.user.isAdmin), now = !approveFirst();
   let ctl: SourceControl | null = null, kept: SourceRef[] = [], done: Added | null = null, made = '';
   const sources = (): SourceRef[] | string => {
     /* the step that asks about someone of the same name has no box of its own: what was said before stands */
@@ -83,12 +84,12 @@ export function addPerson(opener: HTMLElement): void {
   let asked: { to: string; link: (typeof LINKS)[number] } | null = null;
   personDialog({
     title: 'Add a person',
-    confirm: (n) => (admin ? (n ? 'Add ' + n : 'Add the person') : 'Send to an administrator'),
+    confirm: (n) => (now ? (n ? 'Add ' + n : 'Add the person') : 'Send to an administrator'),
     newOnly: true, noNote: true, opener,
     relations: LINKS.map((x) => [x[0], x[1]] as const),
     extra: sourceField('pa-src', admin ? { empty: true, optional: true, hint: 'Optional for an administrator.' } : { empty: true }),
     wire: () => { ctl = sourceWire('pa-src'); },
-    note: admin ? 'They show straight away.' : 'An administrator checks it before they show.',
+    note: admin ? 'They show straight away.' : now ? 'They show straight away. It is kept in the change log.' : 'An administrator checks it before they show.',
     send: (c) => {
       if ('newPerson' in c) { const r = c.newPerson.relative, link = r ? LINKS.find((x) => x[0] === r.relation) : undefined; asked = r && link ? { to: r.relativeId, link } : null; }
       return send(c);

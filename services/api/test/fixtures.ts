@@ -348,7 +348,7 @@ function newDatabase(): PgliteDb {
 }
 
 /** `empty`: nothing was ever imported (`raw` and `extras` say nothing then). `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
-export function makeApp(opts: { raw?: RawData; empty?: boolean; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; wait?: (ms: number) => Promise<void>; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
+export function makeApp(opts: { raw?: RawData; empty?: boolean; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; memberChanges?: 'at-once' | 'approve-first'; mailer?: Mailer; noticeTimeoutMs?: number; wait?: (ms: number) => Promise<void>; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
   let clock = START;
   const now = () => clock;
   const given = opts.raw ?? fixtureRaw();
@@ -387,7 +387,7 @@ export function makeApp(opts: { raw?: RawData; empty?: boolean; idTokenTtl?: num
   const files = new Map<string, WebAnswer>();
   const web = new MemoryWebFetcher(files);
   const inner = createApp({
-    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', emailCodes: opts.auth?.emailCodes !== false, secureCookies: true, edgeKey: EDGE_KEY, selfContributions: opts.selfContributions },
+    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', emailCodes: opts.auth?.emailCodes !== false, secureCookies: true, edgeKey: EDGE_KEY, memberChanges: opts.memberChanges },
     // the real image processing (sharp), run in this process against the in-memory bucket
     images: localImageProcessor(blobs),
     auth,

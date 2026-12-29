@@ -31,8 +31,8 @@ describe('site.conf', () => {
   });
 
   it('says everything that is wrong at once, in words, and nothing of a password', () => {
-    const said = faults({ SITE_ADRESS: 'x', LISTEN_PORT: '99999', LISTEN_HOST: 'everywhere', SMTP_HOST: 'smtp.example.org', SMTP_USER: 'family', SMTP_PASSWORD: '', COPY_CITED_PAGES: 'maybe', SELF_CONTRIBUTIONS: 'never', UPLOADS_PER_DAY: 'many' });
-    for (const word of ['SITE_ADRESS is not a setting', 'SITE_ADDRESS is missing', 'LISTEN_PORT', 'LISTEN_HOST', 'MAIL_FROM', 'SMTP_USER and SMTP_PASSWORD go together', 'COPY_CITED_PAGES', 'SELF_CONTRIBUTIONS', 'UPLOADS_PER_DAY']) expect(said).toContain(word);
+    const said = faults({ SITE_ADRESS: 'x', LISTEN_PORT: '99999', LISTEN_HOST: 'everywhere', SMTP_HOST: 'smtp.example.org', SMTP_USER: 'family', SMTP_PASSWORD: '', COPY_CITED_PAGES: 'maybe', MEMBER_CHANGES: 'never', UPLOADS_PER_DAY: 'many' });
+    for (const word of ['SITE_ADRESS is not a setting', 'SITE_ADDRESS is missing', 'LISTEN_PORT', 'LISTEN_HOST', 'MAIL_FROM', 'SMTP_USER and SMTP_PASSWORD go together', 'COPY_CITED_PAGES', 'MEMBER_CHANGES', 'UPLOADS_PER_DAY']) expect(said).toContain(word);
     expect(faults({ ...HTTPS, SMTP_HOST: 'smtp.example.org', MAIL_FROM: 'x', SMTP_USER: 'u', SMTP_PASSWORD: 'Post-Office-1' })).not.toContain('Post-Office');
     for (const bad of ['family.example.org', 'https://family.example.org/site', 'ftp://family.example.org', 'https://a:b@family.example.org', 'https://family.example.org/?x', 'nonsense']) expect(faults({ ...HTTPS, SITE_ADDRESS: bad }), bad).toContain('SITE_ADDRESS has to be');
     expect(parse({ ...HTTPS, SITE_ADDRESS: 'https://Family.example.org/' }).origin).toBe('https://family.example.org');

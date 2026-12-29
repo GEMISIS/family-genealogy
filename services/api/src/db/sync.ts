@@ -10,6 +10,7 @@
  * change-log entries and the bump of `fh.tree_version` inside it.
  */
 import { randomBytes } from 'node:crypto';
+import { isPlainObject } from '../core/validate';
 import { canonical } from './records';
 import type { Db, Queryable, Row } from './types';
 import { INSERT_CHUNK, TX_MAX_ROWS, insertRows } from './types';
@@ -53,6 +54,8 @@ export interface Actor {
   kind: 'account' | 'import' | 'script';
   /** Written to each row's `updated_by`. */
   label: string;
+  /** Put in the `detail` of each change-log entry: `member` (no administrator made it), and the `assistant` it came through (core/hand.ts `actorOf`). */
+  note?: { member?: true; assistant?: string };
 }
 
 /** What a plan does to rows by their keys, for a reader that compares it with what is stored before it is carried out (core/removals.ts `takesAway`). */
@@ -341,7 +344,7 @@ export class Plan {
             q,
             'fh.change_log',
             ['id', 'at', 'account_id', 'actor', 'table_name', 'row_id', 'action', 'before', 'after', 'suggestion_id', 'reason', 'detail', 'undoes', 'created_at', 'updated_at'],
-            rows.map((r) => ({ ...r, at: nowIso, account_id: r.account_id ?? actor.accountId, actor: actor.kind, created_at: nowIso, updated_at: nowIso })),
+            rows.map((r) => ({ ...r, ...(actor.note && !r.account_id ? { detail: { ...(isPlainObject(r.detail) ? r.detail : {}), ...actor.note } } : {}), at: nowIso, account_id: r.account_id ?? actor.accountId, actor: actor.kind, created_at: nowIso, updated_at: nowIso })),
           );
         },
       });

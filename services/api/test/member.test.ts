@@ -17,7 +17,7 @@ import type { TestApp } from './fixtures';
 import { Client, fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, makeApp, reimport, signInAdmin, signUpRelative } from './fixtures';
 
 async function world(opts: Parameters<typeof makeApp>[0] = { extras: true }) {
-  const t = makeApp(opts);
+  const t = makeApp({ memberChanges: 'approve-first', ...opts });
   const admin = await signInAdmin(t);
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');

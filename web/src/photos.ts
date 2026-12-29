@@ -32,6 +32,7 @@
 import './ui.ts';
 import './start.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { anyPage, approveFirst } from './hand.ts';
 import { nav } from './nav.ts';
 import { enc, store } from './store.ts';
 import { held } from './people-cache.ts';
@@ -414,8 +415,10 @@ function rowName(i: number, n: number): string {
 }
 function rightsWords(r: string): string { return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(r) ? r.charAt(0).toUpperCase() + r.slice(1).replace(/-/g, ' ') : r; }
 function isAdmin(): boolean { return !!(st.api && st.user && st.user.isAdmin); }
-/* anyone signed in on the online site may add a name to a picture of the record, or ask for a box to be fixed */
-function canTag(m: Media): boolean { return !!(st.api && st.user && inRecord(m)); }
+/* whoever may change other pages adds a name to a picture of the record, or puts a box right (hand.ts) */
+function canTag(m: Media): boolean { return anyPage() && inRecord(m); }
+/* what is said before a name is saved: somebody with an account is asked first */
+const savingWords = (): string => (isAdmin() ? 'The family sees it as soon as you save it.' : approveFirst() ? 'An administrator checks it before the family sees it.' : 'The family sees it as soon as you save it. Somebody with an account here is asked first.');
 /* a member has one request at a time per person and picture (the server says `already_pending` to a second) */
 function askedAbout(m: Media, personId: string): PendingTag | null { return isAdmin() ? null : pendingOf(m).find((w) => w.mine && (w.person === personId || w.replaces === personId)) || null; }
 /* "Suggested: Gideon Sedge instead of Walter Fenn" */
@@ -454,7 +457,7 @@ function drawInfo(): void {
     const p = st.P[k.person], when = u.when(p), asked = askedAbout(m, k.person);
     return '<li class="pv-rl"><span class="pv-nm"><a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>' + (when ? '<small>' + esc(when) + '</small>' : '') + (asked ? '<small class="pv-state">' + (asked.op === 'remove' ? 'Asked to be taken off: waiting to be checked' : asked.op === 'replace' ? esc(swapWords(asked)) : 'Waiting to be checked') + '</small>' : '') + '</span>' +
       '<span class="pv-adm">' + (can && !asked ? '<button type="button" class="btn quiet small" data-point="' + esc(k.person) + '">Point them out<span class="sr">: ' + esc(p.name) + '</span></button>' : '') +
-      (admin && rec ? '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">Remove<span class="sr"> ' + esc(p.name) + ' from this picture</span></button>' : '') + '</span></li>';
+      ((admin || can && !asked && !approveFirst()) && rec ? '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">Remove<span class="sr"> ' + esc(p.name) + ' from this picture</span></button>' : '') + '</span></li>';
   };
   const people = L.rows.length + L.rest.length;
   const who = rec || people ? '<section class="pv-who" aria-labelledby="pv-who-h"><h3 id="pv-who-h">' + (paper ? 'The names on it' : 'Who is who') + '</h3>' +
@@ -562,7 +565,7 @@ function drawCard(): void {
   if (req && admin && !req.mine) review = reviewHtml(req, 'c');
   else if (req && req.mine) acts += '<button type="button" class="btn quiet small" data-withdraw="' + esc(req.id) + '">Withdraw<span class="sr"> your request</span></button>';
   else if (!req && can && p) acts += '<button type="button" class="btn quiet small" data-else="' + esc(k.person) + '">This is someone else</button><button type="button" class="btn quiet small" data-move="' + esc(k.person) + '">Move or resize the box</button>' +
-    '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">' + (admin ? 'Not a person: remove' : 'Not a person: ask to remove') + '</button>';
+    '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">' + (approveFirst() ? 'Not a person: ask to remove' : 'Not a person: remove') + '</button>';
   /* someone new, as proposed, for the member who asked (the administrator's review shows it in full) */
   const said = k.newp && !review ? proposalHtml(k.newp) : '';
   CARD.setAttribute('aria-label', k.name);
@@ -1068,7 +1071,7 @@ function drawSheet(): void {
     (paper && (named || d.moving) ? '<div class="field pv-written"><label for="pv-label">What is written there <span class="opt">(optional)</span></label><input id="pv-label" type="text" maxlength="120" autocomplete="off"></div>' : '') +
     '<div class="pv-adjust" role="group" aria-label="Adjust the box"><button type="button" data-n="l" aria-label="Move the box left">←</button><button type="button" data-n="u" aria-label="Move the box up">↑</button><button type="button" data-n="d" aria-label="Move the box down">↓</button><button type="button" data-n="r" aria-label="Move the box right">→</button>' +
     '<button type="button" data-n="-">Smaller</button><button type="button" data-n="+">Bigger</button><button type="button" data-n="n">Narrower</button><button type="button" data-n="w">Wider</button></div>' +
-    (named || d.moving ? '<p class="note pv-say">' + (admin ? 'The family sees it as soon as you save it.' : 'An administrator checks it before the family sees it.') + '</p>' : '') +
+    (named || d.moving ? '<p class="note pv-say">' + savingWords() + '</p>' : '') +
     '<div class="form-err pv-sheet-err" id="pv-sheet-err" role="alert" tabindex="-1" hidden></div>' +
     '<div class="actions pv-sheet-a">' + (named || d.moving ? '<button type="button" class="btn" data-t="save" id="pv-save">Save</button>' : '') + '<button type="button" class="btn quiet" data-t="undo" id="pv-undo-b">Undo</button><button type="button" class="btn quiet" data-t="cancel">Cancel</button></div>';
   const label = u.$('pv-label', HTMLInputElement);
@@ -1168,7 +1171,7 @@ function sendWho(m: Media, c: PersonChoice, how: { replacing?: string; region?: 
     V.err = ''; V.link = null; V.hot = null;
     V.done = !a.applied && a.suggestionId ? { mediaId: m.id, personId: fresh ? '' : c.personId, before: null, suggestionId: a.suggestionId, removed: false }
       : a.applied && !fresh && !how.replacing ? { mediaId: m.id, personId: c.personId, before, suggestionId: null, removed: false } : null;
-    if (!a.applied) V.msg = 'Thank you. An administrator will check it' + (fresh ? ', and whether ' + name + ' is already in the tree.' : '.');
+    if (!a.applied) V.msg = !approveFirst() ? 'Sent. ' + name + ' has an account here, so it shows once they or an administrator agree.' : 'Thank you. An administrator will check it' + (fresh ? ', and whether ' + name + ' is already in the tree.' : '.');
     else if (how.replacing) V.msg = 'Changed. This box now names ' + name + (fresh ? ', who is now in the tree' : '') + '.';
     else V.msg = fresh ? 'Saved. ' + name + ' is now in the tree and named on this picture.' : 'Saved. Everyone in the family can now see that this is ' + name + '.';
     if (a.applied && a.personId && fresh) { V.link = { href: '#p-' + a.personId, text: 'Open ' + name + '’s profile' }; newPeople(); }
@@ -1197,7 +1200,7 @@ function askWho(): void {
     quick: quickIds(m, null),
     start: d.choice,
     extra: paper ? '<div class="field pv-written"><label for="pv-label">What is written there <span class="opt">(optional)</span></label><input id="pv-label" type="text" maxlength="120" autocomplete="off"></div>' : '',
-    note: admin ? 'The family sees it as soon as you save it.' : 'An administrator checks it before the family sees it.',
+    note: savingWords(),
     send: (c) => { const dd = V.draft; return sendWho(m, c, { region: dd && dd.box ? dd.box : box0, again: dd ? dd.again : null }); },
     opener: u.$('pv-who-b'),
   }).then((c) => {
@@ -1217,7 +1220,7 @@ function askReplace(k: Mark, start?: PersonChoice | null, again?: string | null)
     exclude: [k.person],
     quick: quickIds(m, k.person),
     start: start || null,
-    note: admin ? 'The box will name them at once.' : 'An administrator checks it before the family sees it. Until then the box stays as it is.',
+    note: admin ? 'The box will name them at once.' : approveFirst() ? 'An administrator checks it before the family sees it. Until then the box stays as it is.' : 'The box will name them at once. Somebody with an account here is asked first; until then the box stays as it is.',
     send: (c) => sendWho(m, c, { replacing: k.person, again: again || null }),
     opener: CARD.querySelector<HTMLElement>('[data-else]'),
   }).then((c) => { if (c) told(); else if (V.hot) { const b = CARD.querySelector<HTMLElement>('[data-else]'); if (b) b.focus({ preventScroll: true }); } });
@@ -1246,7 +1249,7 @@ function save(): void {
     if (d.again) seeDeclined(d.again);
     V.done = { mediaId: m.id, personId: person.id, before, suggestionId: a.applied ? null : a.suggestionId || null, removed: false };
     V.link = null;
-    V.msg = !a.applied ? 'Thank you. An administrator will check it.' : d.moving ? 'Moved. The box of ' + person.name + ' is in its new place.' : 'Saved. Everyone in the family can now see that this is ' + person.name + '.';
+    V.msg = !a.applied ? (approveFirst() ? 'Thank you. An administrator will check it.' : 'Sent. ' + person.name + ' has an account here, so it shows once they or an administrator agree.') : d.moving ? 'Moved. The box of ' + person.name + ' is in its new place.' : 'Saved. Everyone in the family can now see that this is ' + person.name + '.';
     told();
   }, (e: StoreError) => {
     u.busy(btn, false); sheetState();
@@ -1280,9 +1283,9 @@ function withdrawn(m: Media, suggestionId: string): Promise<void> {
   });
 }
 function removeTag(personId: string): void {
-  const m = cur(), p = st.P[personId], before = tagsOf(m).find((t) => t.person === personId) || null, admin = isAdmin();
+  const m = cur(), p = st.P[personId], before = tagsOf(m).find((t) => t.person === personId) || null, admin = !approveFirst();
   if (!p) return;
-  /* an administrator's removal applies at once, and may say why (kept with the change); a member's is a request and takes no reason */
+  /* a removal applies at once, and may say why (kept with the change); where an administrator approves first a member's is a request and takes no reason */
   const why = admin ? '<div class="field"><label for="pv-reason">Why <span class="opt">(optional)</span></label><input id="pv-reason" type="text" maxlength="500" autocomplete="off"></div>' : '';
   u.ask(admin
     ? { title: 'Remove this name?', body: '<p><b>' + esc(p.name) + '</b> will no longer be named on this picture, and the picture leaves their profile. The picture itself stays. You can name them again at any time.</p>' + why, ok: 'Remove the name', danger: true }

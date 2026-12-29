@@ -18,7 +18,7 @@ const FULL = [
 ].join('\n\n');
 
 async function world() {
-  const t = makeApp({ raw: { ...fixtureRaw(), visit: fixtureVisit() }, extras: true });
+  const t = makeApp({ raw: { ...fixtureRaw(), visit: fixtureVisit() }, extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');

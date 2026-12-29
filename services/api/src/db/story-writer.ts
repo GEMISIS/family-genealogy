@@ -24,7 +24,7 @@ import { PLACE_SPEC } from './people-writer';
 import { STORY_COLUMNS, canonical, normalisePlace, placeIdOf, placeName, sha256, storyRow } from './records';
 import { currentStorySlug, followTitle, freeSlug } from './story-moves';
 import { Plan } from './sync';
-import type { TableSpec } from './sync';
+import type { Actor, TableSpec } from './sync';
 import type { Db, Queryable, Row } from './types';
 
 export const STORY_SPEC: TableSpec = { table: 'fh.story', key: ['slug'], columns: STORY_COLUMNS };
@@ -324,8 +324,8 @@ function keepListed(old: readonly Row[], fromBlocks: readonly Row[]): Row[] {
   return out;
 }
 
-/** An administrator's own save from the site: the chapter is written at once, with no suggestion. `base`: the version an existing chapter's new text was written against. `sources`: those that come with it. `also`: what goes with it in the same transaction (its new pictures). A save that changes nothing (the same sources sent again) writes nothing. */
-export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId: string; nowMs: number; base?: string; sources?: readonly SuggestionSource[]; also?: (q: Queryable, plan: Plan, slug: string) => Promise<void> }): Promise<{ slug: string } | { stale: string | null }> {
+/** A save from the site's editor, by whoever may publish: the chapter is written at once, with no suggestion. `base`: the version an existing chapter's new text was written against. `sources`: those that come with it. `also`: what goes with it in the same transaction (its new pictures). A save that changes nothing (the same sources sent again) writes nothing. */
+export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { actor: Actor & { accountId: string }; nowMs: number; base?: string; sources?: readonly SuggestionSource[]; also?: (q: Queryable, plan: Plan, slug: string) => Promise<void> }): Promise<{ slug: string } | { stale: string | null }> {
   return db.tx(async (q) => {
     let slug = draft.slug ?? slugOf(draft.title);
     let current: Chapter | null = null;
@@ -337,10 +337,10 @@ export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId
     }
     const plan = new Plan();
     const at = new Date(opts.nowMs).toISOString();
-    const { story, slug: address } = await planPublishStory(q, plan, draft, slug, { authorId: opts.adminId, suggestionId: null, at, sources: opts.sources ?? [] });
+    const { story, slug: address } = await planPublishStory(q, plan, draft, slug, { authorId: opts.actor.accountId, suggestionId: null, at, sources: opts.sources ?? [] });
     await opts.also?.(q, plan, address);
     if (current && storyUnchanged(storyDiff(current, { ...current, ...story }))) return { slug: address };
-    await plan.applyIn(q, { actor: { accountId: opts.adminId, kind: 'account', label: opts.adminId }, nowMs: opts.nowMs });
+    await plan.applyIn(q, { actor: opts.actor, nowMs: opts.nowMs });
     return { slug: address };
   });
 }

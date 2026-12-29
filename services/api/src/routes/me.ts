@@ -11,7 +11,7 @@ import type { ProfilePatch } from '../core/profile';
 import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
-import { AccessError, recordAdminRight, recordConnection, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
+import { AccessError, recordAdminRight, recordConnection, requireLending, setConnectionRight, signOutEverywhere } from '../core/accounts';
 import { allowToday } from '../core/rate';
 import { FORGET_COPIES, clearSessionCookies } from '../core/session';
 import { WAITING_LIMITS, isWaiting } from '../core/waiting';
@@ -227,10 +227,10 @@ export const meRoutes: Route[] = [
     }),
   ),
 
-  // {admin: true | false}: whether what uses this token may act as an administrator
+  // {admin: true | false}: whether what uses this token may act as an administrator; {changes: true | false}: whether it may make changes without review
   signedIn('PATCH', '/api/me/tokens/:id', ({ req, params, user, deps }) =>
     answering(async () => {
-      await setConnectionAdmin(deps, user, { token: params.id }, readJsonBody(req).admin, async () => ({ name: (await deps.tokens.listPersonalTokens(user.sub)).find((t) => t.id === params.id)?.label }));
+      await setConnectionRight(deps, user, { token: params.id }, readJsonBody(req), async () => ({ name: (await deps.tokens.listPersonalTokens(user.sub)).find((t) => t.id === params.id)?.label }));
       return json(200, { ok: true });
     }),
   ),
@@ -255,14 +255,14 @@ export const meRoutes: Route[] = [
   signedIn('GET', '/api/me/connections', async ({ user, deps }) =>
     json(
       200,
-      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin && user.isAdmin, to: c.to })),
+      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin && user.isAdmin, changes: c.changes, to: c.to })),
     ),
   ),
 
-  // {admin: true | false}: whether this one assistant may act as an administrator, without connecting it again
+  // {admin: true | false}: whether this one assistant may act as an administrator, without connecting it again; {changes: true | false}: whether it may make changes without review
   signedIn('PATCH', '/api/me/connections/:id', ({ req, params, user, deps }) =>
     answering(async () => {
-      await setConnectionAdmin(deps, user, { grant: params.id }, readJsonBody(req).admin, async () => {
+      await setConnectionRight(deps, user, { grant: params.id }, readJsonBody(req), async () => {
         const c = (await listConnections(deps, user.sub)).find((x) => x.id === params.id);
         return { name: c?.name ?? c?.host, to: c?.to };
       });

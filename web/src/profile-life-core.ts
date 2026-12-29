@@ -97,7 +97,7 @@ export interface WhatAsk {
 }
 export function lifeWhat(o: WhatAsk): string {
   if (o.admin) return 'Shows straight away. It is kept in the change log.';
-  if (o.onChange === 'at-once') return 'Shows straight away.';
+  if (o.onChange === 'at-once') return 'Shows straight away. It is kept in the change log.';
   if (o.onChange === 'admin') return o.removal ? 'An administrator checks this before anything is taken away.' : 'An administrator checks this change before it shows.';
   const who = o.shared ? 'Everyone else on it who has an account is' : o.onChange === 'parent' ? 'A parent of ' + o.first + ' is' : o.first + ' is';
   return who + ' asked to agree' + (o.alsoAdmin ? ', and then an administrator checks it.' : '.');

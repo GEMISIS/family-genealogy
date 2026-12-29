@@ -83,7 +83,7 @@ const CONFLICTS = {
 const fullRaw = () => ({ ...fixtureRaw(), service: fixtureService(), visit: fixtureVisit(), copies: fixtureCopies(), actions: fixtureActions(), walls: fixtureWalls(), structured: structuredFile() });
 
 async function world() {
-  const t = makeApp({ raw: fullRaw(), extras: true });
+  const t = makeApp({ raw: fullRaw(), extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   return { t, admin, lee };

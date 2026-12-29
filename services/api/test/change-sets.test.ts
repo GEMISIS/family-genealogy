@@ -25,7 +25,7 @@ async function bearer(t: TestApp, c: Client): Promise<SessionUser> {
 const again = async (t: TestApp, token: string): Promise<SessionUser> => (await t.app.deps.bearerUser({ method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${token}` }, cookies: {}, body: null })) as SessionUser;
 
 async function world() {
-  const t = makeApp();
+  const t = makeApp({ memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');

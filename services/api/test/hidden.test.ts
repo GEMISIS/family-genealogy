@@ -79,8 +79,9 @@ interface World {
   token: string;
 }
 
-async function world(): Promise<World> {
-  const t = makeApp({ raw: family(), extras: true });
+/** `approve-first`: what Lee asks for waits, for the cases about what is waiting (and for what an assistant sends, which waits by the same rules). */
+async function world(memberChanges?: 'approve-first'): Promise<World> {
+  const t = makeApp({ raw: family(), extras: true, memberChanges });
   // (its places are on the map: `POST /api/places/near`)
   await t.db.execute("UPDATE fh.place SET latitude = 54.5, longitude = -1.5 WHERE name LIKE 'Zan%'");
   t.app.deps.tree.invalidate();
@@ -95,15 +96,16 @@ const ok = <T extends { status: number; body: unknown }>(r: T): T => {
   return r;
 };
 const change = (c: Client, personId: string, op: unknown, sources: unknown[] = self) => c.post(`/api/people/${personId}/profile/changes`, { op, sources });
-/** A change Lee asks for and an administrator keeps. */
+/** A change Lee makes, kept by an administrator where it waits. */
 async function kept(w: World, personId: string, op: unknown, sources?: unknown[]): Promise<string> {
   w.t.advance(1000);
-  const { id } = ok(await change(w.lee, personId, op, sources)).body.change;
-  ok(await w.admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve' }));
+  const { applied, change: { id } } = ok(await change(w.lee, personId, op, sources)).body;
+  if (!applied) ok(await w.admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve' }));
   return id as string;
 }
-/** An administrator approves all that waits in the first contribution. */
+/** An administrator approves all that waits in the first contribution (nothing, where a member's own shows at once). */
 async function approveStory(w: World): Promise<void> {
+  if (w.t.app.deps.config.memberChanges !== 'approve-first') return;
   const c = (await w.admin.get('/api/admin/contributions')).body.contributions[0] as { id: string; events: { id: string }[]; pictures: { id: string }[] };
   ok(await w.admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: c.events.map((e) => e.id), pictures: c.pictures.map((p) => p.id) }));
 }
@@ -126,7 +128,7 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/me': () => [''], '/api/me/start': () => [''], '/api/me/family': () => [''], '/api/setup': () => [''], '/api/actions/proposals': () => [''],
   // (what an uploaded or a waiting picture's file says is not text: whether they open is asked in their own cases)
   '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
-  '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
+  '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/me/assistant-changes': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
   '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': (p) => ['', '?ids=v1,v2', '?limit=200', '?q=zan&limit=200', '?order=page', '?order=page&limit=1&offset=1', '?order=page&q=zan', '?order=page&rel=names', '?graves=~near', '?graves=US-PA', '?graves=~else', ...p.flatMap((x) => [`?people=${x}`, `?order=page&person=${x}`, `?first=${x}&limit=200`])], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
   '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', '?ids=zan-voyage', '?match=words&q=zan%201935', ...p.flatMap((x) => [`?person=${x}`, `?first=${x}&limit=50`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
   '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
@@ -663,7 +665,7 @@ describe('the kinds without a page', () => {
   });
 
   it('a suggestion that waits and is hidden is decided by nobody, and is to an assistant as one that never was', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     const helper = (await w.admin.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
     await lendRights(w.admin);
     const tool = async (token: string, name: string, args: Record<string, unknown> = {}): Promise<string> => JSON.stringify((await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result);
@@ -722,7 +724,7 @@ describe('the kinds without a page', () => {
   });
 
   it('the scans sent with a suggestion go with what it was about: their rows, every stored file, and nobody else’s', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     const send = async (c: Client, name: string, body: Record<string, unknown>) => {
       const upload = await uploadFile(w.t, c, { name });
       return { upload, id: ok(await c.post('/api/suggestions', { kind: 'correction', summary: 'Zansaid', details: 'Zansaid', sources: goodSources, attachments: [upload], ...body })).body.suggestion.id as string };
@@ -882,7 +884,7 @@ describe('the changes kept with a page', () => {
   });
 
   it('what is waiting about a removed thing is closed, and what is written there afterwards is shown', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     const { id } = ok(await change(w.lee, 'gus', fieldChange('born', { d: '7 Jul 1907' }, { d: '9 Sep 1909' }))).body.change;
     ok(await w.admin.post('/api/admin/remove', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
     expect(await row(w, `SELECT status, summary, proposed, decided_role FROM fh.suggestion WHERE id = '${id}'`)).toEqual({ status: 'rejected', summary: 'Removed for good by an administrator', proposed: null, decided_role: 'admin' });
@@ -896,7 +898,7 @@ describe('the changes kept with a page', () => {
   });
 
   it('someone asked to agree is not shown the hidden value beside it, nor its sender on taking it back', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     const { id } = ok(await change(w.lee, 'bea', fieldChange('born', { d: '12 Mar 1975' }, { d: '13 Mar 1975' }))).body.change;
     expect((await w.bea.get('/api/me/approvals')).body.count).toBe(1);
     ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'bea', field: 'born', reason: 'x' }));
@@ -983,7 +985,7 @@ describe('someone hidden or removed is not named by what goes through them', () 
 
 describe('what follows from a hidden field', () => {
   it('a hidden traveller is not named to someone who changes the journey', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'otto', reason: 'x' }));
     const sent = await change(w.lee, 'gus', { op: 'journey-remove', id: 'zan-voyage', reason: 'Another man.' });
     expect(sent.status).toBe(202);
@@ -991,7 +993,7 @@ describe('what follows from a hidden field', () => {
   });
 
   it('naming someone hidden is answered as naming someone who does not exist, whatever it is in, and says nothing of where they are', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     const mine = async (people: string[]) => ok(await w.lee.post('/api/me/story/pictures', { uploadId: await uploadFile(w.t, w.lee), caption: 'A walk', people })).body.picture.id as string;
     const picture = await mine(['otto']);
     // otto is on the journey, in the pictures, and ivy's child; nil is on none of it; nobody-1900 does not exist
@@ -1027,7 +1029,10 @@ describe('what follows from a hidden field', () => {
       'a record of a tie': (id) => w.lee.post('/api/suggestions', { kind: 'fact', summary: 'A tie', details: '', sources: goodSources, fact: { type: 'association', person: 'gus', other: id, kind: 'witness' } }),
     };
     const wrong: string[] = [];
+    const leeSub = (await w.lee.get('/api/me')).body.user.sub as string;
     for (const [what, name] of Object.entries(naming)) {
+      // (a refusal of what is sent counts as one of the day's changes: each kind has a day of its own here)
+      for (const kind of ['profile-own', 'profile-others']) await w.t.kv.delete(`RATE#${leeSub}`, `${kind}#${new Date(w.t.now()).toISOString().slice(0, 10)}`);
       const [none, there, elsewhere] = await Promise.all(['nobody-1900', 'otto', 'nil'].map(async (id) => { const r = await name(id); return JSON.stringify([r.status, r.body]).replaceAll(id, 'ID'); }));
       if (none === undefined || /^\[20[12]/.test(none) || (none.startsWith('[200') && !none.includes('"isError":true'))) wrong.push(`${what}: accepted: ${none}`);
       if (there !== none || elsewhere !== none) wrong.push(`${what}: ${none} / ${there} / ${elsewhere}`);
@@ -1042,7 +1047,7 @@ describe('what follows from a hidden field', () => {
   });
 
   it('a member\'s own entries go with their timeline and their homes, from My story too, and come back with them', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     for (const [kind, extra] of [['other', { text: 'Zantold' }], ['residence', { place: 'Zanflat', fromYear: 1999 }]] as const) ok(await w.bea.post('/api/me/story/events', { kind, ...extra }));
     await approveStory(w);
     const told = async () => found(await readAll(w, ['bea']), ['Zantold', 'Zanflat']);
@@ -1054,7 +1059,7 @@ describe('what follows from a hidden field', () => {
   });
 
   it('a parent who answers for a child is not named as one where the parents are hidden', async () => {
-    const w = await world();
+    const w = await world('approve-first');
     const tom = await signUpRelative(w.t, await inviteFor(w.t, 'tom'), 'tom@family.test', 'Tom', 'Alder');
     const sent = ok(await change(w.lee, 'kit', fieldChange('evidence', null, 'Read.'), register)).body.change;
     expect(sent.waitingOn.map((p: { id: string }) => p.id)).toEqual(['tom']);
@@ -1083,7 +1088,7 @@ describe('what a story and a life story show and name', () => {
   };
   /** Both texts written, and with `waiting` a new version of each sent by Lee. */
   async function told(waiting = false): Promise<World> {
-    const w = await world();
+    const w = await world('approve-first');
     ok(await w.admin.put('/api/stories/the-alders', { ...(await story(w.admin)), markdown: TEXT }));
     await kept(w, 'gus', fieldChange('narrative', await life(w.lee), TEXT), register);
     if (!waiting) return w;
@@ -1212,8 +1217,8 @@ describe('a family link that is hidden is not told of to someone who proposes it
   const plain = (r: { status: number; body: unknown }) => [r.status, JSON.stringify(r.body).replace(/"(id|setId|created|when|review|url|reading|set_id)":"[^"]*"/g, '"$1":""').replace(/\b(0m|set-)[0-9a-z]{15,}\b|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, '')];
 
   it.each(CASES)('%s: the answer is the one of a record without it, and an administrator is told', async (_name, target, op, gone, words) => {
-    const send = async (without: boolean) => {
-      const w = await world();
+    const send = async (without: boolean, mode?: 'approve-first') => {
+      const w = await world(mode);
       ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'x' }));
       if (without) await w.t.db.execute(gone);
       w.t.app.deps.tree.invalidate();
@@ -1223,7 +1228,15 @@ describe('a family link that is hidden is not told of to someone who proposes it
       const site = await change(w.bea, 'gus', op, register);
       return { w, site, all: [...asked, plain(site), plain(await w.lee.get('/api/suggestions'))] };
     };
-    const [hidden, none] = [await send(false), await send(true)];
+    // by hand, at once: the answer is the same too, whether it applies or waits, and what is hidden stays hidden
+    const [byHand, bare] = [await send(false), await send(true)];
+    expect(byHand.all).toEqual(bare.all);
+    expect(JSON.stringify(byHand.all)).not.toMatch(/hidden|on record/);
+    if (byHand.site.body.applied) {
+      const said = (await byHand.w.admin.get('/api/admin/changes?limit=20')).body.changes.map((c: { reason: string | null }) => c.reason ?? '').join(' ');
+      expect(said).toMatch(words);
+    }
+    const [hidden, none] = [await send(false, 'approve-first'), await send(true, 'approve-first')];
     expect(hidden.all).toEqual(none.all);
     const { w, site } = hidden;
     expect([site.status, site.body.applied, site.body.change.state, site.body.change.needs]).toEqual([202, false, 'waiting', 'admin']);

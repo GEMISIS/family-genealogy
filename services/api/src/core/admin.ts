@@ -16,21 +16,20 @@ import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_FILE_SPEC, SOURCE_SPEC 
 import { loadJourneyRecords, planDeleteJourney, planJourney } from '../db/journey-writer';
 import { mergeNarrative } from './narrative';
 import { servedNarrative } from '../db/narrative';
-import { PART_COLUMNS, PART_ROW_COLUMNS, derivedBirthOf, isPartMark, partIsSet, partMark, planNameParts, storedColumns, storedParts } from '../db/name-parts';
-import { comparable, planDeletePerson, planPeople } from '../db/people-writer';
+import { PART_ROW_COLUMNS, derivedBirthOf, partIsSet, partMark, planNameParts, storedParts } from '../db/name-parts';
+import { comparable, planPeople } from '../db/people-writer';
 import { marksOf } from '../db/site-fields';
 import type { LinkRow, PartnershipRow, SourceRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, SOURCE_COLUMNS, partnershipIdOf, sourceIdOf, sourceOf, sourceRow, splitName, yearIn } from '../db/records';
-import { Plan, bumpTreeVersion } from '../db/sync';
-import type { Actor, TableSpec } from '../db/sync';
+import { Plan, bumpTreeVersion, changeId } from '../db/sync';
+import type { Actor } from '../db/sync';
 import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
-import type { AuthProvider, BlobStore } from '../ports';
+import type { AuthProvider, BlobStore, KV } from '../ports';
 import { auditReason, planCopyNote, writeAudit } from './audit';
-import { storyMdRefs } from './story-md';
 import { slugOf } from './blocks';
-import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
+import { UndoError, canUndo, undoEntry } from './undo';
 import { copyDelivery } from './copies';
 import { noteCopyKept } from './web-copies';
 import type { JourneyRecord } from './journeys';
@@ -93,6 +92,10 @@ export interface ChangeView {
   undoes: string | null;
   /** Whether `POST /api/admin/changes/{id}/undo` can take it back. */
   canUndo: boolean;
+  /** A member made it, not an administrator (entries from before this was kept do not say). */
+  member?: true;
+  /** What the assistant it came through calls itself; absent when it was made by hand. */
+  assistant?: string;
   /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, that an assistant asked, and `from`, the host that answered where the address led on to another. Of a page they cited, which is to be fetched: 'to-copy' (or 'over-allowance': it is not), and 'assistant' or 'site'. */
   fetch?: { outcome: string; via: string; from?: string };
   /** Of `assistant-admin-changed`: given or taken away; `one`: of one connection (entries from before that were about a whole account), by its name where that was kept. */
@@ -141,11 +144,22 @@ export interface AdminService {
   remove(admin: SessionUser, body: unknown): Promise<{ kind: Moderated; id: string; versions: number; detail: Record<string, number | boolean | string> }>;
   hidden(): Promise<Record<string, unknown>>;
   // change log
-  changes(opts: { table?: string; rowId?: string; before?: string; limit?: number }): Promise<ChangeView[]>;
+  /** `members`: only what members changed, by hand or through an assistant they let make changes. */
+  changes(opts: { table?: string; rowId?: string; before?: string; limit?: number; members?: boolean }): Promise<ChangeView[]>;
+  /**
+   * How much members have changed since this administrator last looked through it: changes (a change that wrote several
+   * entries is one), at most `NEW_CHANGES_COUNTED`. `seen`: the newest entry they had seen; null when they never looked
+   * (then the last `NEW_CHANGES_DAYS` days count).
+   */
+  newChanges(admin: SessionUser): Promise<{ count: number; seen: string | null }>;
+  /** They have looked, up to this entry. */
+  sawChanges(admin: SessionUser, upTo: unknown): Promise<void>;
   undo(admin: SessionUser, changeId: string, body: unknown): Promise<{ undone: string; table: string; rowId: string }>;
 }
 
 export interface AdminDeps {
+  /** Where each administrator's place in the change log is kept. */
+  kv: KV;
   db: Db;
   tree: TreeService;
   auth: AuthProvider;
@@ -199,8 +213,6 @@ async function forgetAddress(q: Queryable, sub: string, at: string): Promise<voi
 
 /** Where a connected app sends people, as the audit entry kept it: the host alone. */
 const sendsTo = (d: Record<string, unknown>): { to?: string; host?: string } => ({ ...(typeof d.to === 'string' ? { to: d.to } : {}), ...(typeof d.host === 'string' ? { host: d.host } : {}) });
-const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey', 'person-profile', 'person-names']);
-const CITATION_ROW_SPEC: TableSpec = { table: 'fh.citation', key: ['id'], columns: ['id', 'source_id', 'person_id', 'event_id', 'partnership_id', 'child_id', 'parent_id', 'note', 'position'] };
 
 function slug(name: string): string {
   return name
@@ -211,6 +223,11 @@ function slug(name: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
 }
+
+const BY_MEMBER = "(detail ->> 'member') = 'true'";
+const seenKey = (sub: string): string => `LOGSEEN#${sub}`;
+export const NEW_CHANGES_COUNTED = 99;
+export const NEW_CHANGES_DAYS = 30;
 
 export function createAdminService(deps: AdminDeps): AdminService {
   const { db, tree, now } = deps;
@@ -1155,6 +1172,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
       if (opts.table) add('table_name = ?', opts.table);
       if (opts.rowId) add('row_id = ?', opts.rowId);
       if (opts.before) add('id < ?', opts.before);
+      if (opts.members) where.push(BY_MEMBER);
       params.push(limit);
       const rows = await db.query<Row>(`SELECT * FROM fh.change_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT $${params.length}`, params);
       return rows.map((r) => ({
@@ -1171,148 +1189,40 @@ export function createAdminService(deps: AdminDeps): AdminService {
         reason: (r.reason as string | null) ?? null,
         undoneAt: iso(r.undone_at as Date | null),
         undoes: (r.undoes as string | null) ?? null,
-        canUndo: r.actor !== 'import' && (UNDOABLE.has(String(r.table_name)) || (isPlainObject(r.detail) && isFactType(r.detail.type))) && r.undone_at === null && r.action !== 'merge' && r.action !== 'undo' && (r.before !== null || r.after !== null),
+        canUndo: canUndo(r),
+        ...(isPlainObject(r.detail) && r.detail.member === true ? { member: true as const } : {}),
+        ...(isPlainObject(r.detail) && typeof r.detail.assistant === 'string' && r.table_name !== 'account' ? { assistant: r.detail.assistant } : {}),
         ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via), ...(typeof r.detail.from === 'string' ? { from: r.detail.from } : {}) } } : {}),
         // which assistant was given the administrator right, or lost it, by its name (an older entry has none to say)
-        ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
+        ...((r.action === 'assistant-admin-changed' || r.action === 'assistant-changes-changed') && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
         ...(r.action === 'assistant-connected' && isPlainObject(r.detail) ? { connected: { token: 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
         ...(r.table_name === 'invite' && isPlainObject(r.detail) && typeof r.detail.person === 'string' ? { invited: { personId: r.detail.person, to: typeof r.detail.to === 'string' ? r.detail.to : null } } : {}),
       }));
     },
 
-    async undo(admin, changeId, body) {
-      const force = isPlainObject(body) && body.force === true;
-      const reason = auditReason(body);
-      const nowMs = now();
-      const at = new Date(nowMs).toISOString();
-      const out = await write(() =>
-        db.tx(async (q) => {
-          const entry = (await q.query<Row>('SELECT * FROM fh.change_log WHERE id = $1', [changeId]))[0];
-          if (!entry) return notFound('change');
-          const table = String(entry.table_name);
-          const rowId = String(entry.row_id);
-          if (entry.undone_at !== null) return refuse(409, 'already_undone', 'That change has already been taken back.');
-          const isFact = isPlainObject(entry.detail) && isFactType(entry.detail.type);
-          if ((!UNDOABLE.has(table) && !isFact) || entry.action === 'merge' || entry.action === 'undo' || (entry.before === null && entry.after === null)) {
-            return refuse(409, 'not_undoable', 'That change cannot be taken back from here.');
-          }
-          // What the import wrote comes from the research files: taking it back here would only last
-          // until the next import (and for a new row would delete it). It is changed in the files, or hidden.
-          if (entry.actor === 'import') return refuse(409, 'not_undoable', 'That change came from the import of the research files. Change the files and import again, or hide the record.');
-          // one undo wins: the entry is marked first, and only if nobody has marked it
-          if (!(await q.execute('UPDATE fh.change_log SET undone_at = $2, undone_by = $3, updated_at = $2 WHERE id = $1 AND undone_at IS NULL', [changeId, at, admin.sub]))) return refuse(409, 'already_undone', 'That change has already been taken back.');
-          const plan = new Plan();
-          const stale = () => refuse(409, 'changed_since', 'The record has been changed again since. Look at it first; send {force: true} to put the earlier state back anyway.');
-          // Changed again since? A later entry for the same row that still stands (not itself taken
-          // back), or the undo of an earlier one, means the record is no longer as this entry left it.
-          const later = await q.query(
-            "SELECT 1 FROM fh.change_log WHERE table_name = $1 AND row_id = $2 AND id > $3 AND ((action <> 'undo' AND undone_at IS NULL) OR (action = 'undo' AND undoes < $3)) LIMIT 1",
-            [table, rowId, changeId],
-          );
-          if (later.length && !force) return stale();
+    async newChanges(admin) {
+      const mark = await deps.kv.get<{ pk: string; sk: string; upTo: string }>(seenKey(admin.sub), 'META');
+      const from = mark?.upTo ?? changeId(now() - NEW_CHANGES_DAYS * 86_400_000).slice(0, 9);
+      // (the newest of them only: the ids are in the order of time, so that no more is read than there is to count)
+      const rows = await db.query<{ what: string }>(`SELECT coalesce(suggestion_id, id) AS what FROM fh.change_log WHERE id > $1 AND ${BY_MEMBER} AND action <> 'undo' AND undone_at IS NULL ORDER BY id DESC LIMIT $2`, [from, NEW_CHANGES_COUNTED * 5]);
+      return { count: Math.min(NEW_CHANGES_COUNTED, new Set(rows.map((r) => r.what)).size), seen: mark?.upTo ?? null };
+    },
 
-          if (isFact) {
-            try {
-              await planFactUndo(q, plan, entry, changeId);
-            } catch (e) {
-              if (e instanceof FactAdminError) return refuse(e.status, e.code, e.message);
-              throw e;
-            }
-          } else if (table === 'person') {
-            const current = (await loadPeopleFull(q, [rowId])).people.get(rowId) ?? null;
-            if (entry.before === null) {
-              if ((await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [rowId])).length) return refuse(409, 'has_account', 'This person has an account by now.');
-              await planDeletePerson(q, plan, rowId);
-              plan.log({ table, rowId, action: 'undo', before: current ? comparable(current) : null, after: null, undoes: changeId });
-            } else {
-              await planPeople(q, plan, [entry.before as Person], { action: 'undo', undoes: changeId, siteEdit: { by: admin.sub, at } });
-            }
-          } else if (table === 'person-names') {
-            const was = isPlainObject(entry.before) ? entry.before : {};
-            const cols = [...Object.values(PART_COLUMNS), 'birth_surname'].filter((c) => c in was);
-            const current = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [rowId]))[0];
-            if (!current || !cols.length) return stale();
-            const marks = Object.fromEntries(Object.entries(marksOf(current.site_fields)).filter(([k]) => !isPartMark(k)));
-            if (isPlainObject(was.part_marks)) Object.assign(marks, was.part_marks);
-            // the log holds first and middle names as the page read them; where no mark says they were set, the columns hold a copy of what the name says
-            const back: Row = { ...current, ...Object.fromEntries(cols.map((c) => [c, was[c] ?? null])), site_fields: marks };
-            if (isPlainObject(was.part_marks)) {
-              const { given_names, middle_names, birth_middle_names } = storedColumns(back);
-              Object.assign(back, { given_names, middle_names, birth_middle_names });
-            }
-            plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => back[c] ?? null), Object.keys(marks).length ? marks : null], 1);
-            const { site_fields: _marks, display_name: _name, ...shown } = current;
-            plan.log({ table, rowId, action: 'undo', before: shown, after: was, undoes: changeId });
-          } else if (table === 'person-profile') {
-            // About and the birth surname as they were (the person's own row, beside the record)
-            const was = isPlainObject(entry.before) ? entry.before : {};
-            const current = (await q.query<Row>('SELECT about, about_by, birth_surname FROM fh.person WHERE id = $1', [rowId]))[0];
-            if (!current) return stale();
-            const cols = ['about', 'about_by', 'birth_surname'].filter((c) => c in was);
-            if (cols.length) plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [rowId, ...cols.map((c) => was[c] ?? null)], 1);
-            if (cols.includes('birth_surname')) await planNameParts(q, plan, rowId, { birthSurname: (was.birth_surname as string | null) ?? null }, { by: admin.sub, at });
-            plan.log({ table, rowId, action: 'undo', before: current, after: was, undoes: changeId });
-          } else if (table === 'journey') {
-            const current = (await loadJourneyRecords(q, [rowId])).get(rowId) ?? null;
-            if (entry.before === null) {
-              // it was made by this entry: it goes again
-              if (!current) return stale();
-              planDeleteJourney(plan, rowId);
-              plan.log({ table, rowId, action: 'undo', before: current.record, after: null, undoes: changeId });
-            } else {
-              await planJourney(q, plan, entry.before as JourneyRecord, { action: 'undo', undoes: changeId, before: current, origin: 'site' });
-            }
-          } else if (table === 'source') {
-            const current = (await q.query<SourceRow>(`SELECT ${SOURCE_COLUMNS.join(', ')} FROM fh.source WHERE id = $1`, [rowId]))[0];
-            if (entry.before === null) {
-              if (!current) return stale();
-              if ((await q.query('SELECT 1 FROM fh.citation WHERE source_id = $1', [rowId])).length && !force) return refuse(409, 'changed_since', 'That source is cited by now. Send {force: true} to remove it and its citations.');
-              // a story's marks are its text, which is not changed from here; and the number would be given to another source
-              const n = current.number;
-              const told = await q.query<Row>('SELECT title, body_md, general_sources FROM fh.story WHERE body_md LIKE $1 OR general_sources IS NOT NULL', [`%[^${n}]%`]);
-              const by = told.find((s) => (Array.isArray(s.general_sources) && s.general_sources.includes(n)) || (typeof s.body_md === 'string' && storyMdRefs(s.body_md).sources.includes(n)));
-              if (by) return refuse(409, 'in_use', `The story “${String(by.title)}” rests on that source. Take it out of the story first.`);
-              const life = (await q.query<Row>('SELECT display_name, narrative FROM fh.person WHERE narrative LIKE $1', [`%[^${n}]%`])).find((p) => storyMdRefs(String(p.narrative)).sources.includes(n));
-              if (life) return refuse(409, 'in_use', `The life story of ${String(life.display_name)} marks that source. Take the mark out of the text first.`);
-              plan.statement('DELETE FROM fh.citation WHERE source_id = $1', [rowId], 5);
-              plan.statement('DELETE FROM fh.source_file WHERE source_id = $1', [rowId], 2);
-              // the number may be given to another source, whose page has not been fetched
-              plan.statement('DELETE FROM fh.source_fetch WHERE source_id = $1', [rowId], 1);
-              plan.statement('DELETE FROM fh.source WHERE id = $1', [rowId], 1);
-            } else if (current) {
-              plan.update(SOURCE_SPEC, sourceRow(entry.before as Source, () => false));
-            } else return stale();
-            plan.log({ table, rowId, action: 'undo', before: current ? sourceOf(current) : null, after: entry.before ?? null, undoes: changeId });
-          } else {
-            // a parent link or a partnership: the row as it was goes back (or goes away)
-            const spec = table === 'parent_link' ? { table: 'fh.parent_link', key: ['child_id', 'parent_id'], columns: LINK_COLUMNS } : { table: 'fh.partnership', key: ['id'], columns: PARTNERSHIP_COLUMNS };
-            const key = (table === 'parent_link' ? (entry.after ?? entry.before) : { id: rowId }) as Row;
-            const where = spec.key.map((k, i) => `${k} = $${i + 1}`).join(' AND ');
-            const params = spec.key.map((k) => key[k]);
-            const current = (await q.query<Row>(`SELECT ${spec.columns.join(', ')} FROM ${spec.table} WHERE ${where}`, params))[0];
-            if (entry.before === null) {
-              if (!current) return stale();
-              plan.statement(table === 'parent_link' ? 'DELETE FROM fh.citation WHERE child_id = $1 AND parent_id = $2' : 'DELETE FROM fh.citation WHERE partnership_id = $1', params, 2);
-              plan.statement(`DELETE FROM ${spec.table} WHERE ${where}`, params, 1);
-            } else if (current) plan.update(spec, entry.before as Row, { origin: 'site' });
-            else {
-              plan.insert(spec, entry.before as Row, { origin: 'site' });
-              // the citations that went with it come back, where their sources are still in the record
-              const kept = isPlainObject(entry.detail) && Array.isArray(entry.detail.citations) ? (entry.detail.citations as Row[]).filter((c) => isPlainObject(c) && typeof c.id === 'string' && typeof c.source_id === 'string') : [];
-              if (kept.length) {
-                const sources = new Set((await q.query<{ id: string }>(`SELECT id FROM fh.source WHERE id IN (${kept.map((_c, i) => `$${i + 1}`).join(', ')})`, kept.map((c) => c.source_id))).map((r) => r.id));
-                const there = new Set((await q.query<{ id: string }>(`SELECT id FROM fh.citation WHERE id IN (${kept.map((_c, i) => `$${i + 1}`).join(', ')})`, kept.map((c) => c.id))).map((r) => r.id));
-                for (const c of kept) if (sources.has(String(c.source_id)) && !there.has(String(c.id))) plan.insert(CITATION_ROW_SPEC, c);
-              }
-            }
-            plan.log({ table, rowId, action: 'undo', before: current ?? null, after: entry.before ?? null, undoes: changeId });
-          }
-          // why it was taken back, when the administrator said
-          if (reason) plan.reasonForAll(reason);
-          await plan.applyIn(q, { actor: actorOf(admin), nowMs });
-          return { undone: changeId, table, rowId };
-        }),
-      );
+    async sawChanges(admin, upTo) {
+      if (!isId(upTo)) return refuse(400, 'invalid_input', 'upTo is the id of the newest change that was shown.');
+      const had = await deps.kv.get<{ pk: string; sk: string; upTo: string }>(seenKey(admin.sub), 'META');
+      if (!had || had.upTo < upTo) await deps.kv.put({ pk: seenKey(admin.sub), sk: 'META', type: 'log-seen', upTo });
+    },
+
+    async undo(admin, changeId, body) {
+      const out = await write(async () => {
+        try {
+          return await db.tx((q) => undoEntry(q, admin.sub, changeId, { force: isPlainObject(body) && body.force === true, reason: auditReason(body) ?? null, nowMs: now() }));
+        } catch (e) {
+          if (e instanceof UndoError) return refuse(e.status, e.code, e.message);
+          throw e;
+        }
+      });
       deps.log?.('admin_undo', { table: out.table, by: admin.sub });
       return out;
     },

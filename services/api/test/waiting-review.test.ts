@@ -25,8 +25,8 @@ const cousin = async (t: TestApp) => signUpRelative(t, await inviteFor(t, 'lee')
 const seen = async (c: Client, id: string) => JSON.stringify([(await c.get(`/api/people/${id}/life`)).body, (await c.get(`/api/people/${id}`)).body]);
 
 /** Somebody who joined with a group link and asked to be added. */
-async function waiting(mode: 'approve-first' | 'publish-then-review' = 'approve-first') {
-  const t = makeApp({ selfContributions: mode });
+async function waiting(mode: 'approve-first' | 'at-once' = 'approve-first') {
+  const t = makeApp({ memberChanges: mode });
   const admin = await signInAdmin(t);
   const { code } = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 7, maxUses: 5 }, 'fixture-admin', t.now());
   const c = new Client(t.app);
@@ -38,8 +38,8 @@ async function waiting(mode: 'approve-first' | 'publish-then-review' = 'approve-
   return { t, admin, c, sub };
 }
 /** Bea, settled, whom an administrator takes off her person and links to her again: she is asked once more. */
-async function settledBea(mode: 'approve-first' | 'publish-then-review' = 'approve-first') {
-  const t = makeApp({ selfContributions: mode });
+async function settledBea(mode: 'approve-first' | 'at-once' = 'approve-first') {
+  const t = makeApp({ memberChanges: mode });
   const admin = await signInAdmin(t);
   const c = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const sub = (await c.get('/api/me')).body.user.sub as string;
@@ -59,7 +59,7 @@ async function settledBea(mode: 'approve-first' | 'publish-then-review' = 'appro
 
 describe('what is taken back from a person', () => {
   it('waits again, though the family saw it there at once, and is approved nowhere else before somebody has looked', async () => {
-    const { t, admin, c, sub, relinked, notMe } = await settledBea('publish-then-review');
+    const { t, admin, c, sub, relinked, notMe } = await settledBea('at-once');
     const lee = await cousin(t);
     const event = ok(await c.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill', place: 'Tarrow, England' })).body.event;
     expect(event.review).toBe('approved');
@@ -86,7 +86,7 @@ describe('what is taken back from a person', () => {
   });
 
   it('is never delivered as approved, whatever its row says', async () => {
-    const { t, admin, c, sub } = await waiting('publish-then-review');
+    const { t, admin, c, sub } = await waiting('at-once');
     ok(await c.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill' }));
     ok(await c.post('/api/me/story/pictures', { uploadId: await uploadFile(t, c) }));
     for (const table of ['event', 'media']) await t.db.execute(`UPDATE fh.${table} SET review = 'approved' WHERE contributed_by = $1`, [sub]);

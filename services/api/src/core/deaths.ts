@@ -48,6 +48,9 @@ const SAYS: Record<ProfileOp['op'], ((op: Obj) => 'page' | 'pair' | null) | null
   'journey-edit': null, 'journey-leave': null, 'journey-remove': null, 'picture-add': null, 'picture-edit': null, 'picture-untag': null, 'picture-remove': null, 'service-remove': null, 'battle-remove': null,
 };
 
+/** Every kind of change to a page there is (the table above has an entry for each, or it does not compile). */
+export const PROFILE_OPS = Object.keys(SAYS) as ProfileOp['op'][];
+
 /** Whether a structured record (core/facts.ts) says that the person it is about has died. */
 export function recordSaysDied(fact: unknown): boolean {
   const f = obj(fact);
@@ -64,6 +67,30 @@ export function recordSaysDied(fact: unknown): boolean {
     default:
       return false;
   }
+}
+
+/** "Funeral of her brother": a line about somebody else's death, not about the person whose life it is in. */
+const OF_ANOTHER = /\b(?:deaths?|burials?|funerals?|obituary|inquest|cremation|memorial service)\s+(?:of|for)\s/i;
+
+/**
+ * Whom a member's own hand would make out to be dead although they have an account here: that is an administrator's to
+ * record, and is refused (the rest of what a member says of a death applies like any change). Null: nobody.
+ * Of a marriage that ended by a death, either of the two may be meant: it is refused when both have an account.
+ */
+export async function holderSaidDead(q: Queryable, personId: string, op: unknown, self: string | null): Promise<string | null> {
+  const change = obj(op);
+  const ids = await deathsReported(q, personId, op);
+  if (!ids.length) return null;
+  if (change.op !== 'fields' && ids.length === 1) {
+    const item = obj(change.item);
+    // what a member writes down of their own life says nothing of the kind about them
+    if (ids[0] === self || OF_ANOTHER.test(`${text(item.title)} ${text(item.text)}`)) return null;
+  }
+  // (one's own grave is a plan)
+  const f = obj(change.fields);
+  if (ids[0] === self && change.op === 'fields' && !present(obj(f.died).d) && !present(obj(f.died).p) && f.living !== false) return null;
+  for (const id of ids) if (!(await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [id])).length) return null;
+  return ids.find((id) => id !== self) ?? ids[0];
 }
 
 interface Life {

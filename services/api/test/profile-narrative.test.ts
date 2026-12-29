@@ -16,7 +16,7 @@ const BEA = '# Keeps the family papers.\n\nBea still keeps **bees**.';
 const GUS = '# A beekeeper.\n\nGus kept **bees**.';
 
 async function world() {
-  const t = makeApp();
+  const t = makeApp({ memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');

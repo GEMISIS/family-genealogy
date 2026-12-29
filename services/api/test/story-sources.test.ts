@@ -31,7 +31,7 @@ interface World {
   member: Client;
 }
 async function world(): Promise<World> {
-  const t = makeApp({ raw: fixtureRaw(), extras: true });
+  const t = makeApp({ raw: fixtureRaw(), extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   return { t, admin, member: await signUpRelative(t, await inviteFor(t), 'rel@example.org') };
 }

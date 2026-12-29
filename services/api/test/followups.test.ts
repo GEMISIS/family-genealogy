@@ -62,7 +62,7 @@ const fullRaw = () => ({ ...fixtureRaw(), service: fixtureService(), visit: fixt
 
 async function world(opts: { conflicts?: boolean } = {}) {
   // the wars are seeded before the research names them, as on a real database: its battles are then the seed's
-  const t = opts.conflicts ? makeApp({ raw: fixtureRaw() }) : makeApp({ raw: fullRaw(), extras: true });
+  const t = opts.conflicts ? makeApp({ raw: fixtureRaw(), memberChanges: 'approve-first' }) : makeApp({ raw: fullRaw(), extras: true, memberChanges: 'approve-first' });
   if (opts.conflicts) {
     await seedConflicts(t.db, CONFLICTS, { nowMs: t.now() });
     await reimport(t, fullRaw());
@@ -166,7 +166,7 @@ describe('sign-in, setup and accounts', () => {
 
 describe("a member's own story", () => {
   async function storyWorld() {
-    const t = makeApp();
+    const t = makeApp({ memberChanges: 'approve-first' });
     const admin = await signInAdmin(t);
     const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
     const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');

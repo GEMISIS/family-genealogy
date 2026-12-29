@@ -275,6 +275,15 @@ export function linksHiddenThere(hidden: HiddenFields, personId: string, op: Con
 }
 
 /**
+ * The same asked of everything a link of a member's own hand touches (core/hand.ts): it would apply at once, so it waits
+ * wherever links of any kind are hidden on one of the pages, and its sender cannot tell from that whether there is one.
+ */
+export function linksHiddenNear(hidden: HiddenFields, personId: string, op: ConnectionOp): boolean {
+  const near = op.op === 'connection-add' ? [personId, otherOf(op), op.coParentId, ...(op.sharedParentIds ?? [])] : [personId, op.otherId];
+  return near.some((id) => ['spouses', ...PARENT_FIELDS].some((f) => hides(hidden, id, f)));
+}
+
+/**
  * The people a connection change is between, each of whom (or whoever answers for them) is asked: the two
  * people of each link it makes. A new person is nobody's side. For a brother or sister the parents and, when
  * they are in the tree, the brother or sister: not the person whose page it is, unless they answer for one of those.

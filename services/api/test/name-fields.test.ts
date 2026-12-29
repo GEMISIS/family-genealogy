@@ -13,7 +13,7 @@ import { Client as Browser, fixtureRaw, inviteFor, makeApp, signInAdmin, signUpR
 const self = [{ kind: 'self' }];
 
 async function world() {
-  const t = makeApp();
+  const t = makeApp({ memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
@@ -36,7 +36,7 @@ const reimport = async (t: TestApp, changes: Record<string, Record<string, unkno
 
 describe('the import fills the name parts', () => {
   it('for everyone, a suffix and a nickname included, without changing the record; rows of an earlier import are filled by the next run', async () => {
-    const t = makeApp();
+    const t = makeApp({ memberChanges: 'approve-first' });
     const admin = await signInAdmin(t);
     expect(await row(t, 'gus')).toMatchObject({ given_names: 'Gus', surname: 'Alder', name_suffix: null, nickname: null });
     await reimport(t, { gus: { name: 'Gus "Bees" van der Alder Jr.' } });
@@ -76,7 +76,7 @@ describe('the import fills the name parts', () => {
   });
 
   it('keeps parts an administrator typed before they were marked (found in the change log)', async () => {
-    const t = makeApp();
+    const t = makeApp({ memberChanges: 'approve-first' });
     await t.db.execute("UPDATE fh.person SET given_names = 'Edward', site_fields = NULL WHERE id = 'ned'");
     await t.db.execute("INSERT INTO fh.change_log (id, at, actor, table_name, row_id, action, before, after) VALUES ('0old', now(), 'admin', 'person-names', 'ned', 'update', $1, $2)", [{ given_names: 'Ned', surname: 'Alder' }, { given_names: 'Edward', surname: 'Alder' }]);
     await reimport(t);
@@ -206,7 +206,7 @@ describe('surnames connect people', () => {
 describe('a surname at birth read from a parent', () => {
   /** The app over a family whose records are changed; `ask` reads one person as served. */
   async function family(changes: Record<string, Record<string, unknown>>) {
-    const t = makeApp({ raw: rebuilt(changes) });
+    const t = makeApp({ raw: rebuilt(changes), memberChanges: 'approve-first' });
     const admin = await signInAdmin(t);
     const ask = async (id: string) => (await admin.get(`/api/people/${id}`)).body.person;
     return { t, admin, ask };

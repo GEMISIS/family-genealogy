@@ -162,7 +162,7 @@ export async function openSite(config: SiteConfig, opts: SiteOptions): Promise<S
         secureCookies: config.https,
         uploadsPerDay: config.uploadsPerDay,
         ...(mail ? { codesPerInvite: true } : {}),
-        selfContributions: config.selfContributions,
+        memberChanges: config.memberChanges,
       },
       auth,
       verifier: auth.verifier(),

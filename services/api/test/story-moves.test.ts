@@ -35,7 +35,7 @@ interface World {
 }
 
 async function world(given = raw()): Promise<World> {
-  const t = makeApp({ raw: given, extras: true });
+  const t = makeApp({ raw: given, extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   return { t, admin, token: (await admin.post('/api/me/tokens', { label: 'Agent' })).body.token as string };
 }

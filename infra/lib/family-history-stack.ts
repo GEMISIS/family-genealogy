@@ -106,8 +106,8 @@ export class FamilyHistoryStack extends Stack {
         // '1': mail goes out from the site's own domain, to anyone: sign-in codes by email are the second factor unless
         // somebody chooses an app, and the site can send invitations itself
         EMAIL_CODES: config.emailViaSes ? '1' : '0',
-        // how what members add about themselves is published (approve-first | publish-then-review)
-        SELF_CONTRIBUTIONS: config.selfContributions,
+        // whether what members change by hand shows at once (at-once | approve-first)
+        MEMBER_CHANGES: config.memberChanges,
         // the security notices (password reset, second step, admin rights, account disabled …) come from here
         EMAIL_FROM: mail.fromAddress,
         EMAIL_CONFIGURATION_SET: mail.configurationSet.configurationSetName,

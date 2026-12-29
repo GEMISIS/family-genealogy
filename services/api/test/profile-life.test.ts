@@ -54,7 +54,7 @@ function raw(): RawData {
 }
 
 async function world() {
-  const t = makeApp({ raw: raw(), extras: true });
+  const t = makeApp({ raw: raw(), extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');

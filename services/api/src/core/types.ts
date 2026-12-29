@@ -530,6 +530,14 @@ export interface SessionUser {
    * on each call (`asAdmin`). Always false for a browser session.
    */
   assistantAdmin: boolean;
+  /**
+   * Of a bearer caller: this connection was given the right to make changes without review (core/tokens.ts). As with
+   * `assistantAdmin` it grants nothing by itself: code that makes such a change says so (`asMember`, core/hand.ts).
+   * Absent for a browser session.
+   */
+  assistantChanges?: boolean;
+  /** Of a bearer caller: what the connection calls itself, for the change log. */
+  assistant?: string;
   /** "You may research my branch of the family". False until the person switches it on. */
   researchConsent: boolean;
   /** ISO time the consent switch was last changed; null if it never was. */

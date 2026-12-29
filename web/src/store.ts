@@ -19,7 +19,7 @@ import type {
   AncestorsAnswer, HomeAnswer, PeopleAnswer,
   Action, ActionBase, ActionBrief, ActionDetail, ActionEdit, ActionNote, ActionReportAnswer, ActionReportInput, ActionsData, ActionsFile,
   ActionStatusInput, Attachment, BirthEvents, Born, CopyKind, CreatedToken, DecisionInput, InvitationInput, Invite, InviteInput, LightPerson,
-  Media, Meta, OkAnswer, OpenResearch, Person, PersonalToken, AssistantConnection, PersonDetail, PersonRef, PersonWall, PlacesFile,
+  Media, Meta, OkAnswer, OpenResearch, Person, PersonalToken, AssistantConnection, AssistantRight, PersonDetail, PersonRef, PersonWall, PlacesFile,
   ProfileUpdate, Proposal, ProposalDecisionInput, ProposalInput, RecheckInput, RegisterInput, Relationship,
   RemovedSuggestion, RemovedUpload, ResearchScope, SearchParams, SearchResult, ServiceData, ServiceView, SignInStep, Source, SourcesParams,
   SourcesResult, SourceView, StoreError, Story, Subtree, Suggestion, SuggestionInput, TotpSetup, TreePerson, UploadTicket, User, VisitData, Wall,
@@ -164,8 +164,9 @@ export interface Store {
   createToken(label: string, admin?: boolean): Promise<CreatedToken>;
   deleteToken(id: string): Promise<OkAnswer>;
   /** Whether one token, or one connected assistant, may act as an administrator. */
-  setTokenAdmin(id: string, admin: boolean): Promise<OkAnswer>;
-  setConnectionAdmin(id: string, admin: boolean): Promise<OkAnswer>;
+  /** one right of one token, or of one connected assistant, given or taken away */
+  setTokenRight(id: string, right: AssistantRight, on: boolean): Promise<OkAnswer>;
+  setConnectionRight(id: string, right: AssistantRight, on: boolean): Promise<OkAnswer>;
   /** the assistants connected to this account (OAuth), and disconnecting one */
   connections(): Promise<AssistantConnection[]>;
   deleteConnection(id: string): Promise<OkAnswer>;
@@ -700,8 +701,8 @@ const remote: Store = {
   signOutEverywhere: (assistants) => call<OkAnswer>('POST', '/api/me/sign-out-everywhere', { assistants }).then((j) => { clearCache(); return j; }),
   tokens: () => call<Listed<PersonalToken>>('GET', '/api/me/tokens').then((j) => list(j, 'tokens')),
   createToken: (label, admin) => call<CreatedToken>('POST', '/api/me/tokens', admin ? { label, admin: true } : { label }),
-  setTokenAdmin: (id, admin) => call<OkAnswer>('PATCH', '/api/me/tokens/' + enc(id), { admin }),
-  setConnectionAdmin: (id, admin) => call<OkAnswer>('PATCH', '/api/me/connections/' + enc(id), { admin }),
+  setTokenRight: (id, right, on) => call<OkAnswer>('PATCH', '/api/me/tokens/' + enc(id), { [right]: on }),
+  setConnectionRight: (id, right, on) => call<OkAnswer>('PATCH', '/api/me/connections/' + enc(id), { [right]: on }),
   deleteToken: (id) => call<OkAnswer>('DELETE', '/api/me/tokens/' + enc(id)),
   connections: () => call<Listed<AssistantConnection>>('GET', '/api/me/connections').then((j) => list(j, 'connections')),
   deleteConnection: (id) => call<OkAnswer>('DELETE', '/api/me/connections/' + enc(id)),
@@ -754,7 +755,7 @@ const offline: Store = {
   idle: () => 0,
   relationship: unsupported, researchScope: unsupported, researchOpen: unsupported,
   me: unsupported, updateMe: unsupported, login: unsupported, authNext: unsupported, register: unsupported, confirmEmail: unsupported, resend: unsupported,
-  forgot: unsupported, reset: unsupported, logout: unsupported, signOutEverywhere: unsupported, tokens: unsupported, createToken: unsupported, deleteToken: unsupported, setTokenAdmin: unsupported, setConnectionAdmin: unsupported, connections: unsupported, deleteConnection: unsupported,
+  forgot: unsupported, reset: unsupported, logout: unsupported, signOutEverywhere: unsupported, tokens: unsupported, createToken: unsupported, deleteToken: unsupported, setTokenRight: unsupported, setConnectionRight: unsupported, connections: unsupported, deleteConnection: unsupported,
   suggest: unsupported, mySuggestions: unsupported,
   takeAction: unsupported, releaseAction: unsupported, noteAction: unsupported, reportAction: unsupported, proposeAction: unsupported, myProposals: unsupported,
   upload: unsupported, reportRecheck: unsupported,

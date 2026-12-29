@@ -8,6 +8,7 @@
    page but the pencils, the "Looks like a repeat" mark and one button on the bar, none of which takes room. */
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
+import { AT_ONCE } from './hand.ts';
 import { nav } from './nav.ts';
 import { dateField, dateValueCheck, dateValueText, dateWire } from './datefield.ts';
 import { placeField, placeSend, placeWire } from './placefield.ts';
@@ -260,7 +261,7 @@ export function lifeEditor(h: LifeHost) {
     }).then((r) => {
       if (!h.alive()) return;
       if (pictures) picturesStale = true;
-      h.redraw(from, where, r.applied ? o.said : pictures && (op as Rec).op === 'picture-add' ? 'Sent. An administrator checks the picture before the family can see it.' : 'Sent. ' + waitingFor(r.change) + '.', undefined, applied && !!o.reindex);
+      h.redraw(from, where, r.applied ? o.said : pictures && (op as Rec).op === 'picture-add' ? 'Sent. ' + (r.change.needs === 'subject' ? h.first() + ' has an account here, so it shows once ' + h.first() + ' or an administrator agrees.' : 'It shows once an administrator agrees.') : 'Sent. ' + waitingFor(r.change) + '.', undefined, applied && !!o.reindex);
     }).catch((e: StoreError) => {
       if (!h.alive()) return;
       refused(e, f, o.src || null, str((op as Rec).op) === 'picture-add');
@@ -485,7 +486,8 @@ export function lifeEditor(h: LifeHost) {
     const rule = pictureRule(P());
     if (!rule || !rule.canAdd) return;
     const first = h.first(), admin = h.admin();
-    show('Add a picture', whatP(admin ? 'Shows straight away. It is kept in the change log.' : 'An administrator checks pictures before the family can see them.') + formHtml(
+    const words = admin || rule.onChange === 'at-once' ? AT_ONCE : rule.onChange === 'subject' ? first + ' has an account here, so the picture shows once ' + first + ' or an administrator agrees.' : 'An administrator checks the picture before the family can see it.';
+    show('Add a picture', whatP(words) + formHtml(
       '<div class="field"><label for="ple-file">The picture</label><p class="hint" id="ple-file-hint">A JPEG or PNG, up to 15 MB. ' + esc(first) + ' is named in it.</p><input type="file" id="ple-file" accept="' + PICTURE_ACCEPT + '" aria-describedby="ple-file-hint ple-file-err"><p class="field-err" id="ple-file-err" role="alert" hidden></p></div>' +
       '<img class="ple-preview" id="ple-shown" alt="The picture you chose" hidden>' +
       (rule.asPortrait ? '<label class="pe-radio"><input type="checkbox" id="ple-portrait" checked> Use it as the profile picture</label>' : '') +
@@ -611,7 +613,7 @@ export function lifeEditor(h: LifeHost) {
     const f = fact(key);
     if (!f) return;
     const x = value(key), rest = key.slice(7), sid = rest.slice(0, rest.indexOf('/')), bid = rest.slice(rest.indexOf('/') + 1), first = h.first();
-    show('A battle', whatP(what(f)) + (h.admin() ? '' : '<p class="note">A change to the battle itself is always checked by an administrator.</p>') + attrP(f) + formHtml(
+    show('A battle', whatP(what(f)) + (h.admin() || f.onChange === 'at-once' ? '' : '<p class="note">A change to the battle itself is always checked by an administrator.</p>') + attrP(f) + formHtml(
       heading(first + ' in it') +
       field({ id: 'ple-bp', label: 'Were they there', options: options(PRESENCE, str(x.presence)), value: str(x.presence) || 'unknown' }) +
       field({ id: 'ple-bo', label: 'What happened to them', options: options(OUTCOMES, str(x.outcome)), value: str(x.outcome) || 'none-recorded' }) +

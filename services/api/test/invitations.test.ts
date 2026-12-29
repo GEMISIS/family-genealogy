@@ -66,12 +66,12 @@ describe('the whole journey', () => {
     // Cognito sent them no email of its own: an invitation, and nothing else from the site either
     expect(mails()).toHaveLength(1);
 
-    // everything a confirmed member can, from the first minute: the record, their own page at once, a suggestion about another
+    // everything a confirmed member can, from the first minute: the record, their own page at once, and anybody else's
     expect((await c.get('/api/people/gus')).status).toBe(200);
     const own = await c.post('/api/people/bea/profile/changes', { op: { op: 'fields', fields: { about: 'Keeps bees.' }, was: { about: null } }, sources: [{ kind: 'self' }] });
     expect(own.status, JSON.stringify(own.body)).toBe(200);
     const other = await c.post('/api/people/lee/profile/changes', { op: { op: 'life-add', item: { type: 'home', place: 'York, England', fromYear: 1996 } }, sources: [{ kind: 'citation', title: 'Electoral register', citation: 'York, 1996' }] });
-    expect(other.status, JSON.stringify(other.body)).toBe(202);
+    expect(other.status, JSON.stringify(other.body)).toBe(200);
     expect((await admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type.startsWith('identity'))).toEqual([]);
     expect((await admin.get('/api/admin/identity')).body).toMatchObject({ selfConfirmed: [], total: 0 });
 

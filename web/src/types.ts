@@ -432,6 +432,8 @@ export interface Branch {
 
 /** data/meta.json, GET /api/meta. Every field may be absent in an older data build. */
 export interface Meta {
+  /** API only: what members change by hand waits for an administrator on this site (hand.ts). */
+  approveFirst?: true;
   title?: string;
   rootNames?: string[];
   /** The day of the data build, `YYYY-MM-DD`. */
@@ -1264,9 +1266,13 @@ export interface PersonalToken {
   created: string;
   lastUsed: string | null;
   expires: string;
-  /** The same right, for what uses this token. */
+  /** The same rights, for what uses this token. */
   admin?: boolean;
+  changes?: boolean;
 }
+
+/** What an assistant may be let do, each by a switch of its own (account-connect.ts). */
+export type AssistantRight = 'admin' | 'changes';
 
 /** An assistant (an OAuth app) the account has connected (`GET /api/me/connections`): never a token or a secret. */
 export interface AssistantConnection {
@@ -1279,6 +1285,8 @@ export interface AssistantConnection {
   lastUsedAt: string | null;
   /** It may act as an administrator (never true for a member). */
   admin?: boolean;
+  /** It may make changes without review, as its member does by hand. */
+  changes?: boolean;
   /** Where it sends people, which is a fact (the name is its own claim): services/api/src/oauth/sent-to.ts. `recorded` false: worked out from what it registered. */
   to: { host: string | null; kind: 'known' | 'device' | 'other' | 'unsure'; assistant: string | null; recorded: boolean };
 }

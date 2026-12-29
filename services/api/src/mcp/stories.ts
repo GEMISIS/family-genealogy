@@ -33,6 +33,8 @@ const PITCHES_MAX = 50;
 const EDITS_MAX = 100;
 const SAYS_MAX = 300;
 
+/** Said when the family member lets this assistant make changes without review (core/tokens.ts). */
+export const PUBLISHED = 'It is on the site already: this family member lets you make changes without review. It is their own change, kept in the change log. Say so, and say what was changed.';
 const WAITS = 'NOTHING IS PUBLISHED by this tool: what you send waits for an administrator of the site to say yes or no, whoever you are. Say so to the user in plain words.';
 
 const text = (args: Args, key: string): string | undefined => (args[key] as string | null | undefined)?.trim() || undefined;
@@ -327,7 +329,7 @@ export const proposeStory: ToolDefinition = {
       replaces: null,
       ...newPictures(made),
       ...(pitchId ? { pitchId } : {}),
-      message: 'The draft is saved and is waiting for review. Nothing has been published: an administrator of the site must read it and publish it first. The family member can follow it under "My suggestions" on the site.',
+      message: made.status === 'approved' ? PUBLISHED : 'The draft is saved and is waiting for review. Nothing has been published: an administrator of the site must read it and publish it first. The family member can follow it under "My suggestions" on the site.',
     };
   },
 };
@@ -408,7 +410,7 @@ export const updateStory: ToolDefinition = {
       words: diff.words,
       ...newPictures(made),
       changes: { added: count('added'), removed: count('removed'), changed: count('changed'), fields: diff.fields.map((f) => f.name) },
-      message: 'The new version is saved and is waiting for review. The story on the site has not changed: an administrator must approve the new version first. The family member can follow it under "My suggestions" on the site.',
+      message: made.status === 'approved' ? PUBLISHED : 'The new version is saved and is waiting for review. The story on the site has not changed: an administrator must approve the new version first. The family member can follow it under "My suggestions" on the site.',
     };
   },
 };

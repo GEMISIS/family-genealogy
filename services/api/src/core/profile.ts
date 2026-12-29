@@ -20,6 +20,7 @@ import { isDuplicate, updateRow } from '../db/types';
 import type { ConsentLink } from './tree';
 import type { LinkStatus } from './types';
 import { writeAudit } from './audit';
+import { undoOwn } from './undo';
 import { answerRequests, refute, settleOn, takeBack } from './waiting';
 
 export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
@@ -288,11 +289,13 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
    * First in the transaction that takes a link away. Where its member has never said that it is right, or no administrator
    * has (they said it themselves), what they had added goes with them. `selfMade`: the person of a link of the second kind.
    */
-  const letGo = async (q: Queryable, sub: string, at: string, seen?: LinkSeen): Promise<{ was: string | null; selfMade: string | null }> => {
+  const letGo = async (q: Queryable, sub: string, at: string, by: string, seen?: LinkSeen, into?: string): Promise<{ was: string | null; selfMade: string | null }> => {
     const row = (await q.query<{ person_id: string | null; link_state: string | null; identity_settled_at: unknown }>('SELECT person_id, link_state, identity_settled_at FROM fh.account WHERE id = $1', [sub]))[0];
     const was = row?.person_id ?? null, selfMade = row?.link_state === 'self-confirmed' ? was : null;
     if (seen && (was !== seen.personId || (seen.unconfirmed && !selfMade))) throw new AccountError('link_changed', 'That account has been decided about since the page was loaded. Reload and look again.');
-    if (was && (selfMade || row.identity_settled_at === null)) await takeBack(q, sub, was, at);
+    // (put on the very person they said they are, it all stays where it is)
+    if (was && was !== into && (selfMade || row.identity_settled_at === null)) await undoOwn(q, sub, was, by, Date.parse(at));
+    if (was && was !== into && (selfMade || row.identity_settled_at === null)) await takeBack(q, sub, was, at);
     return { was, selfMade };
   };
 
@@ -327,7 +330,7 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
           // The member is asked "Is this you?" about the new person at their next visit, and consent to
           // research (which was about the branch of the person they were) starts switched off again. What an account
           // that was nobody's, or only its member's word, said and did in its setup was about its member, and stays.
-          const { was, selfMade } = await letGo(q, sub, at, opts?.was);
+          const { was, selfMade } = await letGo(q, sub, at, by, opts?.was, personId);
           const keeps = "(person_id IS NULL OR link_state = 'self-confirmed')";
           const linked = await q.execute(`UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = $5, setup_state = CASE WHEN ${keeps} THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND ${keeps}), research_consent_at = CASE WHEN research_consent AND NOT ${keeps} THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1`, [sub, personId, at, by, opts?.settled ? at : null]);
           if (linked) {
@@ -355,7 +358,7 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
     async unlink(sub, by, opts) {
       const at = new Date(now()).toISOString();
       const done = await db.tx(async (q) => {
-        const { selfMade } = await letGo(q, sub, at, opts?.was);
+        const { selfMade } = await letGo(q, sub, at, by, opts?.was);
         const refuted = selfMade !== null && by !== sub;
         const n = await q.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = CASE WHEN $4 THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND $4), research_consent_at = CASE WHEN research_consent AND NOT $4 THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by, refuted]);
         if (refuted) await refute(q, sub, selfMade, by, now(), true);

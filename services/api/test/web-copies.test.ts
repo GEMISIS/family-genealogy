@@ -59,7 +59,7 @@ interface World {
 }
 async function world(startCopies?: () => Promise<void>): Promise<World> {
   let kicks = 0;
-  const t = makeApp({ raw: fixtureRaw(), extras: true, startCopies: startCopies ?? (async () => void kicks++) });
+  const t = makeApp({ raw: fixtureRaw(), extras: true, memberChanges: 'approve-first', startCopies: startCopies ?? (async () => void kicks++) });
   const web = new Web();
   const copies = createSourceCopyService({ db: t.db, archive: t.archive, web, now: t.now, pauseMs: 0, log: (event, fields) => t.log.push({ event, fields }) });
   return { t, admin: await signInAdmin(t), web, kicks: () => kicks, copies };

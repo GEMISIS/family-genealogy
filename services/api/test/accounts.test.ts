@@ -278,7 +278,7 @@ describe('"Is this you?"', () => {
     const c = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder', { confirmIdentity: false });
     await refusedEverywhere(t, c, 'identity_required');
     const status = (await c.get('/api/setup')).body;
-    expect(status).toMatchObject({ state: 'confirm-identity', settled: false, selfContributions: 'approve-first' });
+    expect(status).toMatchObject({ state: 'confirm-identity', settled: false, selfContributions: 'publish-then-review' });
     expect(status.identity).toEqual({ mode: 'confirm', person: { name: 'Bea Alder', birthYear: 1975, parents: ['Gus Alder', 'Ivy Alder'] } });
     expect(status.steps).toEqual([{ id: 'confirm-identity', status: 'current' }, { id: 'details', status: 'todo' }, { id: 'research', status: 'todo' }, { id: 'picture', status: 'todo' }, { id: 'life', status: 'todo' }]);
     expect((await c.post('/api/setup/identity', {})).status).toBe(400);

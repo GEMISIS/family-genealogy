@@ -39,7 +39,7 @@ import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
 import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
 import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
 import type { Section } from './person';
-import { getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
+import { PUBLISHED, getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
 import { SCANS, SCANS_HELP, withScans } from './web-files';
 import { PEOPLE_IDS, PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
@@ -789,7 +789,7 @@ const DEFINED: readonly ToolDefinition[] = [
           journey: j.title ?? '',
           travellers: Array.isArray(j.people) ? j.people.length : 0,
           ...(made.attachments?.length ? { scans: made.attachments.length } : {}),
-          message: 'The journey is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site.',
+          message: made.status === 'approved' ? PUBLISHED : 'The journey is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site.',
         };
       } catch (e) {
         if (!(e instanceof SuggestionError)) throw e;

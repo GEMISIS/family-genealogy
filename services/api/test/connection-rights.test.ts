@@ -92,7 +92,7 @@ describe('the administrator right belongs to one connection', () => {
     expect((await connections(bea)).map((c) => c.admin)).toEqual([false]);
     // nor does a right that is stored for a member all the same show or count anywhere
     const { sub } = (await bea.get('/api/me')).body.user;
-    await t.app.deps.tokens.setAdminRight(sub, { grant: (await connections(bea))[0].id }, true);
+    await t.app.deps.tokens.setRight(sub, { grant: (await connections(bea))[0].id }, 'admin', true);
     expect(await rights(t, theirs.access)).toEqual([]);
     expect((await connections(bea)).map((c) => c.admin)).toEqual([false]);
     expect((await bea.get('/oauth/connections')).body).not.toContain('may act as an administrator');

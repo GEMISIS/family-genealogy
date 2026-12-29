@@ -122,11 +122,9 @@ describe('what somebody who waits can reach', () => {
   });
 
   it('pictures of themselves only: nobody else can be named, no document sent, no other picture opened', async () => {
-    const { t, admin, c } = await world();
+    const { t, c } = await world();
     const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
     const theirs = ok(await lee.post('/api/me/story/pictures', { uploadId: await uploadFile(t, lee) })).body.picture.id as string;
-    const waiting = (await admin.get('/api/admin/contributions')).body.contributions[0];
-    ok(await admin.post(`/api/admin/contributions/${waiting.id}/decision`, { decision: 'approve', events: [], pictures: [theirs] }));
     await claimBea(c);
     expect((await c.get(`/api/story/pictures/${theirs}/file`)).status).toBe(404);
     // somebody in the record and somebody who is not are answered alike

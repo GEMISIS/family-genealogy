@@ -13,7 +13,7 @@ const self = [{ kind: 'self' }];
 const bornWas = { d: '12 Mar 1975', p: 'Leeds, England' };
 
 async function world() {
-  const t = makeApp();
+  const t = makeApp({ memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   return { t, admin, bea };
