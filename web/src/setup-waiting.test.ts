@@ -211,6 +211,14 @@ test('"They are someone else": added as a new person in one tap, or put on someb
   assert.match(at(), /That had been decided meanwhile/);
 });
 
+test('who sees what somebody who waits adds, by what becomes of what members add', async () => {
+  for (const [mode, words] of [['publish-then-review', /Once an administrator has confirmed who you are it joins your page and shows to the family\./], ['approve-first', /it joins your page, and they look at it before the rest of the family does/]] as const) {
+    server['GET /api/setup'] = { ...waits('details'), selfContributions: mode };
+    v.setup(1); await settle();
+    assert.match(at(), words);
+  }
+});
+
 test('a claim that waits says what they have added, and is one tap: approve, or not them', async () => {
   const claim = { ...REQUEST, id: 'r1', kind: 'claim', details: CLAIM.details, claim: { personId: 'bea', name: 'Bea Alder', birthYear: 1975, parents: ['Gus Alder'], hasAccount: false } };
   await identity([claim]);

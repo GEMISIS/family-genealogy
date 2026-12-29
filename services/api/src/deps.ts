@@ -215,7 +215,8 @@ export function createDeps(base: BaseDeps): AppDeps {
   const copies = createSourceCopyService({ db, archive: base.archive, web: base.web, startRun: base.startCopies, now, log });
 
   const docs = createDocStore(db, now);
-  const profiles = createProfileService({ db, now, ends: { undoOwnDetails, reopenOwn, joinOf, confirmJoin, undoJoin } });
+  const memberChanges = base.config.memberChanges ?? 'at-once';
+  const profiles = createProfileService({ db, now, memberChanges, ends: { undoOwnDetails, reopenOwn, joinOf, confirmJoin, undoJoin } });
   const tree = createTreeService({ db, now, log, revalidateMs: base.treeRevalidateMs, partSizes: base.treePartSizes });
   /**
    * The account row of an identity that has just completed a sign-in and has none: a user an
@@ -304,7 +305,6 @@ export function createDeps(base: BaseDeps): AppDeps {
     };
   };
 
-  const memberChanges = base.config.memberChanges ?? 'at-once';
   const tokens = createTokenService({ kv, now, loadUser, changesHold: memberChanges !== 'approve-first' });
   const uploads = createUploadService({ db, kv, blobs: base.blobs, images: base.images, web: base.web, perDay: base.config.uploadsPerDay, now, log });
   // an approved record's scans are filed under its source exactly as an administrator files one by hand

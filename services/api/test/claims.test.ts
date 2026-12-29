@@ -61,8 +61,9 @@ const contributions = async (admin: Client) => (await admin.get('/api/admin/cont
 const cousin = async (t: TestApp) => signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
 const seen = async (c: Client, id: string) => JSON.stringify([(await c.get(`/api/people/${id}/life`)).body, (await c.get(`/api/people/${id}`)).body]);
 /** Every entry of theirs is on this person, once, and nothing is left on a provisional one unless that is where it is. */
-async function allOn(t: TestApp, sub: string, personId: string, n = { events: 2, pictures: 1 }): Promise<void> {
-  expect(await count(t, "fh.event WHERE contributed_by = $1 AND person_id = $2 AND review = 'pending'", [sub, personId])).toBe(n.events);
+async function allOn(t: TestApp, sub: string, personId: string, review: 'pending' | 'approved' = 'pending', n = { events: 2, pictures: 1 }): Promise<void> {
+  expect(await count(t, 'fh.event WHERE contributed_by = $1 AND person_id = $2 AND review = $3', [sub, personId, review])).toBe(n.events);
+  expect(await count(t, 'fh.media WHERE contributed_by = $1 AND review = $2', [sub, review])).toBe(n.pictures);
   expect(await count(t, 'fh.event WHERE contributed_by = $1', [sub])).toBe(n.events);
   expect(await count(t, 'fh.media_person WHERE person_id = $2 AND media_id IN (SELECT id FROM fh.media WHERE contributed_by = $1)', [sub, personId])).toBe(n.pictures);
   if (personId !== placeOfAccount(sub)) expect(await count(t, "fh.person WHERE id LIKE 'waiting%'")).toBe(0);
@@ -271,7 +272,7 @@ describe('an administrator says', () => {
     const { requests } = await identity(admin);
     expect(requests).toEqual([expect.objectContaining({ sub, kind: 'request', added: { homes: 1, events: 2, pictures: 1 } })]);
     ok(await admin.post(`/api/admin/identity/requests/${requests[0].id}/decision`, { decision: 'approve', person: { name: 'Rowan Linden' } }));
-    await allOn(t, sub, 'rowan-linden', { events: 3, pictures: 1 });
+    await allOn(t, sub, 'rowan-linden', 'pending', { events: 3, pictures: 1 });
     expect((await c.get('/api/index')).status).toBe(200);
   });
 
@@ -359,13 +360,14 @@ describe('a claim that waits from before', () => {
     expect(now).toMatchObject({ settled: true, state: 'done', identity: { mode: 'settled' } });
     expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'bea', linkStatus: 'pending', settled: true, setup: 'done' });
     expect((await c.get('/api/index')).status).toBe(200);
-    await allOn(t, sub, 'bea');
+    await allOn(t, sub, 'bea', 'approved');
     expect((await c.get('/api/me/story')).body.pictures[0]).toMatchObject({ profile: true, people: ['bea'] });
-    expect(await seen(lee, 'bea')).not.toMatch(/Millbrook|mill|shore/);
+    for (const words of ['Millbrook', 'Began at the mill', 'At the shore']) expect(await seen(lee, 'bea')).toContain(words);
     // answered by its member, not by an administrator
     expect(await one(t, 'SELECT status, decided_by, person_id FROM fh.identity_request WHERE id = $1', [id])).toEqual({ status: 'approved', decided_by: sub, person_id: 'bea' });
-    expect(await identity(admin)).toMatchObject({ requests: [], total: 0, selfConfirmed: [{ sub, personId: 'bea', added: { homes: 1, events: 1, pictures: 1, approved: 0 } }] });
-    expect(await noticesOf(admin, sub)).toEqual(['contribution', 'identity-self-confirmed']);
+    expect(await identity(admin)).toMatchObject({ requests: [], total: 0, selfConfirmed: [{ sub, personId: 'bea', added: { homes: 1, events: 1, pictures: 1, approved: 3 } }] });
+    expect(await noticesOf(admin, sub)).toEqual(['identity-self-confirmed']);
+    expect(await contributions(admin)).toEqual([]);
     expect(await count(t, "fh.change_log WHERE action = 'identity-self-confirmed' AND row_id = $1", [sub])).toBe(1);
     // and an administrator's "Not them" gives all of it back, as of any other
     ok(await link(admin, sub, { unlink: true, personId: 'bea', unconfirmed: true }));

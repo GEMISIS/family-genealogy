@@ -292,7 +292,7 @@ function countAdded(a: { homes: number; events: number; pictures: number } | und
 }
 function addedLine(x: IdentityRequest): string {
   const said = countAdded(x.added);
-  return said ? '<p class="note idn-added">Has added ' + said + ' meanwhile. You review them once the account is linked.</p>' : '';
+  return said ? '<p class="note idn-added">Has added ' + said + ' meanwhile. ' + (st.meta && st.meta.approveFirst ? 'You review them once the account is linked.' : 'They show on the page once the account is linked.') + '</p>' : '';
 }
 
 /* who an account is here: the name on it, and its address */

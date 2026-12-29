@@ -247,11 +247,11 @@ describe('adding themselves', () => {
     await addTwo(t, c);
     expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'waiting', mayJoin: true });
     ok(await asChild(c));
-    expect(await count(t, "fh.event WHERE person_id = 'rowan-linden' AND review = 'pending'")).toBe(1);
+    expect(await count(t, "fh.event WHERE person_id = 'rowan-linden' AND review = 'approved'")).toBe(1);
     expect(await count(t, "fh.person WHERE id LIKE 'waiting%'")).toBe(0);
     expect((await admin.get('/api/admin/identity')).body).toMatchObject({ requests: [], total: 0 });
     expect(await count(t, "fh.identity_request WHERE account_id = $1 AND status = 'approved' AND decided_by = $1 AND person_id = 'rowan-linden'", [sub])).toBe(2);
-    expect(await noticesOf(admin, sub)).toEqual(['contribution', 'identity-self-confirmed']);
+    expect(await noticesOf(admin, sub)).toEqual(['identity-self-confirmed']);
     // … and "Not them" finds the one that says how, whichever came first
     ok(await link(admin, sub, say('rowan-linden').no));
     expect(await count(t, "fh.person WHERE id = 'rowan-linden'")).toBe(0);
@@ -456,8 +456,8 @@ describe('an administrator says', () => {
     const said = ok(await link(admin, sub, say('rowan-linden').other)).body;
     expect(said).toEqual({ ok: true, personId: 'uma', linkStatus: 'confirmed', left: { personId: 'rowan-linden', approved: 0, changes: 0, gone: { parent: { name: 'Ned Voss', stays: false } } } });
     expect(await count(t, "fh.person WHERE id IN ('rowan-linden', 'ned-voss')")).toBe(0);
-    // shown before or not, it waits on the right page now (core/waiting.ts `settleOn`)
-    expect(await one(t, 'SELECT person_id, review FROM fh.event WHERE id = $1', [home.id])).toEqual({ person_id: 'uma', review: 'pending' });
+    // their own entry on the right page now, shown at once as it was (core/waiting.ts `settleOn`)
+    expect(await one(t, 'SELECT person_id, review FROM fh.event WHERE id = $1', [home.id])).toEqual({ person_id: 'uma', review: 'approved' });
     expect(await one(t, 'SELECT person_id FROM fh.media_person WHERE media_id = $1', [picture.id])).toEqual({ person_id: 'uma' });
     expect((await personOf(admin, 'sam-linden')).parents).toEqual(['uma']);
     expect(await count(t, "fh.media_person WHERE media_id = 'm-gus' AND person_id = 'uma'")).toBe(1);

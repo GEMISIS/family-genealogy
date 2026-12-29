@@ -18,6 +18,7 @@
 import type { Db, Queryable, Row } from '../db/types';
 import { isDuplicate, updateRow } from '../db/types';
 import type { ConsentLink } from './tree';
+import type { MemberChanges } from './hand';
 import type { LinkStatus } from './types';
 import { writeAudit } from './audit';
 import type { Join } from './join';
@@ -285,7 +286,7 @@ export interface LinkEnds {
   confirmJoin: typeof ConfirmJoin;
   undoJoin: typeof UndoJoin;
 }
-export function createProfileService(deps: { db: Db; now: () => number; ends: LinkEnds }): ProfileService {
+export function createProfileService(deps: { db: Db; now: () => number; ends: LinkEnds; /** What becomes of what a member adds by hand (core/hand.ts). */ memberChanges?: MemberChanges }): ProfileService {
   const { undoOwnDetails, reopenOwn, joinOf, confirmJoin, undoJoin } = deps.ends;
   const { db, now } = deps;
   const cache = new Map<string, { at: number; profile: Profile }>();
@@ -361,7 +362,8 @@ export function createProfileService(deps: { db: Db; now: () => number; ends: Li
               await writeAudit(q, now(), { sub: by }, { action: 'link-removed', kind: 'account', target: sub, reason: '', detail: { moved: true } });
             }
             await answerRequests(q, sub, personId, by, at);
-            await settleOn(q, sub, personId, now());
+            // (confirmed on the person it is on already, nothing moves: what waited or was turned down there goes on waiting)
+            await settleOn(q, sub, personId, now(), deps.memberChanges !== 'approve-first' && was !== personId);
             if (join) await (was === personId ? confirmJoin(q, join, at) : undoJoin(q, join, by, now(), personId));
           }
           return linked;

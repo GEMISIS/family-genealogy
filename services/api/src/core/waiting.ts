@@ -13,7 +13,8 @@
  *
  * It ends in one of two ways, each inside the transaction that decides it:
  *  - `settleOn`, when the account is linked, by whatever way: the entries go to that person (contributor and origin
- *    kept) and wait there for an administrator, whatever they were before, and the provisional row is gone;
+ *    kept), where they show to the family at once, or wait for an administrator where members' changes do (`settleOn`),
+ *    and the provisional row is gone;
  *  - `dropPlace`, when the account is removed.
  * And back again (`takeBack`): somebody who is linked to a person and says that is not them has their entries again, and
  * so has somebody who said who they are themselves, when an administrator says otherwise (`refute`). No page shows them any
@@ -120,10 +121,16 @@ const textOf = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /**
  * Inside the transaction that links an account to `into`: what is on its provisional person is put on them, and the
- * provisional person is gone. The entries wait for an administrator there, even where a member's are shown at once (nobody
- * has seen them on this page), and are in the change log from now on. Nothing happens for an account that has none. True when there was one.
+ * provisional person is gone. Nothing happens for an account that has none. True when there was one.
+ *
+ * `atOnce` (where members' changes show at once: core/hand.ts): each entry arrives as one the member adds by hand there
+ * does (core/story.ts), seen by the family, in a contribution they have decided themselves, by which it is found again
+ * should the page turn out to be somebody else's (`takeBack`). A picture waits all the same when it names somebody else
+ * who has an account, and anybody else when no administrator has said that the link is right (their own page only).
+ * Without `atOnce`, and for what waits: it is for an administrator to approve, whatever it was before.
+ * Either way the entries are in the change log from now on.
  */
-export async function settleOn(q: Queryable, sub: string, into: string, nowMs: number): Promise<boolean> {
+export async function settleOn(q: Queryable, sub: string, into: string, nowMs: number, atOnce: boolean): Promise<boolean> {
   const from = placeOfAccount(sub);
   if (!(await q.query('SELECT 1 FROM fh.person WHERE id = $1', [from])).length) return false;
   const at = new Date(nowMs).toISOString();
@@ -131,12 +138,23 @@ export async function settleOn(q: Queryable, sub: string, into: string, nowMs: n
   const pictures = await q.query<Row>(`SELECT m.*, mp.is_profile_picture FROM fh.media m LEFT JOIN fh.media_person mp ON mp.media_id = m.id AND mp.person_id = $1 WHERE ${PICTURES} ORDER BY m.position, m.id`, [from]);
   // (a picture they sent while they were somebody else may show this very person already)
   const there = new Map((await q.query<Row>(`SELECT mp.media_id, mp.is_profile_picture FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE mp.person_id = $2 AND ${PICTURES}`, [from, into])).map((r) => [r.media_id, r.is_profile_picture === true]));
+  // (who waits can name nobody: somebody else is in a picture only if it was sent by a member, and taken back)
+  const named = atOnce ? await q.query<{ media_id: string }>(`SELECT mp.media_id FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE ${PICTURES} AND mp.person_id NOT IN ($1, $2) AND (mp.position >= 0 OR mp.is_profile_picture) AND (EXISTS (SELECT 1 FROM fh.account a WHERE a.person_id = mp.person_id) OR EXISTS (SELECT 1 FROM fh.account a WHERE a.id = $3 AND a.link_state = 'self-confirmed'))`, [from, into, sub]) : [];
+  const held = new Set<unknown>(named.map((r) => r.media_id));
+  const waits = (picture: Row): boolean => !atOnce || held.has(picture.id);
+  const waiting = atOnce ? held.size : events.length + pictures.length;
 
+  // what shows at once is decided by the member, and in nobody's queue
+  let shown: string | undefined;
+  if (events.length + pictures.length > waiting) {
+    shown = `k${nowMs.toString(36)}${randomBytes(5).toString('hex')}`;
+    await q.execute("INSERT INTO fh.contribution (id, account_id, person_id, status, decided_at, decided_by, created_at, updated_at) VALUES ($1, $2, $3, 'approved', $4, $2, $4, $4)", [shown, sub, into, at]);
+  }
   // one contribution of theirs about a person waits at a time: they join one that does already
   const mine = (await q.query<{ id: string }>('SELECT id FROM fh.contribution WHERE person_id = $1', [from])).map((r) => r.id);
-  let contribution = events.length + pictures.length ? (await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status = 'pending' ORDER BY created_at LIMIT 1", [sub, into]))[0]?.id : undefined;
+  let contribution = waiting ? (await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status = 'pending' ORDER BY created_at LIMIT 1", [sub, into]))[0]?.id : undefined;
   if (contribution) await q.execute('UPDATE fh.contribution SET updated_at = $2 WHERE id = $1', [contribution, at]);
-  else if (events.length + pictures.length && mine[0]) {
+  else if (waiting && mine[0]) {
     contribution = mine[0];
     await q.execute('UPDATE fh.contribution SET person_id = $2, updated_at = $3 WHERE id = $1', [contribution, into, at]);
   }
@@ -149,23 +167,27 @@ export async function settleOn(q: Queryable, sub: string, into: string, nowMs: n
     return id;
   };
   for (const e of events) {
-    const row: Row = { ...e, person_id: into, place_id: await town(e.place_text), contribution_id: contribution, review: 'pending' };
+    const row: Row = { ...e, person_id: into, place_id: await town(e.place_text), contribution_id: atOnce ? shown : contribution, review: atOnce ? 'approved' : 'pending' };
     plan.update(LIFE_EVENT_SPEC, row);
     plan.log({ table: 'event', rowId: String(e.id), action: 'create', before: null, after: row, detail: { type: 'life' } });
   }
-  // the newest choice of a portrait is the one
+  // the newest choice of a portrait is the one; one that waits leaves the portrait the family sees until it is approved
   const chosen = pictures.some((m) => m.is_profile_picture === true);
-  if (chosen) plan.statement("UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2 AND review = 'pending')", [into, sub], 1);
+  const portrait = pictures.filter((m) => m.is_profile_picture === true && !waits(m)).sort((a, b) => new Date(b.created_at as Date).getTime() - new Date(a.created_at as Date).getTime())[0];
+  if (chosen) plan.statement(`UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2${portrait ? '' : " AND review = 'pending'"})`, [into, sub], 1);
   for (const m of pictures) {
-    plan.statement("UPDATE fh.media SET place_id = $2, contribution_id = $3, review = 'pending', updated_at = $4 WHERE id = $1", [m.id, await town(m.place_text), contribution, at], 1);
+    plan.statement('UPDATE fh.media SET place_id = $2, contribution_id = $3, review = $4, updated_at = $5 WHERE id = $1', [m.id, await town(m.place_text), waits(m) ? contribution : shown, waits(m) ? 'pending' : 'approved', at], 1);
+    const profile = m.is_profile_picture === true && (waits(m) || m === portrait);
     // one row for each person in a picture: theirs takes the place of the one that is there
     if (m.is_profile_picture !== null && there.has(m.id)) plan.statement('DELETE FROM fh.media_person WHERE media_id = $1 AND person_id = $2', [m.id, into], 1);
-    plan.statement('UPDATE fh.media_person SET person_id = $2, is_profile_picture = $5, updated_at = $3 WHERE media_id = $1 AND person_id = $4', [m.id, into, at, from, m.is_profile_picture === true || (!chosen && there.get(m.id) === true)], 1);
+    plan.statement('UPDATE fh.media_person SET person_id = $2, is_profile_picture = $5, updated_at = $3 WHERE media_id = $1 AND person_id = $4', [m.id, into, at, from, profile || (!chosen && there.get(m.id) === true)], 1);
     plan.log({ table: 'media', rowId: String(m.id), action: 'create', before: null, after: { id: m.id, caption: m.caption ?? null, date: m.taken_date ?? null, place: m.place_text ?? null, people: [into] } });
   }
   plan.statement('DELETE FROM fh.contribution WHERE person_id = $1', [from], 1);
   plan.statement('DELETE FROM fh.person WHERE id = $1', [from], 1);
-  await plan.applyIn(q, { actor: { accountId: sub, kind: 'account', label: sub }, nowMs, bumpTree: false });
+  // (a member's own changes are marked in the log: core/hand.ts `actorOf`)
+  const member = atOnce && !(await q.query("SELECT 1 FROM fh.account WHERE id = $1 AND role = 'admin'", [sub])).length;
+  await plan.applyIn(q, { actor: { accountId: sub, kind: 'account', label: sub, ...(member ? { note: { member: true } } : {}) }, nowMs, bumpTree: events.length + pictures.length > waiting });
   return true;
 }
 
