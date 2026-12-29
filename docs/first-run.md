@@ -183,7 +183,7 @@ Every field of `infra/config.json`. The first six are what a new site needs; lea
 | `dbRecoveryDays` | How many days back the database can be restored to any moment, 0 to 35. The backup is billed |
 | `budgetUsd` | A monthly budget for the whole AWS account that warns, and stops nothing |
 | `alertEmail` | Who is told when the budget is passed, something fails or an email comes back. Empty: nobody |
-| `selfContributions` | `approve-first`: what members add about themselves is shown to the others once approved. `publish-then-review`: at once, except pictures |
+| `memberChanges` | `at-once`: what a relative you have confirmed changes by hand shows straight away, on any page; it is in the change log, where you can undo it. Only a picture of somebody who has an account waits, for them or for you, and only an administrator removes a person. `approve-first`: changes wait for the person or for you |
 | `offline` | `false`. `true` is for tests without AWS |
 
 ## The first administrator

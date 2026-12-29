@@ -52,6 +52,8 @@ const found = (x: (Answer | null)[]): ReviewGroup[] => groupsOf(x.filter((a): a 
 
 /** One entry of the administrators' queue. */
 export const loadRef = (ref: string): Promise<ReviewGroup[]> => adminSet(ref).then((a) => found([a]));
+/** What the reader's own assistant sent, by the member's route. */
+export const loadOwn = (ref: string): Promise<ReviewGroup[]> => oneSet(ref).then((a) => found([a]));
 /** Everything that waits on a person's page (an administrator). `review`: the page's own list, which also has the links sent for another page. */
 export function loadPage(personId: string, review: readonly ProfileChangeItem[]): Promise<ReviewGroup[]> {
   return profileApi.reviewSets().then((sets) => {
@@ -95,6 +97,8 @@ export interface ReviewOptions {
   title: string;
   /** an administrator keeps or does not keep; a member agrees, or says why not */
   admin: boolean;
+  /** a member looks at what their own assistant sent: they keep it or do not, as an administrator would */
+  own?: boolean;
   load(): Promise<ReviewGroup[]>;
   /** the piece to show first */
   at?: string;
@@ -112,7 +116,7 @@ let showing = false;
 export function openReview(o: ReviewOptions): Promise<boolean> {
   if (showing) return Promise.resolve(true);
   showing = true;
-  return Promise.all([o.load(), nav.here()]).then(([groups, here]) => withSuggestions(groups).then((known) => namesToDraw(groups, known).then(() => {
+  return Promise.all([o.load(), nav.here()]).then(([groups, here]) => withSuggestions(groups, !!o.own).then((known) => namesToDraw(groups, known).then(() => {
     if (!groups.length || nav.here() !== here) { showing = false; return groups.length > 0; }
     show(o, groups, known);
     return true;
@@ -124,13 +128,14 @@ function namesToDraw(groups: readonly ReviewGroup[], known: ReadonlyMap<string, 
   return Promise.all([namesOnCards([...items, ...items.flatMap((i) => known.get(i.id) || [])]), forms ? familyLinesReady() : null, forms && linked() ? placesReady()?.catch(() => undefined) : null]);
 }
 /* the pieces of other kinds are drawn from the whole suggestion (its files, a report's answers) */
-function withSuggestions(groups: readonly ReviewGroup[]): Promise<Map<string, Suggestion>> {
+function withSuggestions(groups: readonly ReviewGroup[], own: boolean): Promise<Map<string, Suggestion>> {
   if (!groups.some((g) => g.items.some((i) => !isPageItem(i)))) return Promise.resolve(new Map());
-  return store.admin.suggestions('pending').then((l) => new Map(l.map((s) => [s.id, s])), () => new Map<string, Suggestion>());
+  return (own ? store.mySuggestions() : store.admin.suggestions('pending')).then((l) => new Map(l.map((s) => [s.id, s])), () => new Map<string, Suggestion>());
 }
 
 function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Suggestion>): void {
-  const adm = o.admin;
+  /* the words and the buttons of whoever keeps things */
+  const adm = o.admin || !!o.own;
   const pieces: Piece[] = groups.flatMap((g) => sectionsOf(g.items).flatMap((s) => s.items)).map((item) => ({ item, choice: null, fate: null, note: '' }));
   const pieceOf = (id: string | undefined): Piece | undefined => pieces.find((p) => p.item.id === id);
   const lone = pieces.length === 1, narrow = window.matchMedia('(max-width: 700px)').matches;
@@ -172,7 +177,7 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
     }
     const s = suggestionOf(i, known.get(i.id));
     return head + '<p class="note rv-kind">' + esc(A.kindWord(i.kind)) + (s.personId ? ' · about ' + A.personLink(s) : '') + '</p><div class="rv-other">' + otherBody(i, s) + '</div>' +
-      (adm && A.suggestionForm && known.has(i.id) ? '<p class="rv-more"><button type="button" class="linkish" data-rv="form">' + esc(A.suggestionFormWord ? A.suggestionFormWord(s) : 'Edit before keeping') + '</button></p>' : '');
+      (o.admin && A.suggestionForm && known.has(i.id) ? '<p class="rv-more"><button type="button" class="linkish" data-rv="form">' + esc(A.suggestionFormWord ? A.suggestionFormWord(s) : 'Edit before keeping') + '</button></p>' : '');
   }
   /* someone new whose name is in the tree already: which it is has to be said before they are added */
   function whoHtml(i: ReviewItem): string {
@@ -209,7 +214,7 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
   function fateWords(p: Piece): string {
     const now = !isPageItem(p.item) ? '' : standsAlone(p.item) ? ' They are in the tree now.' : ' It is on the page now.';
     return p.fate === 'kept' ? (adm ? 'Kept.' : 'Agreed.') + now
-      : p.fate === 'agreed' ? 'Agreed. Someone else checks it too.' : p.fate === 'dropped' ? (adm ? 'Not kept.' : 'Turned down. They are told why.')
+      : p.fate === 'agreed' ? (o.own ? 'Kept. It waits for the person whose page the picture is for.' : 'Agreed. Someone else checks it too.') : p.fate === 'dropped' ? (adm ? 'Not kept.' : 'Turned down. They are told why.')
       : p.fate === 'gone' ? 'This had been decided or taken back meanwhile.' : p.fate === 'left' ? 'Left as it is. It is still waiting.' : '';
   }
   let shown = '';
@@ -402,7 +407,7 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
     btn.style.minWidth = btn.offsetWidth + 'px';
     line.classList.remove('rv-bad');
     const release = hold(d, btn, words);
-    const post = (some: Decision[]): Promise<DecisionResult[]> => (adm ? profileApi.decide(some) : profileApi.decideMine(some));
+    const post = (some: Decision[]): Promise<DecisionResult[]> => (o.admin ? profileApi.decide(some) : profileApi.decideMine(some));
     /* the server takes a hundred at a time */
     const all = (from: number, got: DecisionResult[]): Promise<DecisionResult[]> => (from >= ds.length ? Promise.resolve(got) : post(ds.slice(from, from + 100)).then((r) => { outcomes(r); return all(from + 100, got.concat(r)); }));
     all(0, []).then(refresh).then(() => { unlock(); foot(); ifDone(); }, (e: StoreError) => {

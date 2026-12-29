@@ -14,7 +14,7 @@ const ok = <T extends { status: number; body: unknown }>(r: T): T => {
   expect(r.status, JSON.stringify(r.body).slice(0, 300)).toBeLessThan(300);
   return r;
 };
-type Mode = 'approve-first' | 'publish-then-review';
+type Mode = 'approve-first' | 'at-once';
 async function join(t: TestApp, email = 'rowan@family.test'): Promise<{ c: Client; sub: string }> {
   const { code } = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 7, maxUses: 5 }, 'fixture-admin', t.now());
   const c = new Client(t.app);
@@ -24,7 +24,7 @@ async function join(t: TestApp, email = 'rowan@family.test'): Promise<{ c: Clien
   return { c, sub: (await c.get('/api/me')).body.user.sub as string };
 }
 async function world(mode: Mode = 'approve-first') {
-  const t = makeApp({ selfContributions: mode });
+  const t = makeApp({ memberChanges: mode });
   const admin = await signInAdmin(t);
   return { t, admin, ...(await join(t)) };
 }
@@ -130,8 +130,8 @@ describe('somebody who joined with a group link and says "this is me"', () => {
 });
 
 describe('before an administrator has looked', () => {
-  it('what they add or change about that person is seen by nobody else, in either mode', async () => {
-    for (const mode of ['approve-first', 'publish-then-review'] as const) {
+  it('approve-first: what they add or change about that person is seen by nobody else', async () => {
+    for (const mode of ['approve-first'] as const) {
       const { t, admin, c, sub } = await world(mode);
       const lee = await cousin(t);
       ok(await claim(c));
@@ -349,7 +349,7 @@ describe('an account an administrator has said no to', () => {
 
 describe('a claim that waits from before', () => {
   it('is opened when its member next asks: linked to whom they named, with all they had added, and told as what it is', async () => {
-    const w = await world('publish-then-review');
+    const w = await world('at-once');
     const { t, admin, c, sub } = w;
     const lee = await cousin(t);
     const { id } = await oldClaim(w);

@@ -257,8 +257,8 @@ it('nothing typed is in the log lines', async () => {
 });
 
 /** The whole of a sign-up, and then her page: what an administrator, another member and she herself see of each thing she entered. */
-it.each(['approve-first', 'publish-then-review'] as const)('a whole sign-up, and where each thing is (%s)', async (mode) => {
-  const t = makeApp({ selfContributions: mode });
+it.each(['approve-first', 'at-once'] as const)('a whole sign-up, and where each thing is (%s)', async (mode) => {
+  const t = makeApp({ memberChanges: mode });
   const admin = await signInAdmin(t);
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   const { code } = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 7, maxUses: 5 }, 'fixture-admin', t.now());
@@ -281,6 +281,18 @@ it.each(['approve-first', 'publish-then-review'] as const)('a whole sign-up, and
     return { name: detail.person.name, birthSurname: detail.person.birthSurname, born: detail.person.born.d, portrait: (await who.get(`/api/story/pictures/${portrait.id}/file`)).status === 302, home: life.includes('Millbrook'), event: life.includes('Began at the mill') };
   };
   const said = { name: 'Bea Linden', birthSurname: 'Alder', born: '3 May 1975' };
+  if (mode === 'at-once') {
+    // the family sees all of it at once: before an administrator has said that it is her, and after, with nothing for them to approve
+    const all = { ...said, portrait: true, home: true, event: true };
+    expect(await sees(lee)).toEqual(all);
+    expect((await page(lee)).photo).toBeTruthy();
+    expect((await admin.get('/api/admin/contributions')).body.contributions).toEqual([]);
+    expect((await admin.get('/api/admin/suggestions')).body.suggestions).toEqual([]);
+    const { sub } = (await c.get('/api/me')).body.user;
+    ok(await link(admin, sub, { confirm: true, personId: 'bea' }));
+    expect(await sees(lee)).toEqual(all);
+    return;
+  }
   // the family: who she is, at once; her picture, home and event only once an administrator has looked
   expect(await sees(lee)).toEqual({ ...said, portrait: false, home: false, event: false });
   // she sees all of it under My story, and it says that it waits

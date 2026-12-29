@@ -135,9 +135,11 @@ export function mountProfileEdit(o: EditOptions): () => void {
   const own = (): boolean => !!P && P.mine;
   /* an administrator, on any page: changes apply at once, no source or reason is asked, the portrait may be chosen; About stays the person's own */
   const admin = (): boolean => !!P && !!st.user && st.user.isAdmin;
+  /* a member whose changes apply at once, on their own page or anyone's (but for a picture of somebody with an account) */
+  const direct = (): boolean => !!P && !!P.can.direct;
   const who = (): Who => ({ own: own(), admin: admin() });
   const yourPage = (): string => (own() ? 'your page' : 'the page');
-  const src = (): string => (own() ? sourceField('pe-src') : admin() ? sourceField('pe-src', { empty: true, optional: true, hint: 'Optional for an administrator. A source makes the fact stronger: its number shows beside it.' }) : sourceField('pe-src', { empty: true, selfNote: 'Without a source, this needs to be confirmed by ' + (P ? confirmer(P.can) : 'an administrator') + '.' }));
+  const src = (): string => (own() ? sourceField('pe-src') : admin() ? sourceField('pe-src', { empty: true, optional: true, hint: 'Optional for an administrator. A source makes the fact stronger: its number shows beside it.' }) : sourceField('pe-src', direct() ? { empty: true } : { empty: true, selfNote: 'Without a source, this needs to be confirmed by ' + (P ? confirmer(P.can) : 'an administrator') + '.' }));
 
   function refuseHere(): void { if (o.lede) o.lede.textContent = P ? approvalWords(P.can, first()) : 'Only the person themselves or an administrator can change this page.'; }
   /* a listener or an observer that goes when editing ends */
@@ -174,7 +176,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
   function start(): void {
     if (!P) return;
-    if (o.lede) o.lede.textContent = admin() ? 'You are an administrator: changes show straight away.' : own() ? outcomeWords(P.can) : 'You are suggesting changes. ' + approvalWords(P.can, first());
+    if (o.lede) o.lede.textContent = admin() ? 'You are an administrator: changes show straight away.' : own() ? outcomeWords(P.can) : direct() ? approvalWords(P.can, first()) : 'You are suggesting changes. ' + approvalWords(P.can, first());
     decorate();
     on(root, 'click', onClick);
     const bar = (x: string, f: () => void): void => { const b0 = u.$(x, HTMLButtonElement); if (b0) { b0.disabled = false; b0.addEventListener('click', f); } };
@@ -493,7 +495,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (!P || !open) return '';
     const c = connOf(open.item), rel: AddRelation = c ? c.relation : adding ? adding.relation : 'parent';
     if (open.remove && c && c.person) {
-      return formOpen('<p class="pe-q">Remove the link between <b>' + esc(first()) + '</b> and <b>' + esc(c.person.name) + '</b> (' + esc(c.role) + ')? Both stay in the tree; only this link goes.' + (admin() ? '' : ' An administrator checks every removal.') + '</p>' + whyField() + actions('Remove the link', true));
+      return formOpen('<p class="pe-q">Remove the link between <b>' + esc(first()) + '</b> and <b>' + esc(c.person.name) + '</b> (' + esc(c.role) + ')? Both stay in the tree; only this link goes.' + (admin() || direct() ? '' : ' An administrator checks every removal.') + '</p>' + whyField() + actions('Remove the link', true));
     }
     const lead = c && c.person ? '<p class="pe-q">The link to <b>' + esc(c.person.name) + '</b>, ' + esc(c.role) + '.</p>'
       : adding ? '<p class="pe-q" id="pl-lead">' + addingLead() + '</p>' : '';
@@ -563,9 +565,10 @@ export function mountProfileEdit(o: EditOptions): () => void {
       const pics = h.pictures.filter((x) => x.canBePortrait);
       /* the small square is served only for a picture that is a portrait: the others show the whole picture */
       const shown = (x: (typeof pics)[number]): string => (!x.chosen && String((factOf(P!, 'picture:' + x.mediaId)?.value as { url?: string } | null | undefined)?.url || '')) || x.url || pictureUrl(x.photo);
-      const whose = own() ? 'your' : 'their', choose = !own() && !admin() ? '<p class="note">Only ' + esc(first()) + ' or an administrator chooses the profile picture.</p>' : pics.length
+      const whose = own() ? 'your' : 'their', choose = !own() && !admin() && !direct() ? '<p class="note">Only ' + esc(first()) + ' or an administrator chooses the profile picture.</p>' : pics.length
         ? '<fieldset class="group pe-pics"><legend>Profile picture</legend><p class="hint" id="pe-pic-hint">Choose one of ' + whose + ' pictures. The square cut from it shows beside ' + whose + ' name.</p><div class="pe-pic-row">' +
           pics.map((x, i) => '<label class="pe-pic"><input type="radio" name="pe-pic" value="' + esc(x.mediaId) + '"' + (x.chosen ? ' checked' : '') + ' aria-describedby="pe-pic-hint"><img src="' + esc(shown(x)) + '" alt=""><span>' + esc(x.caption || 'Picture ' + (i + 1)) + '</span></label>').join('') + '</div></fieldset>'
+        : !own() && direct() ? '<p class="note">There is no picture of ' + esc(first()) + ' to choose yet. Add one with “Add”, or name them on one in <a href="#photos">Photos</a>.</p>'
         : own() ? '<p class="note">To choose a profile picture, first add a picture of yourself on <a href="#my-story-pictures">My story</a>.</p>'
         : '<p class="note">There is no picture of ' + esc(first()) + ' to choose yet. Pictures are added and tagged in <a href="#photos">Photos</a>.</p>';
       const parts = nameShown(), auto = (v: string): string => ' autocomplete="' + (own() ? v : 'off') + '"';
@@ -577,7 +580,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       /* ADD-A-PICTURE SLOT: adding a new picture from this dialog goes into `#pe-addpic`, under the chooser
          (profile-life-edit.ts fills it, `headerPicture`) */
       const picture = '<div class="pe-picture">' + choose + '<div id="pe-addpic" data-slot="add-picture"></div></div>';
-      const pictureFirst = ((own() || admin()) && pics.length > 0) || open.back === 'pe-pen-avatar';
+      const pictureFirst = ((own() || admin() || direct()) && pics.length > 0) || open.back === 'pe-pen-avatar';
       /* the middle names and those at birth are worth a second look where nobody has said them: they were worked out from the name */
       const read = (x: typeof h.middle): string => (x && x.value && x.reading === 'derived' ? '<span class="pe-read">Worked out from the name. Correct it if it is wrong.</span>' : '');
       const married = h.sex.value === 'M' ? '' : 'If a maiden name became a middle name, put it here, and the middle name from birth below.';
@@ -610,7 +613,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     }
     const P0 = P;
     if (k === 'died') {
-      const d = P0.died.value || {}, report = !!P0.died.report || (isLiving(P0) && !admin());
+      const d = P0.died.value || {}, report = !!P0.died.report || (isLiving(P0) && !admin() && !direct());
       return formOpen((report ? '<p class="pe-report">This goes to the administrators only. ' + esc(first()) + ' is not told.</p>' : '') +
         dateField('pe-dd', 'Date of death', false, dateIn(d.d || ''), { sure: true }) +
         placeField('pe-dp', 'Place of death', { value: d.p || '', cc: d.cc, rg: d.rg }) +
@@ -744,9 +747,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (!what || !open) return;
       const co = picked('pe-co'), coName = co === '__else' ? (coPick && coPick.get() ? A.firstName(coPick.get()!) : '') : co && co !== '__none' && st.P[co] ? A.firstName(st.P[co]) : '';
       const coShown = !u.$('pe-co')?.hidden && coName;
-      what.textContent = !boss() && !open.remove && rel === 'sibling' && !newOne ? 'The parents they share, and ' + other + ', or whoever answers for them, are asked to agree. An administrator answers if nobody can.'
-        : !boss() && !open.remove && coShown ? (newOne ? 'An administrator checks someone new before they show. ' + coName + ' is asked to agree too.' : (own() ? coName + ' and ' + other : first() + ', ' + coName + ' and ' + other) + ', or whoever answers for them, are asked to agree. An administrator answers if nobody can.')
-          : linkWhat({ admin: boss(), own: own(), remove: open.remove, add: c || !adding ? null : newOne ? 'new' : 'person', onChange: c ? c.onChange : rule ? rule.onChange : 'admin', alsoAdmin: c ? !!c.alsoAdmin : false, first: first(), other });
+      what.textContent = !boss() && !(rule && rule.onNewPerson === 'at-once') && !open.remove && rel === 'sibling' && !newOne ? 'The parents they share, and ' + other + ', or whoever answers for them, are asked to agree. An administrator answers if nobody can.'
+        : !boss() && !(rule && rule.onNewPerson === 'at-once') && !open.remove && coShown ? (newOne ? 'An administrator checks someone new before they show. ' + coName + ' is asked to agree too.' : (own() ? coName + ' and ' + other : first() + ', ' + coName + ' and ' + other) + ', or whoever answers for them, are asked to agree. An administrator answers if nobody can.')
+          : linkWhat({ admin: boss(), direct: direct(), own: own(), remove: open.remove, add: c || !adding ? null : newOne ? 'new' : 'person', onChange: c ? c.onChange : rule ? rule.onChange : 'admin', alsoAdmin: c ? !!c.alsoAdmin : false, first: first(), other });
     };
     coPick = null;
     const elseBox = u.$('pe-co-else');
@@ -898,10 +901,13 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (d) { const b = u.$('pe-dlg-b'); if (b) b.innerHTML = ''; d.style.height = d.style.maxHeight = d.style.top = ''; }
   }
 
+  /* another portrait of somebody with an account waits for them */
+  const portraitWaits = (): boolean => { const f = P && factOf(P, 'portrait'); return !!f && f.onChange !== 'at-once'; };
   /** What will happen to the change this dialog makes, in one line. */
   function whatLine(to: Open): string {
     if (!P) return '';
     if (admin()) return 'Shows straight away. It is kept in the change log.';
+    if (direct()) return to.key === 'header' && portraitWaits() ? 'What you change here shows straight away. Another profile picture waits for ' + first() + ' to agree, or an administrator.' : 'Shows straight away. It is kept in the change log.';
     if (to.remove && !fieldKeyOf(to)) return own() ? 'An administrator checks every removal before it is made.' : 'This is a suggestion. An administrator checks every removal.';
     if (!own() && P.can.outcome !== 'at-once') return 'This is a suggestion. ' + approvalWords(P.can, first()).replace(/ to each change(.*)\./, ' to it.').replace('checks each change', 'checks it');
     const waits = to.key === 'header' ? headerWaits() : to.key === 'born' ? bornWaits() : to.key === 'conn' ? !!(connOf(to.item) && connOf(to.item)!.onChange !== 'at-once') : (to.item && lineOf(to.item) ? changeWaits(lineOf(to.item), true, P.can) : false);
@@ -1004,7 +1010,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const can = (k: string): boolean => { const x = f(k); return !!x && !!x.form && x.editable(P0, w); };
     if (can('names')) items.push(['names', 'Another name: married, a nickname, another spelling']);
     if (can('born') && !f('born')!.has(P0)) items.unshift(['born', 'Date and place of birth']);
-    if (can('died') && !f('died')!.has(P0)) items.push(['died', isLiving(P0) ? 'Report that ' + first() + ' has died' : 'Date and place of death']);
+    if (can('died') && !f('died')!.has(P0)) items.push(['died', isLiving(P0) ? (direct() || admin() ? 'Say that ' : 'Report that ') + first() + ' has died' : 'Date and place of death']);
     if (can('buried') && !f('buried')!.has(P0)) items.push(['buried', 'Where they are buried']);
     if (can('about') && !f('about')!.has(P0)) items.push(['about', 'A few lines in your own words']);
     TEXT_FIELDS.forEach((k) => { if (w.admin && can('text:' + k) && !textOf(P0, k)) items.push(['text:' + k, cap(TEXT_WORDS[k])]); });
@@ -1022,7 +1028,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const rest = unshown();
     /* links the Family panel does not draw (a foster or adoptive link the index leaves out): reached from here */
     const loose = conns().filter((c) => c.person && (c.editable || c.removable) && !anchorOf('conn:' + c.relation + ':' + c.person.id));
-    showDialog('Add to this page', '<p class="pe-what">' + esc(admin() ? 'What you add shows straight away.' : own() ? 'New things you add show straight away.' : 'What you add is a suggestion: ' + approvalWords(P0.can, first()).toLowerCase()) + '</p>' +
+    showDialog('Add to this page', '<p class="pe-what">' + esc(admin() || direct() ? 'What you add shows straight away.' : own() ? 'New things you add show straight away.' : 'What you add is a suggestion: ' + approvalWords(P0.can, first()).toLowerCase()) + '</p>' +
       '<ul class="pe-menu">' + items.map(([k, words]) => '<li><button type="button" class="pe-menu-b" data-menu="' + esc(k) + '">' + esc(words) + '</button></li>').join('') +
       '<li><button type="button" class="pe-menu-b pe-menu-else" data-menu="else">Something else… <small>something wrong, a story, anything that has no place above</small></button></li></ul>' +
       (loose.length ? '<p class="pe-sub">Family links not drawn in the Family panel</p><ul class="pe-menu">' + loose.map((c) => '<li><button type="button" class="pe-menu-b" data-conn="' + esc(c.key) + '">' + esc((c.person ? c.person.name : '') + ' · ' + c.role) + '</button></li>').join('') + '</ul>' : '') +
@@ -1456,8 +1462,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
       const last = later ? later() : null; later = null;
       return last ? send(last) : Promise.resolve();
     };
+    const waitsFor = (): string => (linkSent || !own() && direct() ? 'Sent. ' + (portraitWaits() && ops.some((x) => x.op === 'portrait') ? first() + ' is asked to agree to the profile picture, or an administrator.' : 'It is waiting for an administrator.') : '');
     const removal = !!open && open.remove && ops.length === 1 || ops.length === 1 && (ops[0].op === 'name-remove' || ops[0].op === 'life-remove' || ops[0].op === 'paragraph-remove');
-    const said = (): string => (!own() && sent.length && !saved.length ? (P ? sentWords(P.can, sent.length) : 'Sent.') : sent.length && !saved.length && sent.length === 1 ? 'Sent. An administrator will check it.' : removal && saved.length ? 'Removed.' : own() ? resultWords(saved, sent) : resultWords(saved, sent).replace(/\byour\b/g, 'the').replace(/\bYour\b/g, 'The'));
+    const said = (): string => (direct() && sent.length ? (saved.length ? 'Saved. ' : '') + waitsFor() : !own() && sent.length && !saved.length ? (P ? sentWords(P.can, sent.length) : 'Sent.') : sent.length && !saved.length && sent.length === 1 ? 'Sent. An administrator will check it.' : removal && saved.length ? 'Removed.' : own() ? resultWords(saved, sent) : resultWords(saved, sent).replace(/\byour\b/g, 'the').replace(/\bYour\b/g, 'The'));
     /* what waits, and a link (the family it touches), are read afresh: the answer's page may not show them yet */
     const settle = (): Promise<void> => (sent.length || ops.some((x) => x.op.indexOf('connection-') === 0) ? profileApi.get(id).then((p) => { P = p; }, () => undefined) : Promise.resolve());
     const back = open ? open.back : '', at = open ? open.at : '';

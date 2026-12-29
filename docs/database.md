@@ -365,7 +365,7 @@ active, disabled, unlinked), names, `research_consent`, `research_consent_at`, `
 `mfa_set_at`, `mfa_reset_at`/`mfa_reset_by`, `last_seen_at`. `assistant_admin` and
 `assistant_admin_at` (migration 012) are **unused**: they held a switch for all of an administrator's assistants at
 once. Nothing reads or writes them any more, whatever they say; the right belongs to one connection and is kept in the
-key-value store (`TOKENADMIN#<sub>`, see `docs/spec.md`, "Change sets, and what an assistant may do").
+key-value store (`TOKENADMIN#<sub>`, and `TOKENCHANGES#<sub>` for the right to make changes without review, see `docs/spec.md`, "Change sets, and what an assistant may do").
 `start_person_id` (the person the member chose to see the family from; null: their own) and
 `recent_starts` (`jsonb`: their earlier choices, newest first), both from migration 004.
 
@@ -404,7 +404,8 @@ The sources a life story marks by `ref` are in `change.sources`, its new picture
 `review = 'pending'`) in `change.pictures`.
 Migration 008 adds `other_person_id` (the second person of a change that joins two; phase 3),
 `approvals` (`jsonb` `[{personId, by?, at?}]`: who besides an administrator must agree; null or empty:
-an administrator only), `decided_role` (`self`: the person's own change, applied at once; `admin`;
+an administrator only), `decided_role` (`self`: the person's own change, applied at once; `member`: a member's change to
+somebody else's page, by hand or through an assistant they let make changes, applied at once, or one of their assistant's that they kept; `admin`;
 `subject` and `sender` from phase 2), and indexes (`person_id`, `status`) and (`other_person_id`, `status`).
 A change applied at once is stored already `approved`, in the transaction that applies it.
 Migration 012 adds, for every kind, `batch_id` (the change set it was sent in; null: on its own; no foreign
@@ -434,7 +435,8 @@ only a pointer for members. A preview is one lookup by `token_hash` with the mak
 
 **`change_log`** — `id` (time-ordered), `at`, `account_id`, `actor` (account, import, script),
 `table_name`, `row_id`, `action`, `before`, `after` (`jsonb`: the whole record before and after),
-`suggestion_id`, `reason`, `detail`, `undone_at`/`undone_by`, `undoes`. Every write to the tree by
+`suggestion_id`, `reason`, `detail` (`member: true` for what a member changed, `assistant`: the name of the assistant it came
+through), `undone_at`/`undone_by`, `undoes`. Every write to the tree by
 anyone, imports included. An entry for hiding or removing has no `before`/`after`; removing something
 for good also blanks what earlier entries kept of it.
 

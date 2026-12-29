@@ -371,22 +371,22 @@ describe('all of it or nothing', () => {
 });
 
 describe('before an administrator has looked', () => {
-  it('they add to their own page, for review, and do nothing to anybody else’s: naming a relative gives nothing over them', async () => {
+  it('they add to their own page, at once, and do nothing to anybody else’s: naming a relative gives nothing over them', async () => {
     const { t, admin, c } = await world();
     const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
     ok(await asChild(c));
     const { home } = await addTwo(t, c);
-    expect(home.review).toBe('pending');
+    expect(home.review).toBe('approved');
     const seen = JSON.stringify([(await bea.get('/api/people/rowan-linden')).body, (await bea.get('/api/people/rowan-linden/life')).body]);
-    expect(seen).not.toMatch(/Millbrook|shore/);
+    expect(seen).toMatch(/Millbrook/);
     const about = { op: { op: 'fields', fields: { about: 'Keeps bees.' }, was: { about: null } }, sources: [{ kind: 'self' }] };
-    expect(await c.post('/api/people/rowan-linden/profile/changes', about)).toMatchObject({ status: 202, body: { applied: false } });
+    expect(await c.post('/api/people/rowan-linden/profile/changes', about)).toMatchObject({ status: 200, body: { applied: true } });
     // the parent they named: no change of theirs, nothing to approve, no consent
     expect((await c.post('/api/people/bea/profile/changes', about)).body.error).toBe('link_unconfirmed');
     expect((await c.post('/api/people', { name: 'Sam Linden', sources: goodSources })).status).toBeGreaterThanOrEqual(400);
     const lee = await cousin(t);
     const asked = ok(await lee.post('/api/people/bea/profile/changes', { op: { op: 'life-add', item: { type: 'home', place: 'Harwell, England', fromYear: 1999 } }, sources: [{ kind: 'self' }] })).body;
-    expect(asked.applied).toBe(false);
+    expect(asked.applied).toBe(true);
     expect((await c.get('/api/me/approvals')).body).toMatchObject({ count: 0 });
     const snap = await t.app.deps.tree.get();
     expect((await whoApproves(t.db, snap, 'bea')).approvers.map((a) => a.personId)).toEqual(['bea']);
@@ -394,7 +394,7 @@ describe('before an administrator has looked', () => {
     ok(await c.post('/api/setup/step', { step: 'details', action: 'done' }));
     ok(await c.post('/api/setup/research', { consent: true }));
     expect((await t.app.deps.profiles.consents()).map((x) => x.personId)).not.toContain('rowan-linden');
-    expect((await admin.get('/api/admin/contributions')).body.contributions[0]).toMatchObject({ personId: 'rowan-linden' });
+    expect((await admin.get('/api/admin/contributions')).body.contributions).toEqual([]);
   });
 
   it('an account an administrator has said no to cannot add itself, nor one that is linked', async () => {
@@ -450,13 +450,13 @@ describe('an administrator says', () => {
     const { t, admin, c, sub } = await world();
     ok(await asGrandchild(c));
     const { home, picture } = await addTwo(t, c);
-    ok(await admin.post(`/api/admin/contributions/${(await admin.get('/api/admin/contributions')).body.contributions[0].id}/decision`, { decision: 'approve', events: [home.id], pictures: [] }));
+    expect(home.review).toBe('approved');
     ok(await admin.post('/api/admin/people', { person: { name: 'Sam Linden', living: 1, parents: ['rowan-linden'] } }));
     ok(await admin.post('/api/media/m-gus/tags', { personId: 'rowan-linden' }));
     const said = ok(await link(admin, sub, say('rowan-linden').other)).body;
     expect(said).toEqual({ ok: true, personId: 'uma', linkStatus: 'confirmed', left: { personId: 'rowan-linden', approved: 0, changes: 0, gone: { parent: { name: 'Ned Voss', stays: false } } } });
     expect(await count(t, "fh.person WHERE id IN ('rowan-linden', 'ned-voss')")).toBe(0);
-    // approved or not, it waits on the right page now
+    // shown before or not, it waits on the right page now (core/waiting.ts `settleOn`)
     expect(await one(t, 'SELECT person_id, review FROM fh.event WHERE id = $1', [home.id])).toEqual({ person_id: 'uma', review: 'pending' });
     expect(await one(t, 'SELECT person_id FROM fh.media_person WHERE media_id = $1', [picture.id])).toEqual({ person_id: 'uma' });
     expect((await personOf(admin, 'sam-linden')).parents).toEqual(['uma']);
@@ -473,7 +473,7 @@ describe('an administrator says', () => {
     const lee = await cousin(t);
     ok(await asGrandchild(c));
     const { home } = await addTwo(t, c);
-    ok(await admin.post(`/api/admin/contributions/${(await admin.get('/api/admin/contributions')).body.contributions[0].id}/decision`, { decision: 'approve', events: [home.id], pictures: [] }));
+    expect(home.review).toBe('approved');
     ok(await c.post('/api/people/rowan-linden/profile/changes', { op: { op: 'fields', fields: { about: 'Rowan Linden keeps bees.' }, was: { about: null } }, sources: [{ kind: 'self' }] }));
     expect(JSON.stringify((await lee.get('/api/index')).body)).toMatch(NAMES);
     const before = await version(t);

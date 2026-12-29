@@ -57,7 +57,9 @@ export const profileRoutes: Route[] = [
       return out ? json(200, out) : error(404, 'not_found', 'There is no such set of changes.');
     }),
   ),
-  // One set as a diff: all of it for an administrator, else the pieces that wait for the member's own answer.
+  // What the member's own assistants sent and waits: they keep or decline it themselves, as an administrator may.
+  signedIn('GET', '/api/me/assistant-changes', ({ user, deps }) => profiling(async () => json(200, { sets: await deps.review.ofAssistants(user) }))),
+  // One set as a diff: all of it for an administrator, else the pieces that wait for the member's own answer, or that their own assistant sent.
   signedIn('GET', '/api/review/sets/:id', ({ params, user, deps }) =>
     profiling(async () => {
       const out = await deps.review.one(user, params.id);
@@ -66,8 +68,8 @@ export const profileRoutes: Route[] = [
   ),
   // Decisions about pieces of any kind, and `rest`: whatever of a set is left, for whoever sends back the `reading` it came with.
   adminOnly('POST', '/api/admin/review/decisions', ({ req, user, deps }) => profiling(async () => json(200, await deps.review.decide(user, readJsonBody(req))))),
-  // The same for the changes waiting for the member's own answer (`rest`: what else of a set waits for them).
-  signedIn('POST', '/api/me/approvals/decisions', ({ req, user, deps }) => profiling(async () => json(200, { results: await deps.profileEdits.answerMany(user, readJsonBody(req)) }))),
+  // The same for the changes waiting for the member's own answer (`rest`: what else of a set waits for them), and for what their own assistants sent.
+  signedIn('POST', '/api/me/approvals/decisions', ({ req, user, deps }) => profiling(async () => json(200, { results: await deps.review.answer(user, readJsonBody(req)) }))),
 
   // The changes to the member's page (and their account-less children's) waiting for their answer.
   signedIn('GET', '/api/me/approvals', ({ user, deps }) => profiling(async () => json(200, await deps.profileEdits.approvals(user)))),

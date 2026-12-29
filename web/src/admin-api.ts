@@ -382,6 +382,9 @@ export interface Change {
   undoes: string | null;
   /** Whether `undo` can take it back (never what the import wrote: that is changed in the research files, or hidden). */
   canUndo: boolean;
+  /** A member made it, not an administrator; and what the assistant it came through calls itself (absent: by hand). */
+  member?: true;
+  assistant?: string;
   /** Of a file fetched from the web for a member (`rowId` is the host): 'fetched', or why it gave nothing. */
   fetch?: { outcome: string; via: string; from?: string };
   /** Of `assistant-admin-changed`: an assistant (by its name, where that was kept) may now act as an administrator, or no longer. `one` false: an entry from when the choice was one for the whole account. */
@@ -398,6 +401,8 @@ export interface ChangeQuery {
   /** Only entries older than this id. */
   before?: string;
   limit?: number;
+  /** Only what members changed. */
+  members?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -450,7 +455,10 @@ export const adminApi = {
   /** For good: the rows, every stored version of the files, and what the change log kept of them. */
   remove: (t: ModerationTarget, reason: string): Promise<Removed> => api<{ removed: Removed }>('POST', '/api/admin/remove', { ...t, reason }).then((j) => j.removed),
 
-  changes: (q: ChangeQuery): Promise<Change[]> => api<{ changes: Change[] }>('GET', '/api/admin/changes' + qs({ table: q.table, row: q.row, before: q.before, limit: q.limit })).then((j) => j.changes || []),
+  changes: (q: ChangeQuery): Promise<Change[]> => api<{ changes: Change[] }>('GET', '/api/admin/changes' + qs({ table: q.table, row: q.row, before: q.before, limit: q.limit, members: q.members ? 1 : undefined })).then((j) => j.changes || []),
+  /** How much members have changed since this administrator last looked, and the newest entry they had seen then. */
+  newChanges: (): Promise<{ count: number; seen: string | null }> => api('GET', '/api/admin/changes/new'),
+  sawChanges: (upTo: string): Promise<unknown> => api('POST', '/api/admin/changes/seen', { upTo }),
   /** Takes a change back; the reason is kept on the undo's own entry. `force`: also when the row has changed again since. */
   undo: (id: string, reason: string, force?: boolean): Promise<{ undone: string; table: string; rowId: string }> => api('POST', '/api/admin/changes/' + enc(id) + '/undo', force ? { force: true, reason } : { reason }),
 };

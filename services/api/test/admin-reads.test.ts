@@ -8,7 +8,7 @@ import type { TestApp } from './fixtures';
 import { Client, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative } from './fixtures';
 
 async function world() {
-  const t = makeApp({ extras: true });
+  const t = makeApp({ extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const member = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   return { t, admin, member };

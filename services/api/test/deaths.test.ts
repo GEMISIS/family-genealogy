@@ -29,7 +29,7 @@ interface World {
   battleId: string;
 }
 async function world(): Promise<World> {
-  const t = makeApp({ raw: raw(), extras: true });
+  const t = makeApp({ raw: raw(), extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const join = async (id: string) => signUpRelative(t, await inviteFor(t, id), `${id}@family.test`, id[0]!.toUpperCase() + id.slice(1), 'Alder');
   const bea = await join('bea');

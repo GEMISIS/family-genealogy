@@ -17,7 +17,8 @@
  *
  * Everything written here carries one reason in the change log (`SIGN_UP`), by which it is found again: when an
  * administrator says that the member is not this person, `undoOwnDetails` puts the page back, inside the transaction that
- * unlinks them, and the log keeps both. What somebody else has changed since stays as they left it.
+ * unlinks them, and the log keeps both. So does it with whatever else they changed by hand on that page before anybody had
+ * confirmed who they are (core/hand.ts). What somebody else has changed since stays as they left it.
  */
 import { planNamesUndo } from '../db/name-parts';
 import { planPeople } from '../db/people-writer';
@@ -31,7 +32,8 @@ import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
 import { hiddenFieldsOf } from '../db/hidden';
 import { partsOfName, sameName, splitGiven } from './name-parts';
 import type { Applied, CurrentFields } from './profile-changes';
-import { currentFields, planProfileChange } from './profile-changes';
+import { currentFields, planKeepCitations, planProfileChange } from './profile-changes';
+import { isLine, undoIfStands } from './undo';
 import { ProfileError } from './profile-approvals';
 import { near } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
@@ -111,7 +113,7 @@ export async function writeOwnDetails(q: Queryable, snap: Snapshot, who: { sub: 
   const known = (await q.query<Row>('SELECT full_text FROM fh.person_name WHERE person_id = $1', [who.personId])).map((r) => String(r.full_text));
   const { fields, also } = detailsFor(page, detailsOf(page), known);
   if ((await hiddenFieldsOf(q, who.personId)).has('born')) delete fields.born;
-  const at = new Date(nowMs).toISOString(), actor: Actor = { accountId: who.sub, kind: 'account', label: who.sub };
+  const at = new Date(nowMs).toISOString(), actor: Actor = { accountId: who.sub, kind: 'account', label: who.sub, note: { member: true } };
   const ctx = { personId: who.personId, role: 'self' as const, authorPersonId: who.personId, accountId: who.sub, authorName: briefById(snap, who.personId)?.name ?? '', at, suggestionId: null, sourceOptional: false, acceptCurrent: true };
   const written: string[] = [];
   const apply = async (op: Parameters<typeof planProfileChange>[3]['op'], cited: readonly string[]): Promise<void> => {
@@ -125,10 +127,7 @@ export async function writeOwnDetails(q: Queryable, snap: Snapshot, who: { sub: 
       return;
     }
     if (done.noop) return;
-    // the sources of a value go with it: they are kept with the entry, to be put back with the value
-    const had: Row[] = [];
-    for (const f of cited) had.push(...(await q.query<Row>('SELECT id, source_id, person_id, field, note, position FROM fh.citation WHERE person_id = $1 AND field = $2', [who.personId, f])));
-    if (cited.length) plan.log({ table: 'citation', rowId: who.personId, action: 'update', before: { of: cited, sources: [...new Set(had.map((r) => Number(String(r.source_id).slice(1))))] }, after: { of: cited, sources: done.sources }, detail: { citations: had, made: cited.flatMap((f) => done.sources.map((n) => `f:${who.personId}:${f}:${n}`)) } });
+    await planKeepCitations(q, plan, who.personId, cited, done.sources);
     plan.reasonForAll(SIGN_UP);
     await plan.applyIn(q, { actor, nowMs });
     written.push(...done.fields);
@@ -153,9 +152,15 @@ export async function carryNames(deps: { db: Db; tree: TreeService; now: () => n
 }
 
 const ORDER = ['person', 'person-profile', 'person-names'];
-/** Inside the transaction that takes a member off the person they had said they were: the page goes back to what it said before they signed up. */
-export async function undoOwnDetails(q: Queryable, sub: string, by: string, nowMs: number): Promise<void> {
-  const entries = await q.query<Row>("SELECT * FROM fh.change_log WHERE account_id = $1 AND reason = $2 AND action <> 'undo' AND undone_at IS NULL ORDER BY id DESC", [sub, SIGN_UP]);
+/** How many entries go back at once: as many as one transaction carries with room to spare. Older ones stay in the change log, to be taken back there. */
+const AT_ONCE = 300;
+/**
+ * Inside the transaction that takes a member off the person they had said they were: the page goes back to what it said
+ * before they signed up. `since`: when they said so. What they have changed by hand from then on is of this page (nobody
+ * had confirmed them, core/hand.ts), and goes back with it, newest first.
+ */
+export async function undoOwnDetails(q: Queryable, sub: string, by: string, nowMs: number, since: string | null = null): Promise<void> {
+  const entries = await q.query<Row>("SELECT * FROM fh.change_log WHERE account_id = $1 AND (reason = $2 OR ($3::timestamptz IS NOT NULL AND at >= $3::timestamptz AND (detail ->> 'member') = 'true')) AND action <> 'undo' AND undone_at IS NULL ORDER BY id DESC LIMIT $4", [sub, SIGN_UP, since, AT_ONCE]);
   if (!entries.length) return;
   const at = new Date(nowMs).toISOString(), actor: Actor = { accountId: by, kind: 'account', label: by };
   const rank = (e: Row): number => (ORDER.includes(String(e.table_name)) ? ORDER.indexOf(String(e.table_name)) : isPlainObject(e.detail) && isFactType(e.detail.type) ? 3 : e.table_name === 'citation' ? 4 : 5);
@@ -179,21 +184,23 @@ export async function undoOwnDetails(q: Queryable, sub: string, by: string, nowM
         await planPeople(q, plan, [next], { action: 'undo', undoes, siteEdit: { by, at } });
       }
     } else if (e.table_name === 'person-profile') {
-      const now = (await q.query<Row>('SELECT birth_surname FROM fh.person WHERE id = $1', [id]))[0], before = isPlainObject(e.before) ? e.before : {}, after = isPlainObject(e.after) ? e.after : {};
-      if (now && (now.birth_surname ?? null) === (after.birth_surname ?? null)) {
-        plan.set('fh.person', { id }, { birth_surname: before.birth_surname ?? null, updated_at: at });
-        plan.log({ table: 'person-profile', rowId: id, action: 'undo', before: now, after: { birth_surname: before.birth_surname ?? null }, undoes });
+      const now = (await q.query<Row>('SELECT about, about_by, birth_surname FROM fh.person WHERE id = $1', [id]))[0], before = isPlainObject(e.before) ? e.before : {}, after = isPlainObject(e.after) ? e.after : {};
+      const changed = ['about', 'about_by', 'birth_surname'].filter((c) => (before[c] ?? null) !== (after[c] ?? null));
+      if (now && changed.length && changed.every((c) => (now[c] ?? null) === (after[c] ?? null))) {
+        const back = Object.fromEntries(changed.map((c) => [c, before[c] ?? null]));
+        plan.set('fh.person', { id }, { ...back, updated_at: at });
+        plan.log({ table: 'person-profile', rowId: id, action: 'undo', before: Object.fromEntries(changed.map((c) => [c, now[c] ?? null])), after: back, undoes });
       }
     } else if (e.table_name === 'person-names') {
       if (named.has(id)) await planNamesUndo(q, plan, e, undoes);
-    } else if (isPlainObject(e.detail) && isFactType(e.detail.type)) {
+    } else if (isPlainObject(e.detail) && isFactType(e.detail.type) && e.reason === SIGN_UP) {
       try {
         await planFactUndo(q, plan, e, undoes);
       } catch (x) {
         // (an administrator has taken it out already)
         if (!(x instanceof FactAdminError)) throw x;
       }
-    } else if (e.table_name === 'citation' && isPlainObject(e.detail)) {
+    } else if (e.table_name === 'citation' && isPlainObject(e.detail) && 'made' in e.detail) {
       const had = (Array.isArray(e.detail.citations) ? e.detail.citations : []) as Row[], made = (Array.isArray(e.detail.made) ? e.detail.made : []) as string[];
       for (const c of made) if (!had.some((h) => h.id === c)) await q.execute('DELETE FROM fh.citation WHERE id = $1', [c]);
       for (const c of had) {
@@ -208,7 +215,11 @@ export async function undoOwnDetails(q: Queryable, sub: string, by: string, nowM
       plan.statement('DELETE FROM fh.source_fetch WHERE source_id = $1', [id], 1);
       plan.statement('DELETE FROM fh.source WHERE id = $1', [id], 1);
       plan.log({ table: 'source', rowId: id, action: 'undo', before: e.after, after: null, undoes });
-    } else continue;
+    } else {
+      // the records of a life, names on pictures, a portrait, what was taken off the page. (Their own homes, events and pictures have gone with them: core/undo.ts `reopenOwn`)
+      if (!isLine(e) && !(e.table_name === 'media' && e.before === null && e.action !== 'hidden')) await undoIfStands(q, by, e, 'The member who changed this is not this person.', nowMs);
+      continue;
+    }
     await q.execute('UPDATE fh.change_log SET undone_at = $2, undone_by = $3, updated_at = $2 WHERE id = $1 AND undone_at IS NULL', [undoes, at, by]);
     await plan.applyIn(q, { actor, nowMs });
   }

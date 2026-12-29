@@ -27,8 +27,8 @@ async function upload(t: TestApp, c: Client, bytes: Uint8Array, type = 'image/jp
   return r.body.upload.id as string;
 }
 
-async function world(mode?: 'approve-first' | 'publish-then-review') {
-  const t = makeApp({ selfContributions: mode });
+async function world(mode?: 'approve-first' | 'at-once') {
+  const t = makeApp({ memberChanges: mode });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const other = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
@@ -75,7 +75,7 @@ describe('image processing', () => {
 
 describe("a member's own story", () => {
   it('homes and events go on their own person, marked as their own, and are theirs to change', async () => {
-    const { t, bea, other } = await world();
+    const { t, bea, other } = await world('approve-first');
     const home = (await bea.post('/api/me/story/events', { kind: 'residence', place: 'Leeds, England', fromYear: 1975, toYear: 1996 })).body.event;
     expect(home).toMatchObject({ kind: 'residence', place: 'Leeds, England', year: 1975, endYear: 1996, review: 'pending' });
     const job = (await bea.post('/api/me/story/events', { kind: 'work', date: 'about 1998', place: 'York', text: 'Started at the bindery.' })).body.event;
@@ -106,7 +106,7 @@ describe("a member's own story", () => {
   });
 
   it('approve-first: an entry is seen by its author and the administrators at once, by the rest of the family once approved, in one action', async () => {
-    const { t, admin, bea, other } = await world();
+    const { t, admin, bea, other } = await world('approve-first');
     await bea.post('/api/me/story/events', { kind: 'residence', place: 'York', fromYear: 1996 });
     await bea.post('/api/me/story/events', { kind: 'work', date: '1998', text: 'Started at the bindery.' });
     const pictureId = (await bea.post('/api/me/story/pictures', { uploadId: await upload(t, bea, await phonePhoto(800, 600)), takenDate: 'about 1999', place: 'York', caption: 'At the bindery', profile: true })).body.picture.id as string;
@@ -157,22 +157,22 @@ describe("a member's own story", () => {
     expect((await other.get('/api/people/bea')).body.person.photo).toBeUndefined();
   });
 
-  it('publish-then-review: shown to everyone at once; the queue item is for looking at afterwards, and declining takes it back', async () => {
-    const { admin, bea, other } = await world('publish-then-review');
+  it('at once, which is what a site does unless it is set otherwise: shown to everyone, in nobody’s queue, and taken back from the change log', async () => {
+    const { admin, bea, other } = await world();
     expect((await bea.get('/api/setup')).body.selfContributions).toBe('publish-then-review');
     expect((await bea.post('/api/me/story/events', { kind: 'work', date: '1998', text: 'Started at the bindery.' })).body.event.review).toBe('approved');
     const seen = async (c: Client) => [...(await c.get('/api/people/bea/life')).body.entries].filter((e: { origin: string }) => e.origin === 'self').length;
     expect(await seen(other)).toBe(1);
-    const queue = (await admin.get('/api/admin/contributions')).body.contributions;
-    expect(queue).toHaveLength(1);
-    expect((await admin.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'decline', note: 'Wrong year, I think.' })).body.status).toBe('declined');
+    for (const status of ['pending', 'approved']) expect((await admin.get(`/api/admin/contributions?status=${status}`)).body.contributions).toEqual([]);
+    const [entry] = (await admin.get('/api/admin/changes?members=1')).body.changes;
+    expect(entry).toMatchObject({ table: 'event', action: 'create', member: true, canUndo: true });
+    expect((await admin.post(`/api/admin/changes/${entry.id}/undo`, { reason: 'Wrong year, I think.' })).status).toBe(200);
     expect(await seen(other)).toBe(0);
-    expect(await seen(bea)).toBe(1);
-    expect((await bea.get('/api/me/story')).body.contribution).toMatchObject({ status: 'declined', note: 'Wrong year, I think.' });
+    expect(await seen(bea)).toBe(0);
   });
 
   it('a picture is re-encoded before it is ever served, the original is deleted, and a non-image is refused and deleted', async () => {
-    const { t, bea, other } = await world();
+    const { t, bea, other } = await world('approve-first');
     const original = await phonePhoto(1200, 900);
     const id = await upload(t, bea, original);
     const quarantine = [...t.blobs.files.keys()].find((k) => k.startsWith('uploads/quarantine/')) as string;

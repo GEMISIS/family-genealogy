@@ -107,7 +107,7 @@ describe('no tool sends without a source', () => {
     const w = await world();
     const forged = { kind: 'link', url: REGISTER, title: 'Register', says: 'x', read: 'record', check: { address: 'opened', quote: 'found' } };
     const sent = await w.bea.post('/api/people/gus/profile/changes', { op: home('Harwell'), sources: [forged] });
-    expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
     const { change } = (await w.t.db.query<any>('SELECT proposed FROM fh.suggestion WHERE id = $1', [sent.body.change.id]))[0].proposed;
     expect(change.sources).toEqual([{ kind: 'link', url: REGISTER, title: 'Register' }]);
     expect(change).not.toHaveProperty('cited');
@@ -259,9 +259,7 @@ describe('how much a source carries', () => {
 describe('what the record has already', () => {
   const cited = async () => {
     const w = await world();
-    await w.bea.post('/api/people/gus/profile/changes', { op: { op: 'fields', fields: { born: { d: '4 May 1950' } }, was: { born: { d: '3 May 1950' } } }, sources: [{ kind: 'existing', n: 2 }] });
-    const id = (await w.t.db.query<any>('SELECT id FROM fh.suggestion'))[0].id;
-    expect((await w.admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve' })).status).toBe(200);
+    expect((await w.bea.post('/api/people/gus/profile/changes', { op: { op: 'fields', fields: { born: { d: '4 May 1950' } }, was: { born: { d: '3 May 1950' } } }, sources: [{ kind: 'existing', n: 2 }] })).status).toBe(200);
     return w;
   };
   it('a statement with a source is only replaced with a reason, and stays beside the new one', async () => {

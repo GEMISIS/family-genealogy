@@ -169,6 +169,8 @@ export interface ConnectionView {
   lastUsed: string | null;
   /** It may act as an administrator at the moment. */
   admin: boolean;
+  /** It may make changes without review. */
+  changes: boolean;
 }
 
 /** "Calls itself Claude; sends you to claude.ai (Claude's own address)": the claim, then the fact. HTML. */
@@ -184,7 +186,7 @@ export function connectionsPage(v: { userName: string; csrf: string; connections
     .map(
       (c) =>
         '<li>\n' +
-        `<p><b>${esc(c.client)}</b><br><span class="note">${goesTo(c)}</span><br><span class="note">${esc(c.detail)} · last renewed ${esc(day(c.refreshed))} · last used ${esc(day(c.lastUsed))}${c.admin ? ' · may act as an administrator' : ''}</span></p>\n` +
+        `<p><b>${esc(c.client)}</b><br><span class="note">${goesTo(c)}</span><br><span class="note">${esc(c.detail)} · last renewed ${esc(day(c.refreshed))} · last used ${esc(day(c.lastUsed))}${c.admin ? ' · may act as an administrator' : ''}${c.changes ? ' · may make changes without review' : ''}</span></p>\n` +
         '<form method="post" action="/oauth/connections" class="form">\n' +
         `<input type="hidden" name="csrf" value="${esc(v.csrf)}">\n<input type="hidden" name="grant" value="${esc(c.id)}">\n` +
         '<button class="btn quiet small" type="submit">Remove access</button>\n</form>\n</li>',
@@ -197,7 +199,7 @@ export function connectionsPage(v: { userName: string; csrf: string; connections
     (rows
       ? `<ul>\n${rows}\n</ul>\n`
       : '<p class="note">No apps are connected by sign-in at the moment.</p>\n') +
-    (v.connections.some((c) => c.admin) ? '<p class="note">Which apps may act as an administrator is chosen on your account page, under AI assistant.</p>\n' : '') +
+    (v.connections.some((c) => c.admin || c.changes) ? '<p class="note">What each app may do is chosen on your account page, under AI assistant.</p>\n' : '') +
     '<p class="note">Personal access tokens are separate: create and revoke them on your account page.</p>\n' +
     '<p><a href="/account">Back to your account</a></p>';
   return page(200, 'Connected apps', body);

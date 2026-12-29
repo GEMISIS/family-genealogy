@@ -16,6 +16,9 @@ import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, mar
 import type { StoryView } from '../core/snapshot';
 import { CLEARABLE, StoryDraftError, slugOf } from '../core/blocks';
 import { storyDiff, storyUnchanged, validateStoryDraft } from '../core/story-md';
+import { OWN_PAGE_ONLY, actorOf, holdersAmong, isConfirmed } from '../core/hand';
+import { OTHERS_CHANGES_PER_DAY } from '../core/profile-changes';
+import { allowToday } from '../core/rate';
 import { SuggestionError, storyContext, storySources, validateSuggestionInput } from '../core/suggestions';
 import { planKeepPicture } from '../core/profile-life';
 import { readStoryPictures } from '../core/story-pictures';
@@ -133,7 +136,7 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
   const clear = current ? CLEARABLE.filter((k) => (body[k] === '' || body[k] === null) && current[k]) : [];
   const snap = await deps.tree.get();
   const sources = storySources(body.sources);
-  const pictures = await readStoryPictures(deps, user, snap, { markdown: body.markdown, hero: fields.hero, pictures: body.pictures });
+  const pictures = await readStoryPictures(user.isAdmin ? deps : { ...deps, asks: (people) => holdersAmong(deps.db, user, people) }, user, snap, { markdown: body.markdown, hero: fields.hero, pictures: body.pictures });
   const story = { ...(current ? { title: current.title, slug: current.slug } : {}), ...fields, ...(pictures.hero !== undefined ? { hero: pictures.hero } : {}), ...(clear.length ? { clear } : {}), ...(body.generalSources !== undefined ? { generalSources: body.generalSources } : {}), markdown: pictures.markdown };
   let draft;
   try {
@@ -143,13 +146,17 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
     throw e;
   }
 
+  const hand = !user.isAdmin && deps.config.memberChanges !== 'approve-first';
+  if (!isConfirmed(user)) return error(403, 'link_unconfirmed', OWN_PAGE_ONLY);
   if (!user.isAdmin) {
     const sent = { kind: 'story', summary: body.summary, sources: body.sources, ...(current ? { base: current.version } : { newStory: true }) };
     // looked at before the pictures are taken in, which uses the uploads up
     validateSuggestionInput({ ...sent, story });
+  }
+  if (!user.isAdmin && !hand) {
     const kept = await pictures.store();
     try {
-      const suggestion = await deps.suggestions.create(user, { ...sent, story: { ...story, markdown: kept.markdown, ...(kept.hero !== undefined ? { hero: kept.hero } : {}) } }, { via: 'web', pictures: kept.pictures });
+      const suggestion = await deps.suggestions.create(user, { kind: 'story', summary: body.summary, sources: body.sources, ...(current ? { base: current.version } : { newStory: true }), story: { ...story, markdown: kept.markdown, ...(kept.hero !== undefined ? { hero: kept.hero } : {}) } }, { via: 'web', pictures: kept.pictures });
       return json(200, { published: false, suggestion });
     } catch (e) {
       await pictures.drop();
@@ -158,6 +165,7 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
   }
   if (!draft.slug && !slugOf(draft.title)) return error(400, 'invalid_story', 'The title has no letters or digits to make an address from.');
   if (current && !sources.length && storyUnchanged(storyDiff(current, { ...current, ...draft }))) return json(200, { published: true, story: await chapterView(deps, current.slug) });
+  if (hand && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, deps.now()))) return error(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
   const kept = await pictures.store();
   draft.markdown = kept.markdown;
   if (typeof kept.hero === 'string') draft.hero = kept.hero;
@@ -165,7 +173,7 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
   let done: Awaited<ReturnType<typeof publishStoryNow>> | null = null;
   try {
     done = await publishStoryNow(deps.db, draft, {
-      adminId: user.sub,
+      actor: actorOf(user),
       nowMs,
       ...(current ? { base: current.version } : {}),
       sources,
@@ -178,6 +186,8 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
   }
   if ('stale' in done) return stale(done.stale);
   deps.tree.invalidate();
+  // whoever in its new pictures has an account is asked about their name on them
+  await deps.profileEdits.askInPicture(user, kept.asks);
   deps.log('story_saved', { created: !current, pictures: kept.pictures.length, sources: sources.length });
   return json(200, { published: true, story: await chapterView(deps, done.slug) });
 }
@@ -211,7 +221,7 @@ export const treeRoutes: Route[] = [
     const whole = snap.meta;
     // the branches' research notes (summary, open questions, claims set aside) are not sent: no page reads
     // them, and they are most of the size. The assistant tools read them from the record itself.
-    const meta: Meta = { ...whole, branches: whole.branches?.map(({ summary: _summary, open: _open, rejected: _rejected, ...branch }) => branch), rev: snap.rev, as: defaultView(snap, user.personId), ...whoIsWho(snap, user.personId) };
+    const meta: Meta = { ...whole, branches: whole.branches?.map(({ summary: _summary, open: _open, rejected: _rejected, ...branch }) => branch), rev: snap.rev, as: defaultView(snap, user.personId), ...whoIsWho(snap, user.personId), ...(deps.config.memberChanges === 'approve-first' ? { approveFirst: true as const } : {}) };
     const named = meta.shortName || !deps.config.siteShortName ? meta : { ...meta, shortName: deps.config.siteShortName };
     return json(200, deps.config.siteCredit ? { ...named, credit: deps.config.siteCredit } : named);
   }),
@@ -493,8 +503,8 @@ export const treeRoutes: Route[] = [
     return view ? json(200, view) : noSuchPicture();
   }),
 
-  // Tag a person in a picture, by selection. An administrator's tag applies at once (200,
-  // applied: true); a member's waits for one (202, applied: false, with the suggestion's id).
+  // Tag a person in a picture, by selection. It applies at once (200, applied: true), unless a member names somebody who
+  // has an account: that waits for them, or an administrator (202, applied: false, with the suggestion's id).
   // `newPerson` instead of `personId`: someone who is not in the tree yet.
   signedIn('POST', '/api/media/:id/tags', ({ req, params, user, deps }) =>
     tagging(async () => {
@@ -562,7 +572,7 @@ export const treeRoutes: Route[] = [
     return json(200, { ...story, rev: snap.rev, as, cast });
   }),
 
-  // The site's editor. An administrator's save is published at once; a member's waits for an administrator.
+  // The site's editor. A save is published at once, and is in the change log.
   signedIn('POST', '/api/stories', ({ req, user, deps }) => answering(() => saveStory(deps, user, readJsonBody(req, MAX_LONG_BODY_BYTES), null))),
   signedIn('PUT', '/api/stories/:slug', ({ req, params, user, deps }) =>
     answering(async () => {

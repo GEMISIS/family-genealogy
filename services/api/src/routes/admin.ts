@@ -429,7 +429,15 @@ export const adminRoutes: Route[] = [
     const q = req.query;
     const ok = (v: string | undefined) => v === undefined || v === '' || /^[A-Za-z0-9_|:~/.-]{1,200}$/.test(v);
     if (!ok(q.table) || !ok(q.row) || !ok(q.before)) return error(400, 'bad_request', 'A filter value is not valid.');
-    return json(200, { changes: await deps.admin.changes({ table: q.table || undefined, rowId: q.row || undefined, before: q.before || undefined, limit: intParam(q.limit, 50, 1, 200) }) });
+    return json(200, { changes: await deps.admin.changes({ table: q.table || undefined, rowId: q.row || undefined, before: q.before || undefined, limit: intParam(q.limit, 50, 1, 200), members: q.members === '1' }) });
   }),
+  // how much members have changed since this administrator last looked, and that they have looked now ({upTo: the newest entry shown})
+  adminOnly('GET', '/api/admin/changes/new', async ({ user, deps }) => json(200, await deps.admin.newChanges(user))),
+  adminOnly('POST', '/api/admin/changes/seen', ({ req, user, deps }) =>
+    answering(async () => {
+      await deps.admin.sawChanges(user, readJsonBody(req).upTo);
+      return json(200, { ok: true });
+    }),
+  ),
   adminOnly('POST', '/api/admin/changes/:id/undo', ({ req, params, user, deps }) => answering(async () => json(200, await deps.admin.undo(user, params.id, readJsonBody(req))))),
 ];

@@ -23,7 +23,7 @@ async function moved(t: TestApp, run: () => Promise<unknown>): Promise<number> {
 const change = (who: Client, op: Record<string, unknown>, page = 'lee') => who.post(`/api/people/${page}/profile/changes`, { op, sources: [{ kind: 'self' }] });
 
 async function world() {
-  const t = makeApp({ extras: true });
+  const t = makeApp({ extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   const up = await uploadFile(t, lee);
@@ -35,7 +35,7 @@ async function world() {
 
 describe('the version of the record', () => {
   it('a load reads none of the tables that do not move it', async () => {
-    const t = makeApp({ extras: true });
+    const t = makeApp({ extras: true, memberChanges: 'approve-first' });
     const read: string[] = [];
     const heard = (q: Queryable): Queryable => ({ query: (sql, params) => (read.push(sql), q.query(sql, params)), execute: (sql, params) => q.execute(sql, params) });
     await loadRecord({ ...heard(t.db), dialect: t.db.dialect, close: () => t.db.close(), tx: (fn) => t.db.tx((q) => fn(heard(q))) });

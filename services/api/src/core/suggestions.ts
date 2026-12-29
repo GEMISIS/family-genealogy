@@ -64,6 +64,8 @@ import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { patchContext, validatePatch } from './overlays';
 import { PatchError, applyOps, peopleOfPatch } from './patch';
 import { iso } from './profile';
+import { allowToday } from './rate';
+import type { KV } from '../ports';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
 import { needsPerson, there } from './removals';
@@ -77,7 +79,13 @@ import type { Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
 import type { ProfileChange, ProfileChangeItem, SourceRef } from './profile-changes';
 import { shownChanges } from './hidden-changes';
-import { FAMILY_STATEMENT_KIND, ProfileError, TAKES_OUT, describeProfileChanges, newPersonIn, planProfileChange, refuseTaking, sourceRefs } from './profile-changes';
+import { isLiving, recordSaysDied } from './deaths';
+import { FAMILY_STATEMENT_KIND, OTHERS_CHANGES_PER_DAY, ProfileError, TAKES_OUT, describeProfileChanges, newPersonIn, pictureMeta, planProfileChange, refuseByHand, refuseTaking, sourceRefs } from './profile-changes';
+import type { ConnectionOp } from './profile-links';
+import { hiddenInTheWay, linksHiddenNear } from './profile-links';
+import type { Approver } from './profile-approvals';
+import type { MemberChanges } from './hand';
+import { OWN_PAGE_ONLY, actorOf, askedAbout, holdersAmong, isConfirmed } from './hand';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -720,6 +728,9 @@ export interface SuggestionService {
    * `batchId`: the change set (made by the same account: core/profile-changes.ts `openSet`, `submitSet`) it
    * belongs to. Rows of a set do not count against `MAX_PENDING_PER_USER`. 400 unknown_set, 429 set_full.
    *
+   * `approvals`: who may agree to a picture tag besides an administrator. `hand`: a member's own hand sends it
+   * (`send`), who is held to no consent to research.
+   *
    * `joins`: it was not sent with the set but is to join it. Then the set must have been sent within the hour
    * (`JOIN_SET_MS`) and still have something waiting (409 set_closed), so that nothing is slipped into one that was
    * decided and no set comes to wait anew; and the piece counts as one sent on its own does.
@@ -729,7 +740,13 @@ export interface SuggestionService {
    * what would be stored is given back with an empty id; nothing is written, and no file is fetched ('in-set': it is to go
    * in a set that is not there yet, and does not count as one sent on its own).
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; joins?: boolean; pictures?: DraftPicture[]; files?: () => Promise<unknown[]>; dryRun?: boolean | 'in-set' }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; approvals?: readonly Approver[]; hand?: boolean; profile?: ProfileStore; batchId?: string; joins?: boolean; pictures?: DraftPicture[]; files?: () => Promise<unknown[]>; dryRun?: boolean | 'in-set' }): Promise<Suggestion>;
+  /**
+   * A journey, a structured record or a chapter that a member sends by hand from the site: it is stored and published
+   * in one go (core/hand.ts), as their own decision. Anything else, and anybody whose hand waits, is `create`. If it
+   * cannot be published as it is, nothing is kept and the refusal is thrown.
+   */
+  send(user: SessionUser, body: unknown): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -758,8 +775,13 @@ export interface SuggestionService {
    * decides only what that administrator's own account sent, on the site or through any assistant of theirs (403
    * sent_by_others, `ownPiece`), and never keeps a removal or a picture (403 needs_person: a person on the site
    * decides those); it may turn one down. `quiet`: the sender is told by the caller (one message for a whole set).
+   *
+   * `as`: it is not an administrator who decides. `own`: a member on the site, of what an assistant of theirs sent (404
+   * for anything else); keeping it makes it their own change, so what their hand may not do is refused, and a picture of
+   * somebody with an account goes on to them (it is then still `pending`). `hand`: the same of what they have just sent
+   * themselves (`send`). `subject`: the person a picture tag names (the caller has checked that they are asked).
    */
-  decide(admin: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; quiet?: boolean }): Promise<Suggestion>;
+  decide(admin: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; quiet?: boolean; as?: 'own' | 'hand' | 'subject' }): Promise<Suggestion>;
   /**
    * Admin only (the caller checks): removes a suggestion for good — its attached files (every stored
    * version) and the suggestion itself — and writes an audit entry that keeps who, when and why but
@@ -778,7 +800,14 @@ export interface SuggestionService {
 }
 
 export interface SuggestionServiceDeps {
+  /** What a member's own hand does (core/hand.ts). Left out: `at-once`. */
+  memberChanges?: MemberChanges;
+  /** Somebody is asked to agree to a picture of them. Must not throw. */
+  asked?: (approvers: readonly Approver[], who: string, line: string) => Promise<void>;
+  /** People in a new picture who have an account, and are asked once it is there. Must not throw. */
+  askInPicture?: (user: SessionUser, who: readonly { mediaId: string; personId: string }[]) => Promise<void>;
   db: Db;
+  kv: KV;
   tree: TreeService;
   research: ResearchService;
   /** Attachments; without it a suggestion that names any is refused. */
@@ -813,7 +842,8 @@ export interface SuggestionServiceDeps {
  */
 export interface ProfileStore {
   change: Record<string, unknown>;
-  decidedRole?: 'self' | 'admin' | 'parent' | 'subject' | 'members';
+  /** `member`: by a member's own hand, on somebody else's page (core/hand.ts). */
+  decidedRole?: 'self' | 'admin' | 'member' | 'parent' | 'subject' | 'members';
   /** The second person of a change that joins two (a family link). */
   otherPersonId?: string | null;
   apply?: (q: Queryable, suggestionId: string) => Promise<Record<string, unknown>>;
@@ -853,7 +883,7 @@ interface SuggestionRow extends Row {
   patch: PatchOp | PatchOp[] | null;
   action_id: string | null;
   wall_id: string | null;
-  report: { actionTitle?: string; answers?: { item: string; answer: string }[]; reportNotes?: string; recheck?: Suggestion['recheck'] } | null;
+  report: { assistant?: string; actionTitle?: string; answers?: { item: string; answer: string }[]; reportNotes?: string; recheck?: Suggestion['recheck'] } | null;
   attachments_removed: number;
   batch_id: string | null;
   decided_via: string | null;
@@ -954,6 +984,58 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', [found ? null : briefById(snap, p)?.name, BRANCH_CLOSED_MESSAGE].filter(Boolean).join(': '));
     }
   }
+  /** Who a decision is made by, for the change log: with the assistant the piece came through, when it did. */
+  const madeBy = (user: SessionUser, item: SuggestionRow) => actorOf(item.via === 'mcp' && !user.assistant ? { ...user, assistant: item.report?.assistant || 'an assistant' } : user);
+
+  /**
+   * What a member keeps themselves, of what their assistant sent (or their own hand has just sent), is held to what
+   * their hand may do. Refuses, or answers with the people to ask once it is there; or, where the whole of it waits for
+   * somebody with an account (a picture on their page), with the piece, which now waits for them.
+   */
+  async function ownKeep(user: SessionUser, item: SuggestionRow): Promise<{ mediaId: string; personId: string }[] | Suggestion> {
+    const forAdministrator = (): never => refuseRecord(403, 'needs_administrator', 'An administrator decides this one. You can take it back, or leave it waiting for them.');
+    if (deps.memberChanges === 'approve-first') return forAdministrator();
+    if (!isConfirmed(user) && item.person_id !== user.personId) return refuseRecord(403, 'link_unconfirmed', OWN_PAGE_ONLY);
+    const proposed = item.proposed ?? {};
+    if (item.kind === 'story' && proposed.story) {
+      const pictures = draftPictures(proposed);
+      const holders = await holdersAmong(db, user, pictures.flatMap((p) => p.people ?? []));
+      return pictures.flatMap((p) => (p.people ?? []).filter((x) => holders.includes(x)).map((personId) => ({ mediaId: p.id, personId })));
+    }
+    if (item.kind === 'journey' && proposed.journey) return [];
+    if (item.kind === 'fact' && proposed.fact) {
+      // (nor is anybody with an account made out to be dead by a record of theirs)
+      if (recordSaysDied(proposed.fact)) {
+        const { people } = await peopleOfFact(db, checkedFact(proposed.fact, await tree.get(), await organizationIndex(db)));
+        for (const id of await holdersAmong(db, user, people)) if (await isLiving(db, id)) return refuseRecord(403, 'ask_administrator', 'This says that somebody has died who has an account here. Ask an administrator to record it.');
+      }
+      return [];
+    }
+    // (words for an administrator to act on: there is nothing in them to keep)
+    if (item.kind !== 'profile' || !isPlainObject(proposed.change)) return forAdministrator();
+    const change = proposed.change as unknown as ProfileChange;
+    const { op } = change;
+    const snap = await tree.get();
+    const personId = item.person_id ?? '';
+    try {
+      await refuseByHand(db, user, personId, change);
+    } catch (e) {
+      if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
+      throw e;
+    }
+    // what rests on the sources of a report of a death tells of it (core/deaths.ts): of somebody with an account, that is an administrator's
+    if (proposed.deathReport === true && (await holdersAmong(db, user, [personId, ...(item.other_person_id ? [String(item.other_person_id)] : [])])).length) return forAdministrator();
+    if (op.op.startsWith('connection-') && linksHiddenNear(snap.hidden, personId, op as ConnectionOp)) return forAdministrator();
+    if (op.op !== 'picture-add' && op.op !== 'portrait' && !change.pictures?.length) return [];
+    const holders = await holdersAmong(db, user, [personId, ...(op.op === 'picture-add' ? (op.people ?? []) : []), ...(change.pictures ?? []).flatMap((p) => p.people ?? [])]);
+    if (!holders.length) return [];
+    const approvals = await askedAbout(db, snap, holders);
+    const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, proposed = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [item.id, approvals.length ? approvals : null, { ...proposed, ...pictureMeta(approvals, holders) }, new Date(now()).toISOString()]);
+    if (!done) return refuseRecord(409, 'already_decided', 'That suggestion has already been decided.');
+    await deps.asked?.(approvals, item.author_name, item.summary);
+    return (await withAttachments([(await one(db, item.id)) as SuggestionRow]))[0];
+  }
+
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
   /**
@@ -993,6 +1075,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const cited: Cited = {};
       const about = new Set<string>(input.personId === null ? [] : [input.personId]);
       let personName: string | null = null;
+      // until an administrator has confirmed who they are, a member (and their assistant) sends what is about themselves
+      // (a tag and a change to a page have looked at that already)
+      if (!isConfirmed(user) && !opts?.tag && !opts?.profile && input.personId !== user.personId) throw new SuggestionError(403, 'link_unconfirmed', OWN_PAGE_ONLY);
       if (input.personId !== null) {
         const snap = await tree.get();
         const i = snap.index.pos.get(input.personId);
@@ -1001,7 +1086,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // What a member sends about their own entry needs nobody's consent (the branch rule is about other
         // people researching them), as with the travellers of a journey and the people of a record below.
         // (a profile change is checked by core/profile-changes.ts, which knows who may change which page)
-        if (!opts?.tag && !opts?.profile && input.personId !== user.personId) {
+        if (!opts?.tag && !opts?.profile && !opts?.hand && input.personId !== user.personId) {
           // The consent list is read fresh: a branch closes the moment its consent is switched off.
           const scope = await research.scope(input.personId, { fresh: true });
           if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', BRANCH_CLOSED_MESSAGE);
@@ -1056,10 +1141,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const { record, hints } = checkedJourney(body.journey, snap);
         if (!record.people.length) throw new SuggestionError(400, 'invalid_journey', 'people: say who travelled (at least one person in the record).');
         // (whether research is allowed comes first, here and below: only then is it said what is there and whose it is)
-        await allOpen(user, snap, record.people.map((p) => p.id));
+        if (!isConfirmed(user) && record.people.some((p) => p.id !== user.personId)) throw new SuggestionError(403, 'link_unconfirmed', OWN_PAGE_ONLY);
+        if (!opts?.hand) await allOpen(user, snap, record.people.map((p) => p.id));
         // one that names a journey already there would replace it: those on it now are asked about too
         const there = record.id ? ((await replacedJourney(db, record.id)) ?? refuseRecord(404, 'unknown_record', 'There is no journey with that id. Leave `id` out to add a new one.')) : null;
-        await allOpen(user, snap, there?.people ?? [], true);
+        if (!opts?.hand) await allOpen(user, snap, there?.people ?? [], true);
         if (there && !there.people.some((p) => record.people.some((x) => x.id === p))) refuseRecord(400, 'invalid_journey', 'That is a journey of other people. Leave `id` out to add a new one.');
         for (const p of record.people) about.add(p.id);
         if (cites) {
@@ -1074,14 +1160,15 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const snap = await tree.get();
         const fact = checkedFact(body.fact, snap, await organizationIndex(db));
         if (!fact.people.length && fact.spec.type !== 'service-battle') throw new SuggestionError(400, 'invalid_fact', 'The record must be about a person in the tree.');
-        await allOpen(user, snap, fact.people);
+        if (!isConfirmed(user) && fact.people.some((p) => p !== user.personId)) throw new SuggestionError(403, 'link_unconfirmed', OWN_PAGE_ONLY);
+        if (!opts?.hand) await allOpen(user, snap, fact.people);
         // one that names a record already there would replace it: whose it is stays, and is asked about as well as who the new words name
         const named = fact.spec.key.length === 1 ? isPlainObject(body.fact) && body.fact.id !== undefined && body.fact.id !== null && body.fact.id !== '' : true;
         const there = named ? await replacedFact(db, fact) : null;
         const now = await peopleOfFact(db, fact);
         if (named && !there && fact.spec.key.length === 1) refuseRecord(404, 'unknown_record', NO_SUCH_RECORD);
         if (fact.spec.type === 'service-battle' && !now.of) refuseRecord(404, 'unknown_record', 'service: there is no such service record.');
-        await allOpen(user, snap, [...now.people, ...(there?.people ?? [])], true);
+        if (!opts?.hand) await allOpen(user, snap, [...now.people, ...(there?.people ?? [])], true);
         if (there?.of && there.of !== now.of) refuseRecord(400, 'invalid_fact', NOT_THEIRS);
         // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
         const kept = cleanJson(body.fact, 0) as Record<string, unknown>;
@@ -1135,7 +1222,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (batchId !== null) suggestion.setId = batchId;
       if (suggestion.proposed?.story) suggestion.newSources = newSourcesOf(suggestion.sources);
       if (attachments.length) suggestion.attachments = attachments;
-      const report: NonNullable<SuggestionRow['report']> = {};
+      const report: NonNullable<SuggestionRow['report']> = suggestion.via === 'mcp' && user.assistant ? { assistant: user.assistant } : {};
       if (opts?.action) {
         suggestion.actionId = opts.action.id;
         suggestion.actionTitle = report.actionTitle = opts.action.title;
@@ -1162,7 +1249,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         await q.execute(
           `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role, approvals, other_person_id, batch_id, batch_seq, decided_via)
            VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20, $21, $22, $23, $24, $25)`,
-          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : null, opts?.profile?.otherPersonId ?? null, batchId, seq, atOnce ? suggestion.via : null],
+          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : opts?.approvals?.length ? opts.approvals : null, opts?.profile?.otherPersonId ?? null, batchId, seq, atOnce ? suggestion.via : null],
         );
         if (attachments.length && uploads) await uploads.attach(q, user, attachments, suggestion.id);
         // a change applied at once: the record changes in this same transaction, and the suggestion keeps what it did
@@ -1173,13 +1260,37 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         }
       });
       deps.log?.('suggestion_created', { id: suggestion.id, kind: suggestion.kind, via: suggestion.via, attachments: attachments.length, action: !!opts?.action });
+      // an assistant that its member lets make changes: what stands as it is, is published as the member's own hand would publish it
+      if (suggestion.via === 'mcp' && user.assistantChanges === true && deps.memberChanges !== 'approve-first' && (suggestion.proposed?.journey || suggestion.proposed?.fact || suggestion.proposed?.story)) {
+        try {
+          return { ...(await this.decide(user, suggestion.id, { decision: 'approve' }, { via: 'mcp', as: 'hand', quiet: true })), ...(warnings.length ? { warnings } : {}) };
+        } catch (e) {
+          // (what the record does not take as it is waits, to be looked at)
+          if (!(e instanceof SuggestionError)) throw e;
+          deps.log?.('assistant_change_held', { kind: suggestion.kind, code: e.code });
+        }
+      }
       if (warnings.length) suggestion.warnings = warnings;
       return suggestion;
     },
 
+    async send(user, body) {
+      const kind = isPlainObject(body) ? body.kind : null;
+      const published = isPlainObject(body) && ((kind === 'journey' && isPlainObject(body.journey)) || (kind === 'fact' && isPlainObject(body.fact)) || (kind === 'story' && isPlainObject(body.story)));
+      if (!published || user.isAdmin || user.assistant !== undefined || deps.memberChanges === 'approve-first') return this.create(user, body, { via: 'web' });
+      if (!(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, now()))) throw new SuggestionError(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
+      const made = await this.create(user, body, { via: 'web', hand: true });
+      try {
+        return await this.decide(user, made.id, { decision: 'approve' }, { as: 'hand', quiet: true });
+      } catch (e) {
+        await this.withdraw(user, made.id);
+        throw e;
+      }
+    },
+
     async listMine(user) {
       // a change someone applied to a page at once themselves is not something sent for a decision: it is not listed
-      const rows = await shownChanges(db, await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL AND (kind <> 'profile' OR status <> 'approved' OR decided_by IS NULL OR decided_by <> author_id) ORDER BY created_at DESC, id DESC LIMIT 200", [user.sub]));
+      const rows = await shownChanges(db, await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL AND NOT (kind = 'profile' AND status = 'approved' AND decided_by IS NOT NULL AND decided_by = author_id AND coalesce(decided_via, via) = via) ORDER BY created_at DESC, id DESC LIMIT 200", [user.sub]));
       return (await withProfile(rows, await withAttachments(rows), user.sub)).map(ownerView);
     },
 
@@ -1257,7 +1368,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
 
     async decide(admin, id, body, opts) {
       const via = opts?.via ?? 'web';
-      if (via === 'mcp' && admin.assistantAdmin !== true) throw new SuggestionError(403, 'forbidden', 'Only an assistant that an administrator has let act as one may decide.');
+      const as = opts?.as;
+      if (as && isPlainObject(body)) body = Object.fromEntries(['decision', 'note', ...(as === 'subject' ? [] : ['acceptCurrent', 'allowDuplicate', 'existingPersonId'])].filter((k) => k in (body as object)).map((k) => [k, (body as Record<string, unknown>)[k]]));
+      if (as === 'hand' && via === 'mcp' && admin.assistantChanges !== true) throw new SuggestionError(403, 'forbidden', 'Only an assistant whose family member lets it make changes may do that.');
+      if (via === 'mcp' && !as && admin.assistantAdmin !== true) throw new SuggestionError(403, 'forbidden', 'Only an assistant that an administrator has let act as one may decide.');
       const input = validateDecisionInput(body);
       if (!isId(id)) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       const sent = await one(db, id);
@@ -1265,19 +1379,27 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const hidden = (): never => {
         throw via === 'mcp' ? new SuggestionError(404, 'not_found', 'That suggestion does not exist.') : new SuggestionError(409, 'hidden', 'This is hidden. Show it again first (Admin, “Hidden”), then decide it.');
       };
-      if (!sent) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      if (!sent || ((as === 'own' || as === 'hand') && (sent.author_id !== admin.sub || (as === 'own' && sent.via !== 'mcp') || sent.hidden_at !== null))) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       if (sent.hidden_at !== null) hidden();
       // a draft for a story that has moved since is for the story where it is now
       const item = (await followStoryMoves(db, [sent]))[0]!;
       if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
-      if (via === 'mcp' && !ownPiece(admin, item)) throw new SuggestionError(403, 'sent_by_others', OF_OTHERS);
-      if (via === 'mcp' && input.decision === 'approve') {
+      if (via === 'mcp' && !as && !ownPiece(admin, item)) throw new SuggestionError(403, 'sent_by_others', OF_OTHERS);
+      if (via === 'mcp' && !as && input.decision === 'approve') {
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
         // (what keeping it would take out of the rows as they are is looked at once it is planned, `refuseTaking`)
         const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && !Object.values(p.fields).every(there));
         if (patched || needsPerson(item) || (await replacedBy(db, item)) !== null || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
           throw new SuggestionError(403, 'needs_person', TAKES_OUT);
         }
+      }
+
+      const role = !as ? 'admin' : as === 'subject' ? 'subject' : item.person_id !== null && item.person_id === admin.personId ? 'self' : 'member';
+      let untagged: { mediaId: string; personId: string }[] = [];
+      if ((as === 'own' || as === 'hand') && input.decision === 'approve') {
+        const asks = await ownKeep(admin, item);
+        if (Array.isArray(asks)) untagged = asks;
+        else return asks;
       }
 
       let ops: PatchOp[] | null = null;
@@ -1426,9 +1548,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, decided_via = $7, updated_at = $3 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null, via]);
           if (!locked && ((await one(q, id))?.hidden_at ?? null) !== null) hidden();
           if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
-          if (item.kind === 'profile') await q.execute("UPDATE fh.suggestion SET decided_role = 'admin' WHERE id = $1", [id]);
+          if (item.kind === 'profile' || as) await q.execute('UPDATE fh.suggestion SET decided_role = $2 WHERE id = $1', [id, role]);
+          for (const u of untagged) await q.execute('DELETE FROM fh.media_person WHERE media_id = $1 AND person_id = $2', [u.mediaId, u.personId]);
           // who turned it down, and why if they said, go to the audit trail with the decision
-          if (item.kind === 'profile' && status === 'rejected') await writeAudit(q, nowMs, admin, { action: 'profile-change-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { role: 'admin' } });
+          if (item.kind === 'profile' && status === 'rejected' && !as) await writeAudit(q, nowMs, admin, { action: 'profile-change-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { role: 'admin' } });
           if (profileChange && profileSnap && (item.person_id || alone)) {
             const plan = new Plan();
             const applied = await planProfileChange(q, plan, profileSnap, profileChange, {
@@ -1439,14 +1562,16 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               authorName: (profileAuthor && briefById(profileSnap, profileAuthor)?.name) || item.author_name,
               at: decidedAt,
               suggestionId: id,
-              byAdmin: true,
+              byAdmin: !as,
               sourceOptional: false,
               inSet: item.batch_id !== null,
               acceptCurrent: input.acceptCurrent === true,
+              ...(as ? { unsaid: true as const } : {}),
             });
-            plan.reasonForAll(`Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub})${via === 'mcp' ? ' through an assistant' : ''}.`);
-            if (via === 'mcp') await refuseTaking(q, plan);
-            await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
+            const unsaid = as && profileChange.op.op.startsWith('connection-') ? await hiddenInTheWay(q, profileSnap, item.person_id ?? '', profileChange.op as ConnectionOp) : [];
+            plan.reasonForAll(as === 'own' ? `Sent through an assistant of account ${item.author_id}, who kept it themselves.${unsaid.length ? ` ${unsaid.join(' ')}` : ''}` : `Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub})${via === 'mcp' ? ' through an assistant' : ''}.`);
+            if (via === 'mcp' && !as) await refuseTaking(q, plan);
+            await plan.applyIn(q, { actor: madeBy(admin, item), nowMs });
             await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown } }]);
           }
           // a turned-down picture tag: who, when and why go to the audit trail (the change log), with the decision
@@ -1470,7 +1595,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 if (sent.quote) source.quote = sent.quote;
                 plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n, ...(sent.read ? { read_as: READ_AS_STORED[sent.read] } : {}), ...(sent.told ? { access: 'private' } : {}) });
                 plan.log({ table: 'source', rowId: sourceIdOf(source.n), action: 'create', before: null, after: source, suggestionId: id });
-                await planCopyNote(q, plan, source, { accountId: item.author_id, at: decidedAt, byAdmin: true, suggestionId: id });
+                await planCopyNote(q, plan, source, { accountId: item.author_id, at: decidedAt, byAdmin: !as, suggestionId: id });
                 cited.push(source.n);
               }
               if (journey) for (const n of cited) if (!journey.record.src.includes(n)) journey.record.src.push(n);
@@ -1517,8 +1642,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               // the suggestion keeps who the tag went to: the person made, or the one linked instead
               if (naming) await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), outcome: { personId: made.personId, created: made.created, ...(made.attached !== undefined ? { attached: made.attached } : {}) } }]);
             }
-            if (via === 'mcp') await refuseTaking(q, plan);
-            await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
+            if (via === 'mcp' && !as) await refuseTaking(q, plan);
+            await plan.applyIn(q, { actor: madeBy(admin, item), nowMs });
           }
           if (!changes) return;
           // the patch becomes row changes, here, in the same transaction
@@ -1533,8 +1658,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             await planCopyNote(q, plan, s, { accountId: admin.sub, at: decidedAt, byAdmin: true, via });
           }
           await planPeople(q, plan, result.people, { suggestionId: id, siteEdit: { by: admin.sub, at: decidedAt } });
-          if (via === 'mcp') await refuseTaking(q, plan);
-          await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
+          if (via === 'mcp' && !as) await refuseTaking(q, plan);
+          await plan.applyIn(q, { actor: madeBy(admin, item), nowMs });
         });
       } catch (e) {
         if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
@@ -1546,6 +1671,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         throw e;
       }
       if (patch || draft || tag || journey || fact || profileChange) tree.invalidate();
+      if (untagged.length) await deps.askInPicture?.(admin, untagged);
       const decided = await this.get(id);
       if (uploads && decided?.attachments?.length) await uploads.decided(decided.attachments, id, status);
       // An approved record's scans become files of the source it cites. Not in the approval's transaction: the
@@ -1580,12 +1706,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // the member is told, by email, that their picture tag was turned down and why (never for an approval)
       if (asked && status === 'rejected' && deps.tagDeclined) {
         try {
-          await deps.tagDeclined(item.author_id, { mediaId: asked.mediaId, reason: input.note ?? '', by: { role: 'admin', via } });
+          await deps.tagDeclined(item.author_id, { mediaId: asked.mediaId, reason: input.note ?? '', by: { role: as ? 'member' : 'admin', via } });
         } catch (e) {
           deps.log?.('tag_declined_notice_failed', { id, reason: e instanceof Error ? e.name : 'unknown' });
         }
       }
-      deps.log?.('suggestion_decided', { id, status, via, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey, ...(filed ? { filed, source: scanSource } : {}) });
+      deps.log?.('suggestion_decided', { id, status, via, role, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey, ...(filed ? { filed, source: scanSource } : {}) });
       return decided ?? toSuggestion({ ...item, status }, []);
     },
 

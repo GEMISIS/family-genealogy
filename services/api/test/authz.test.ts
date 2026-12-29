@@ -13,7 +13,7 @@ const change = (c: Client, person: string, op: Record<string, unknown>, extra: R
 const fields = (f: Record<string, unknown>, was: Record<string, unknown>) => ({ op: 'fields', fields: f, was });
 
 async function world(o: Parameters<typeof makeApp>[0] = {}) {
-  const t = makeApp({ extras: true, ...o });
+  const t = makeApp({ extras: true, memberChanges: 'approve-first', ...o });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
@@ -124,11 +124,11 @@ describe('My story, once the family sees an entry', () => {
     expect((await logOf(t, spell)).map((l) => l.action)).toEqual(['create', 'update', 'update', 'delete']);
   });
 
-  it('has an account an administrator has not confirmed wait for everything, whatever the mode', async () => {
-    const { t, admin, lee } = await world({ selfContributions: 'publish-then-review' });
+  it('approve-first: has an account an administrator has not confirmed wait for everything', async () => {
+    const { t, admin, lee } = await world();
     const old = (await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event;
     const picture = (await lee.post('/api/me/story/pictures', { uploadId: await uploadFile(t, lee), caption: 'Me' })).body.picture;
-    expect([old.review, picture.review]).toEqual(['approved', 'pending']);
+    expect([old.review, picture.review]).toEqual(['pending', 'pending']);
     const [c] = (await admin.get('/api/admin/contributions')).body.contributions;
     await admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: [old.id], pictures: [picture.id] });
     await unconfirm(t, lee);
@@ -141,10 +141,26 @@ describe('My story, once the family sees an entry', () => {
     expect((await admin.get(`/api/media/${picture.id}`)).body.media.caption).toBe('Me');
   });
 
-  it.each(['approve-first', 'publish-then-review'] as const)('%s: a member’s picture waits for an administrator, changed while it waits too, and an event as the mode says', async (selfContributions) => {
-    const { t, admin, bea, lee } = await world({ selfContributions });
+  it('at once: what a member adds of themselves is on their page, with nobody to wait for, an account nobody has confirmed as well', async () => {
+    const { t, admin, bea, lee } = await world({ memberChanges: 'at-once' });
+    await unconfirm(t, bea);
     const event = (await bea.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event;
-    expect(event.review).toBe(selfContributions === 'approve-first' ? 'pending' : 'approved');
+    const { picture } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), profile: true })).body;
+    expect([event.review, picture.review, picture.status]).toEqual(['approved', 'approved', 'approved']);
+    expect((await bea.patch(`/api/me/story/pictures/${picture.id}`, { caption: 'On the quay', crop: { x: 0, y: 0, size: 20 } })).body).toMatchObject({ waiting: false, picture: { caption: 'On the quay' } });
+    expect((await lee.get(`/api/media/${picture.id}`)).body.media.caption).toBe('On the quay');
+    expect((await lee.get('/api/people/bea')).body.person.photo).toBeTruthy();
+    expect(JSON.stringify((await lee.get('/api/people/bea/life')).body)).toContain('Learned to sail');
+    expect((await admin.get('/api/admin/contributions')).body.contributions).toEqual([]);
+    expect((await admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type === 'contribution')).toEqual([]);
+    // nobody else can be named while nobody has said who they are
+    expect((await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), people: ['kit'] })).body.error).toBe('link_unconfirmed');
+  });
+
+  it('approve-first: a member’s picture waits for an administrator, changed while it waits too', async () => {
+    const { t, admin, bea, lee } = await world();
+    const event = (await bea.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event;
+    expect(event.review).toBe('pending');
     const { picture } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), people: ['kit'], profile: true })).body;
     expect(picture).toMatchObject({ review: 'pending', status: 'pending', people: ['bea', 'kit'] });
     const again = (await bea.patch(`/api/me/story/pictures/${picture.id}`, { caption: 'On the quay' })).body.picture;

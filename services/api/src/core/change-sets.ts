@@ -12,8 +12,11 @@ import { followStoryMoves } from '../db/story-moves';
 import { selectIn } from '../db/sync';
 import type { Db, Row } from '../db/types';
 import { recordSaysDied } from './deaths';
-import type { DecidedRow, DecisionOutcome, ProfileChangeItem, ProfileEditService, SetTargetKind } from './profile-changes';
-import { ProfileError, decideInOrder, describeProfileChanges, inSentOrder, pagesOf, checkReading, readDecisions, readingOf, stateOf } from './profile-changes';
+import type { MemberChanges } from './hand';
+import { shownChanges } from './hidden-changes';
+import { candidatesFor, linkedPeople } from './tag-people';
+import type { DecidedRow, DecisionOutcome, ProfileChangeItem, ProfileOp, ProfileEditService, SetTargetKind } from './profile-changes';
+import { ProfileError, decideInOrder, describeProfileChanges, inSentOrder, newPersonIn, pagesOf, checkReading, readDecisions, readingOf, stateOf } from './profile-changes';
 import { iso } from './profile';
 import { isRemoval } from './removals';
 import type { PersonBrief, Snapshot, TreeService } from './snapshot';
@@ -72,11 +75,20 @@ export interface OtherItem {
 export type ReviewItem = (ProfileChangeItem & { kind: 'profile' }) | OtherItem;
 
 export interface ReviewService {
+  /** A member's own assistants' work that waits for a decision, newest first: the sets, and what they sent on its own. */
+  ofAssistants(user: SessionUser): Promise<ReviewSet[]>;
+  /**
+   * Decisions of a member on the site (`readDecisions`): what waits for their own answer (core/profile-changes.ts
+   * `answerMany`), and what their own assistants sent, which they keep or decline as an administrator would. What they
+   * keep is their own change from then on; `waiting`: it goes on to somebody with an account, whose picture it is.
+   */
+  answer(user: SessionUser, body: unknown): Promise<DecisionOutcome[]>;
   /** Administrator (the caller checks): newest first. `waiting`: anything still to decide, pseudo-sets included; `done`: the last 100 sets with nothing left to decide. `forAssistantOf`: with `own`, for that administrator's assistant. */
   list(state: 'waiting' | 'done', opts?: { forAssistantOf?: SessionUser }): Promise<ReviewSet[]>;
   /**
    * One set and its pieces, in the order the page shows things. An administrator sees all of it (`asAdmin`: an
-   * administrator's assistant says it asks as one); a member only the pieces that wait for their own answer.
+   * administrator's assistant says it asks as one); a member only the pieces that wait for their own answer, or that
+   * an assistant of theirs sent and are still to be decided.
    * Null: no such set, or nothing in it for them. `reading`, of a set: the mark of exactly these pieces, which
    * deciding `rest` of them asks for.
    */
@@ -126,7 +138,7 @@ const viaOf = (v: unknown): 'web' | 'mcp' => (v === 'mcp' ? 'mcp' : 'web');
 const urlOf = (kind: ReviewSet['target']['kind'], id: string | null): string | null =>
   id === null ? null : kind === 'person' ? `/people/${encodeURIComponent(id)}` : kind === 'journey' ? `/journeys/${encodeURIComponent(id)}` : kind === 'story' ? `/stories/${encodeURIComponent(id)}` : null;
 
-export function createReviewService(deps: { db: Db; tree: TreeService; suggestions: SuggestionService; profileEdits: ProfileEditService; log?: (event: string, fields?: Record<string, unknown>) => void }): ReviewService {
+export function createReviewService(deps: { memberChanges?: MemberChanges; db: Db; tree: TreeService; suggestions: SuggestionService; profileEdits: ProfileEditService; log?: (event: string, fields?: Record<string, unknown>) => void }): ReviewService {
   const { db, tree, suggestions, profileEdits } = deps;
 
   const personsOf = async (accounts: unknown[]): Promise<Map<string, string>> => {
@@ -179,8 +191,12 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
     return [{ ref: `one:${String(r.id)}`, target: { kind, id: id || null, name: about && typeof about.title === 'string' ? about.title : null, url: there ? urlOf(kind, id) : null } }];
   }
 
-  async function singles(snap: Snapshot): Promise<{ set: ReviewSet; rows: Row[] }[]> {
-    const rows = await followStoryMoves(db, await db.query<Row>("SELECT * FROM fh.suggestion WHERE status = 'pending' AND batch_id IS NULL AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 2000"));
+  const FROM_ASSISTANTS = "author_id = $1 AND via = 'mcp' AND status = 'pending' AND hidden_at IS NULL";
+  /** What the member's own assistants sent and nobody has decided, without what names somebody hidden since (nothing, where an administrator approves first). */
+  const theirs = async (user: SessionUser, more = '', params: unknown[] = []): Promise<Row[]> => (deps.memberChanges === 'approve-first' ? [] : shownChanges(db, await db.query<Row>(`SELECT * FROM fh.suggestion WHERE ${FROM_ASSISTANTS} ${more} ORDER BY created_at DESC, id DESC LIMIT 500`, [user.sub, ...params])));
+
+  async function singles(snap: Snapshot, of?: readonly Row[]): Promise<{ set: ReviewSet; rows: Row[] }[]> {
+    const rows = await followStoryMoves(db, of ? [...of] : await db.query<Row>("SELECT * FROM fh.suggestion WHERE status = 'pending' AND batch_id IS NULL AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 2000"));
     const persons = await personsOf(rows.map((r) => r.author_id));
     const out = new Map<string, { set: ReviewSet; rows: Row[] }>();
     for (const r of rows) {
@@ -200,9 +216,14 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
     return [...out.values()];
   }
 
-  async function itemsOf(user: SessionUser, snap: Snapshot, given: readonly Row[], admin: boolean): Promise<ReviewItem[]> {
+  /** `own`: what the reader's own assistant sent, for them to keep: with whom someone new may be, as an administrator is shown. */
+  async function itemsOf(user: SessionUser, snap: Snapshot, given: readonly Row[], admin: boolean, own = false): Promise<ReviewItem[]> {
     const rows = inSentOrder(await followStoryMoves(db, [...given]));
     const described = new Map((await describeProfileChanges(db, snap, rows, user.sub, { admin, candidates: admin })).map((i) => [i.id, i]));
+    if (own) for (const r of rows) {
+      const change = isPlainObject(r.proposed) && isPlainObject(r.proposed.change) && isPlainObject(r.proposed.change.op) ? newPersonIn(r.proposed.change.op as unknown as ProfileOp) : null, item = described.get(String(r.id));
+      if (change && item) item.candidates = candidatesFor(snap, change, await linkedPeople(db)).candidates;
+    }
     const persons = await personsOf(rows.map((r) => r.author_id));
     // a record or a journey that names one already there: that one as it is, which keeping it would write over
     const replaced = new Map<string, Record<string, unknown> | null>();
@@ -225,6 +246,34 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
   const headerOf = async (id: string): Promise<Row | undefined> => (isId(id) ? (await db.query<Row>('SELECT * FROM fh.change_set WHERE id = $1', [id]))[0] : undefined);
 
   return {
+    async ofAssistants(user) {
+      const snap = await tree.get();
+      const rows = await theirs(user);
+      const open = [...new Set(rows.flatMap((r) => (typeof r.batch_id === 'string' ? [r.batch_id] : [])))];
+      const sets = open.length ? await describe(snap, await selectIn<Row>(db, 'SELECT * FROM fh.change_set', 'id', open)) : [];
+      const alone = await singles(snap, rows.filter((r) => typeof r.batch_id !== 'string'));
+      return [...sets.map((s) => ({ ...s, counts: { ...s.counts, waiting: rows.filter((r) => r.batch_id === s.id).length } })), ...alone.map((s) => s.set)].sort((a, b) => b.created.localeCompare(a.created) || b.ref.localeCompare(a.ref));
+    },
+
+    async answer(user, body) {
+      const { list, rest } = readDecisions(body);
+      const ids = [...new Set(list.map((d) => d.id).filter(isId))];
+      const own = new Set((ids.length ? await selectIn<Row>(db, 'SELECT id, author_id, via FROM fh.suggestion', 'id', ids) : []).filter((r) => r.via === 'mcp' && r.author_id === user.sub).map((r) => String(r.id)));
+      if (!own.size) return profileEdits.answerMany(user, body);
+      const others = list.filter((d) => !own.has(d.id));
+      const results = await decideInOrder(db, list.filter((d) => own.has(d.id)), async ({ id, raw }) => {
+            const decision = raw.decision === 'keep' || raw.decision === 'approve' ? 'approve' : raw.decision === 'decline' || raw.decision === 'reject' ? 'reject' : null;
+            if (!decision) return { id, outcome: 'refused', code: 'invalid_decision', message: 'decision must be "keep" or "decline".' };
+            const done = await suggestions.decide(user, id, { ...raw, decision }, { as: 'own', quiet: true });
+            return { id, outcome: done.status === 'approved' ? 'applied' : done.status === 'rejected' ? 'declined' : 'waiting' };
+          });
+      const answered = others.length || rest ? await profileEdits.answerMany(user, { ...(others.length ? { decisions: others.map((d) => d.raw) } : {}), ...(rest ? { rest: (body as Record<string, unknown>).rest } : {}) }) : [];
+      deps.log?.('own_assistant_decided', { applied: results.filter((r) => r.outcome === 'applied').length, declined: results.filter((r) => r.outcome === 'declined').length, others: results.filter((r) => r.outcome !== 'applied' && r.outcome !== 'declined').length });
+      // (in the order they were asked, then what else of a set was answered)
+      const [mine, rested] = [[...results], [...answered]];
+      return [...list.map((d) => (own.has(d.id) ? mine : rested).shift() as DecisionOutcome), ...rested];
+    },
+
     async list(state, opts) {
       const helped = opts?.forAssistantOf;
       const snap = await tree.get();
@@ -245,12 +294,18 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
         const found = (await singles(snap)).find((s) => s.set.ref === ref);
         return found ? { set: found.set, items: await itemsOf(user, snap, found.rows, true) } : null;
       }
+      if (!admin && ref.includes(':')) {
+        const found = (await singles(snap, await theirs(user, 'AND batch_id IS NULL'))).find((s) => s.set.ref === ref);
+        return found ? { set: found.set, items: await itemsOf(user, snap, found.rows, false, true) } : null;
+      }
       const header = await headerOf(ref);
       if (!header) return null;
       const [set] = await describe(snap, [header]);
       if (!set) return null;
       const rows = await db.query<Row>('SELECT * FROM fh.suggestion WHERE batch_id = $1 AND hidden_at IS NULL', [ref]);
       if (admin) return { set, items: await itemsOf(user, snap, rows, true), reading: readingOf(rows.map((r) => String(r.id))) };
+      const sent = await theirs(user, 'AND batch_id = $2', [ref]);
+      if (sent.length) return { set: { ...set, counts: count(sent) }, items: await itemsOf(user, snap, sent, false, true), reading: readingOf(sent.map((r) => String(r.id))) };
       const mine = (await profileEdits.waitingFor(user)).filter((r) => r.batch_id === ref);
       if (!mine.length) return null;
       // what is not theirs to answer is not theirs to know of: how much more there is, nor (in the set's own words) that someone is said to have died

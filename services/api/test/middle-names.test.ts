@@ -23,7 +23,7 @@ const rebuilt = (changes: Changes) => {
 
 /** The app over a family whose records are changed. Pip's father is an Alder, so "Alder" inside her name is derived; Ivy's surname at birth is recorded by a change. */
 async function world(changes: Changes = {}) {
-  const t = makeApp({ raw: rebuilt(changes) });
+  const t = makeApp({ raw: rebuilt(changes), memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const page = async (id: string, c: Client = admin) => (await c.get(`/api/people/${id}/profile`)).body;
   const change = async (id: string, fields: Record<string, unknown>, c: Client = admin, extra: Record<string, unknown> = {}) => {
@@ -235,7 +235,7 @@ describe('nothing shifts for the people there are', () => {
     }
     const report = await importWorkspace(db, raw, { nowMs: Date.now() });
     expect([report.people.created, report.people.updated, report.namePartsFilled]).toEqual([0, 0, 0]);
-    const t = makeApp({ raw });
+    const t = makeApp({ raw, memberChanges: 'approve-first' });
     const people = (await t.app.deps.tree.get()).index.people;
     const said = new Map(raw.people.map((p) => [p.id, p.name]));
     for (const p of people) {

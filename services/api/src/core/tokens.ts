@@ -12,6 +12,9 @@
  * that lags: switching the right off has to hold at once, also while the app is renewing its access. When the
  * administrator role is taken away the account's rights are all removed (`clearAdminRights`), so none of them is
  * back by itself should the role return.
+ * A second right is kept the same way, under `TOKENCHANGES#<sub>`: "May make changes without review". Any member may give
+ * it to a connection of their own. It lets that assistant do what the member's own hand may do on the site, and no more
+ * (core/hand.ts); it is not the administrator's to have or lose, so a change of role leaves it alone.
  *
  * Ending access works the same way. Before any token is looked for, a marker is written: `GRANTREVOKED#<sub>#<grantId>`
  * for one authorization, `TOKENSREVOKED#<sub>` with the time for everything an account holds. Every use of a token
@@ -81,17 +84,22 @@ interface RevokedItem extends KVItem {
 
 const grantRevokedKey = (sub: string, grantId: string) => `GRANTREVOKED#${sub}#${grantId}`;
 const allRevokedKey = (sub: string) => `TOKENSREVOKED#${sub}`;
-const adminRightKey = (sub: string) => `TOKENADMIN#${sub}`;
+/** What a connection may be given, each a record of its own: to act as the administrator its holder is, or to make changes as its holder's own hand does. */
+export type Right = 'admin' | 'changes';
+const RIGHTS: readonly Right[] = ['admin', 'changes'];
+const rightKey = (right: Right, sub: string) => `${right === 'admin' ? 'TOKENADMIN' : 'TOKENCHANGES'}#${sub}`;
 
 /** One of an account's connections: an OAuth authorization by its grant id, or a personal token by its public id. */
 export type ConnectionRef = { grant: string } | { token: string };
-const adminRightSk = (ref: ConnectionRef) => ('grant' in ref ? `grant#${ref.grant}` : `pat#${ref.token}`);
+const rightSk = (ref: ConnectionRef) => ('grant' in ref ? `grant#${ref.grant}` : `pat#${ref.token}`);
 
 export interface PersonalToken {
   id: string;
   label: string;
   /** Whether it was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
+  /** Whether it may make changes without review, as its holder does by hand. */
+  changes: boolean;
   created: string;
   lastUsed: string | null;
   expires: string;
@@ -145,6 +153,8 @@ export interface OAuthGrantInfo {
   expires: string;
   /** Whether it was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
+  /** Whether it may make changes without review, as its holder does by hand. */
+  changes: boolean;
 }
 
 /** What a stored token says about itself (no user lookup). */
@@ -189,10 +199,10 @@ export interface TokenService {
   /** Ends every token and authorization of an account (personal and OAuth), a code not yet exchanged included. Returns how many tokens were removed. */
   revokeAllForUser(sub: string): Promise<number>;
   /**
-   * Gives one of the account's connections the administrator right, or takes it away. `was` is what it was;
+   * Gives one of the account's connections a right, or takes it away. `was` is what it was;
    * null when the account has no such connection. Taking it away holds from the connection's next request.
    */
-  setAdminRight(sub: string, ref: ConnectionRef, on: boolean): Promise<{ was: boolean } | null>;
+  setRight(sub: string, ref: ConnectionRef, right: Right, on: boolean): Promise<{ was: boolean } | null>;
   /** Takes the administrator right from every connection of an account: the role was taken away. The connections stay. */
   clearAdminRights(sub: string): Promise<void>;
 
@@ -239,6 +249,8 @@ export class GrantEndedError extends Error {
 }
 
 export interface TokenServiceDeps {
+  /** False where members' changes wait (`memberChanges: 'approve-first'`): the right to make changes without review does nothing then. */
+  changesHold?: boolean;
   kv: KV;
   now: () => number;
   /** Loads the account behind a `sub`; null when it is missing, unconfirmed or disabled. `fresh`: its row is read again, whatever is cached. */
@@ -289,15 +301,23 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     return one !== null || (all !== null && given <= all.at);
   }
 
-  /** The connections of an account that have the administrator right, as `adminRightSk` names them. */
-  const adminRights = async (sub: string): Promise<Set<string>> => new Set((await kv.query(adminRightKey(sub), { limit: 1000 })).map((i) => i.sk));
+  /** The connections of an account that have a right, as `rightSk` names them. */
+  const rightsOf = async (right: Right, sub: string): Promise<Set<string>> => new Set((await kv.query(rightKey(right, sub), { limit: 1000 })).map((i) => i.sk));
+  const rightsHeld = async (sub: string): Promise<(ref: ConnectionRef) => { admin: boolean; changes: boolean }> => {
+    const [admin, changes] = await Promise.all([rightsOf('admin', sub), rightsOf('changes', sub)]);
+    return (ref) => ({ admin: admin.has(rightSk(ref)), changes: changes.has(rightSk(ref)) });
+  };
 
-  async function clearRights(sub: string): Promise<void> {
-    for (const i of await kv.query(adminRightKey(sub), { limit: 1000 })) await kv.delete(i.pk, i.sk);
+  async function clearRights(right: Right, sub: string): Promise<void> {
+    for (const i of await kv.query(rightKey(right, sub), { limit: 1000 })) await kv.delete(i.pk, i.sk);
   }
+  /** A connection that has ended has no rights left behind. */
+  const dropRights = async (sub: string, ref: ConnectionRef): Promise<void> => {
+    await Promise.all(RIGHTS.map((r) => kv.delete(rightKey(r, sub), rightSk(ref))));
+  };
 
-  async function giveAdminRight(sub: string, ref: ConnectionRef, expiresAt: number): Promise<void> {
-    await kv.put({ pk: adminRightKey(sub), sk: adminRightSk(ref), type: 'token-admin', given: new Date(now()).toISOString(), ttl: expiresAt });
+  async function giveRight(sub: string, ref: ConnectionRef, right: Right, expiresAt: number): Promise<void> {
+    await kv.put({ pk: rightKey(right, sub), sk: rightSk(ref), type: `token-${right}`, given: new Date(now()).toISOString(), ttl: expiresAt });
   }
 
   async function lookup(token: string): Promise<TokenItem | null> {
@@ -310,7 +330,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
   async function revokeGrant(sub: string, grantId: string): Promise<number> {
     // the marker first: from here on nothing of this authorization works, whatever the index below shows
     await kv.put({ pk: grantRevokedKey(sub, grantId), sk: 'META', type: 'grant-revoked', ttl: nowSec() + REFRESH_TOKEN_TTL + MARKER_SPARE });
-    await kv.delete(adminRightKey(sub), adminRightSk({ grant: grantId }));
+    await dropRights(sub, { grant: grantId });
     const items = (await ofUser(sub)).filter((i) => i.grantId === grantId);
     await Promise.all(items.map((i) => kv.delete(i.pk, i.sk)));
     return items.length;
@@ -332,12 +352,12 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     if (grant.redirectUri) common.redirectUri = grant.redirectUri;
     // The refresh token outlives every access token of the authorization, so "last used" is kept on it:
     // the access token names it (`pair`), and a rotation carries the time to the next one.
-    if (grant.admin) await giveAdminRight(grant.sub, { grant: grantId }, nowSec() + REFRESH_TOKEN_TTL);
+    if (grant.admin) await giveRight(grant.sub, { grant: grantId }, 'admin', nowSec() + REFRESH_TOKEN_TTL);
     const kept = await store(refresh, { kind: 'refresh', ...common, ...(grant.lastUsed ? { lastUsed: grant.lastUsed } : {}) }, REFRESH_TOKEN_TTL);
     const short = await store(access, { kind: 'access', ...common, pair: kept.pk }, ACCESS_TOKEN_TTL);
     // ended between the first step of this and now: the revocation may not have seen the pair just stored
     if (await ended(grant.sub, grantId, common.grantCreated)) {
-      await Promise.all([kv.delete(kept.pk, kept.sk), kv.delete(short.pk, short.sk), kv.delete(adminRightKey(grant.sub), adminRightSk({ grant: grantId }))]);
+      await Promise.all([kv.delete(kept.pk, kept.sk), kv.delete(short.pk, short.sk), dropRights(grant.sub, { grant: grantId })]);
       throw new GrantEndedError();
     }
     const out: OAuthTokenResponse = { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TOKEN_TTL, refresh_token: refresh };
@@ -345,10 +365,10 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     return out;
   }
 
-  const toPersonal = (i: TokenItem, admin: boolean): PersonalToken => ({
+  const toPersonal = (i: TokenItem, rights: { admin: boolean; changes: boolean }): PersonalToken => ({
     id: i.id,
     label: i.label ?? '',
-    admin,
+    ...rights,
     created: i.created,
     lastUsed: i.lastUsed ?? null,
     expires: iso(i.expiresAt),
@@ -362,56 +382,56 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       if (existing.length >= MAX_PERSONAL_TOKENS) throw new TokenLimitError();
       const token = newToken(PERSONAL_TOKEN_PREFIX);
       const item = await store(token, { kind: 'pat', sub, label: text || 'Personal token' }, PERSONAL_TOKEN_TTL);
-      if (opts?.admin) await giveAdminRight(sub, { token: item.id }, item.expiresAt);
+      if (opts?.admin) await giveRight(sub, { token: item.id }, 'admin', item.expiresAt);
       // As in `issue`: the revocation may not have seen what was just stored. The token's own time is not enough here:
       // a session looked up before it was ended can stamp its token after the marker. (Whatever ends the sessions
       // marks them before it marks the tokens, so one of the two questions finds it.)
       if ((await ended(sub, undefined, item.created)) || (await opts?.sessionEnded?.())) {
-        await Promise.all([kv.delete(item.pk, item.sk), kv.delete(adminRightKey(sub), adminRightSk({ token: item.id }))]);
+        await Promise.all([kv.delete(item.pk, item.sk), dropRights(sub, { token: item.id })]);
         throw new GrantEndedError();
       }
-      return { ...toPersonal(item, opts?.admin === true), token };
+      return { ...toPersonal(item, { admin: opts?.admin === true, changes: false }), token };
     },
 
     async listPersonalTokens(sub) {
-      const [items, rights] = await Promise.all([ofUser(sub), adminRights(sub)]);
+      const [items, held] = await Promise.all([ofUser(sub), rightsHeld(sub)]);
       return items
         .filter((i) => i.kind === 'pat')
         .sort((a, b) => (a.created < b.created ? 1 : -1))
-        .map((i) => toPersonal(i, rights.has(adminRightSk({ token: i.id }))));
+        .map((i) => toPersonal(i, held({ token: i.id })));
     },
 
     async revokeToken(sub, id) {
       if (!isId(id)) return false;
       const item = (await ofUser(sub)).find((i) => i.id === id);
       if (!item) return false;
-      await Promise.all([kv.delete(item.pk, item.sk), kv.delete(adminRightKey(sub), adminRightSk({ token: id }))]);
+      await Promise.all([kv.delete(item.pk, item.sk), dropRights(sub, { token: id })]);
       return true;
     },
 
     async revokeAllForUser(sub) {
       // the marker first, as for one authorization; a personal token is what lasts longest
       await kv.put({ pk: allRevokedKey(sub), sk: 'META', type: 'tokens-revoked', at: new Date(now()).toISOString(), ttl: nowSec() + PERSONAL_TOKEN_TTL + MARKER_SPARE });
-      await clearRights(sub);
+      await Promise.all(RIGHTS.map((r) => clearRights(r, sub)));
       const items = await kv.queryIndex<TokenItem>(`USERTOK#${sub}`, { limit: 1000 });
       const own = items.filter((i) => i.sub === sub);
       await Promise.all(own.map((i) => kv.delete(i.pk, i.sk)));
       return own.length;
     },
 
-    async setAdminRight(sub, ref, on) {
+    async setRight(sub, ref, right, on) {
       const id = 'grant' in ref ? ref.grant : ref.token;
       if (!isId(id)) return null;
-      const was = (await kv.get(adminRightKey(sub), adminRightSk(ref))) !== null;
+      const was = (await kv.get(rightKey(right, sub), rightSk(ref))) !== null;
       // taken away before anything is looked up: it must not depend on what the index shows
-      if (!on) await kv.delete(adminRightKey(sub), adminRightSk(ref));
+      if (!on) await kv.delete(rightKey(right, sub), rightSk(ref));
       const item = (await ofUser(sub)).find((i) => ('grant' in ref ? i.grantId === id : i.kind === 'pat' && i.id === id));
       if (!item) return was ? { was } : null;
-      if (on && !was) await giveAdminRight(sub, ref, 'grant' in ref ? nowSec() + REFRESH_TOKEN_TTL : item.expiresAt);
+      if (on && !was) await giveRight(sub, ref, right, 'grant' in ref ? nowSec() + REFRESH_TOKEN_TTL : item.expiresAt);
       return { was };
     },
 
-    clearAdminRights: clearRights,
+    clearAdminRights: (sub) => clearRights('admin', sub),
 
     issueOAuthTokens: issue,
 
@@ -434,8 +454,9 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const siblings = (await ofUser(item.sub)).filter((i) => i.grantId === item.grantId && i.kind === 'access');
       await Promise.all(siblings.map((i) => kv.delete(i.pk, i.sk)));
       if (!(await deps.loadUser(item.sub)) || (await ended(item.sub, item.grantId, givenAt(item)))) return null;
-      // the administrator right stays as it is, and lasts as long as the new pair (nothing is written when there is none)
-      await kv.update(adminRightKey(item.sub), adminRightSk({ grant: item.grantId }), { ttl: nowSec() + REFRESH_TOKEN_TTL });
+      // its rights stay as they are, and last as long as the new pair (nothing is written when there is none)
+      const { grantId } = item;
+      await Promise.all(RIGHTS.map((r) => kv.update(rightKey(r, item.sub), rightSk({ grant: grantId }), { ttl: nowSec() + REFRESH_TOKEN_TTL })));
       const lastUsed = [item.lastUsed, ...siblings.map((i) => i.lastUsed)].filter((t): t is string => typeof t === 'string').sort().pop();
       try {
         return await issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId, grantCreated: givenAt(item), clientName: item.clientName, clientHost: item.clientHost, redirectUri: item.redirectUri, lastUsed });
@@ -469,10 +490,10 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
 
     async listOAuthGrants(sub) {
       const grants = new Map<string, OAuthGrantInfo & { until: number }>();
-      const [items, rights] = await Promise.all([ofUser(sub), adminRights(sub)]);
+      const [items, held] = await Promise.all([ofUser(sub), rightsHeld(sub)]);
       for (const i of items) {
         if (i.kind === 'pat' || !i.grantId || !i.clientId) continue;
-        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, clientName: null, clientHost: null, redirectUri: null, expires: iso(i.expiresAt), until: i.expiresAt, admin: rights.has(adminRightSk({ grant: i.grantId })) };
+        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, clientName: null, clientHost: null, redirectUri: null, expires: iso(i.expiresAt), until: i.expiresAt, ...held({ grant: i.grantId }) };
         if (i.clientName && !g.clientName) g.clientName = i.clientName;
         if (i.clientHost && !g.clientHost) g.clientHost = i.clientHost;
         if (i.redirectUri && !g.redirectUri) g.redirectUri = i.redirectUri;
@@ -511,9 +532,10 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       if (typeof token !== 'string') return null;
       const item = await lookup(token);
       if (!item || item.kind === 'refresh') return null;
-      const right = (await kv.get(adminRightKey(item.sub), adminRightSk(item.kind === 'pat' ? { token: item.id } : { grant: item.grantId ?? '' }))) !== null;
-      // with the right, the account row is read again: the account may have been disabled a moment ago
-      const user = await deps.loadUser(item.sub, { fresh: right });
+      const ref: ConnectionRef = item.kind === 'pat' ? { token: item.id } : { grant: item.grantId ?? '' };
+      const [right, changes] = await Promise.all(RIGHTS.map(async (r) => (await kv.get(rightKey(r, item.sub), rightSk(ref))) !== null));
+      // with a right, the account row is read again: the account may have been disabled, or its link taken away, a moment ago
+      const user = await deps.loadUser(item.sub, { fresh: right || changes });
       if (!user) return null;
       const t = nowSec();
       const last = item.lastUsed ? Math.floor(Date.parse(item.lastUsed) / 1000) : 0;
@@ -522,7 +544,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
         await kv.update(item.pk, item.sk, { lastUsed: iso(t) }).catch(() => undefined);
         if (item.kind === 'access' && item.pair) await kv.update(item.pair, 'META', { lastUsed: iso(t) }).catch(() => undefined);
       }
-      return { ...user, isAdmin: false, assistantAdmin: right && user.assistantAdmin };
+      return { ...user, isAdmin: false, assistantAdmin: right && user.assistantAdmin, assistantChanges: changes && deps.changesHold !== false, assistant: item.clientName || item.clientHost || item.label || 'an assistant' };
     },
   };
 }

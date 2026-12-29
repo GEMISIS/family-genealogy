@@ -19,6 +19,7 @@ import { nav } from './nav.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { profileApi } from './profile-api.ts';
 import { approvalWords, attributionWords, namesAnd, sentWords } from './profile-core.ts';
+import { pictureRule } from './profile-life-core.ts';
 import type { ChangeView, Field, ProfileChange, ProfileEdit, SourceRef } from './profile-core.ts';
 import { sourceWire } from './sourcefield.ts';
 import type { SourceControl } from './sourcefield.ts';
@@ -97,6 +98,7 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
     if (!P || !f) return '';
     if (host.admin()) return 'Shows straight away. It is kept in the change log.';
     const asks = !host.own() && P.can.outcome !== 'at-once' && f.onChange !== 'at-once', others = asks && !!P.can.approval && P.can.approval.needs !== 'admin';
+    if (P.can.direct) return picture && (pictureRule(P)?.onChange ?? 'at-once') !== 'at-once' ? 'It brings a new picture, and ' + host.first() + ' has an account here: all of it shows once ' + host.first() + ' or an administrator agrees.' : 'Shows straight away. It is kept in the change log.';
     if (picture && !others) return 'An administrator checks this change before it shows, because it brings a new picture.';
     if (f.onChange === 'at-once') return 'Shows straight away.';
     if (!asks) return 'An administrator checks this change before it shows.';

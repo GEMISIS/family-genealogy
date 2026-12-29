@@ -55,6 +55,8 @@ export type Notice =
   | { kind: 'assistant-connected'; app: string | null; to: SentTo }
   /** The account holder let one connected assistant (then `app` and `to` say which), or one personal token, act with their administrator rights. */
   | { kind: 'assistant-admin-connection'; app?: string | null; to?: SentTo }
+  /** The account holder let one connected assistant, or one personal token, make changes without review. */
+  | { kind: 'assistant-changes-connection'; app?: string | null; to?: SentTo }
   /** An assistant used them to make an invite. */
   | { kind: 'assistant-invite' }
   | { kind: 'token-created' }
@@ -260,6 +262,8 @@ function specOf(n: Exclude<Notice, LetterNotice>): Spec {
       };
     case 'assistant-admin-connection':
       return { subject: 'An assistant may now act as an administrator', heading: 'An assistant may now act as an administrator', what: 'One assistant given your administrator rights', ...(n.to ? { rows: appRows(n.app, n.to) } : {}), lead: 'One of the AI assistants or access tokens connected to your account on {site} was given your administrator rights.', more: ['It can change the family record at once, read what waits for review and decide what you or your own assistants sent, see and disable accounts, and make invites. Your account page shows which assistants have these rights, and you can switch each off there at any time.'], who: 'own' };
+    case 'assistant-changes-connection':
+      return { subject: 'An assistant may now make changes in your name', heading: 'An assistant may now make changes in your name', what: 'One assistant may make changes without review', ...(n.to ? { rows: appRows(n.app, n.to) } : {}), lead: 'One of the AI assistants or access tokens connected to your account on {site} may now change the family record without anybody looking first.', more: ['What it changes shows to the family straight away, as if you had made the change yourself, and is kept in the change log. It cannot remove anybody from the tree. Your account page shows which assistants may do this, under AI assistant, and you can switch each off there at any time.'], who: 'own' };
     case 'assistant-invite':
       return { subject: 'An invite was made through your assistant', heading: 'An invite was made through your assistant', what: 'Invite made by an assistant', lead: 'An AI assistant that acts with your administrator rights on {site} made an invite for one relative.', more: ['Whoever opens its link joins the site as that relative. The assistant was not given the link: you get it on the Invites page, which shows who the invite is for and that an assistant made it, and you can revoke it there. It keeps working when you switch the assistant’s rights off.'], who: 'own' };
     case 'token-created':

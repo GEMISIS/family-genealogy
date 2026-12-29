@@ -302,12 +302,12 @@ does not open for other people's research. If nobody matches they tell you who t
 approve the request (which creates their entry in the tree, with the parents you choose) or decline
 it with a note.
 
-**What members add about themselves** (where they have lived, events of their life, pictures) is
-shown to them and to you at once and to the rest of the family once you approve it: everything one
-member adds arrives as one item under **Admin → Contributions**, approved in one action. To show the
-homes and events to everyone at once and look at them afterwards, set `"selfContributions":
-"publish-then-review"` in `infra/config.json` and deploy. A picture is seen by the family only once an
-administrator has approved it, whatever the setting. Every picture is re-encoded by a small function before anyone sees
+**What members change by hand** shows to the family straight away, on their own page and, once you have confirmed who they are, on anybody's.
+Two things do not: only an administrator removes a person from the tree, and a picture for the page of somebody who has an account
+waits for them or for you. What an AI assistant sends waits for its member or for you, unless its member lets that assistant make changes. **Admin
+→ Change log → What members changed** lists all of it, newest first, with "Undo this change", and says how many are new since you last looked. To have
+changes wait for approval instead, set `"memberChanges": "approve-first"` in `infra/config.json` and deploy. (The older setting
+`selfContributions` is no longer read.) Every picture is re-encoded by a small function before anyone sees
 it (metadata such as the GPS position is dropped and the upload is deleted); photos saved as HEIC
 cannot be read and the site asks for JPEG or PNG.
 

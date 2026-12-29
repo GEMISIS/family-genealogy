@@ -1,9 +1,14 @@
 /* "Connect an AI assistant" on the account page: a row of assistants to choose from, and the chosen one's steps.
    The steps are data (PRODUCTS below), one entry per assistant, so that a menu a vendor renames is a one-line fix.
    Each entry says where its steps come from and when they were checked: check them again before trusting them. */
-import { st, u } from './core.ts';
+import { A, st, u } from './core.ts';
 import { store } from './store.ts';
-import type { AssistantConnection, StoreError } from './types.ts';
+import type { AssistantConnection, AssistantRight, StoreError } from './types.ts';
+import { profileApi } from './profile-api.ts';
+import { loadOwn, openReview } from './review.ts';
+import { setTitle } from './review-core.ts';
+import { sentWhen } from './profile-core.ts';
+import { approveFirst } from './hand.ts';
 
 const esc = u.esc;
 
@@ -133,9 +138,18 @@ function stepsHtml(p: Product, url: string): string {
 const ACT_CAN = 'With it on, the assistant can add to pages and change them at once, read what waits for review and decide what you or your own assistants sent, see everyone’s accounts with their email addresses, link or disable them, and send invitations to named people.';
 const ACT_CANNOT = 'What relatives send, anything that takes something away, and any picture still wait for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
 
-/** The switch "May act as an administrator" of one connection: drawn for an administrator only. */
-export function rightSwitch(id: string, name: string, on: boolean): string {
-  return '<label class="switch cx-right" for="' + esc(id) + '"><input type="checkbox" role="switch" id="' + esc(id) + '" data-admin-right' + (on ? ' checked' : '') + '><span>May act as an administrator<span class="sr">: ' + esc(name) + '</span></span></label>';
+/* What an assistant may do once its member lets it make changes, and what still waits. */
+const CHANGE_CAN = 'With it on, what the assistant changes shows to the family straight away, as if you had made the change yourself. It is kept in the change log, where an administrator can take it back.';
+const CHANGE_CANNOT = 'A picture of somebody who has an account still waits for them. An assistant can never remove a person, or turn its own switches on. With it off, everything it sends waits, for you or an administrator to keep.';
+/* The two switches: what each is called, what is asked before it is turned on, and what is said once it is saved. */
+const RIGHTS: Record<AssistantRight, { label: string; ask: string; can: string; cannot: string; on: string; off: string }> = {
+  admin: { label: 'May act as an administrator', ask: ' act as an administrator?', can: ACT_CAN, cannot: ACT_CANNOT, on: ' may act as an administrator.', off: ' cannot act as an administrator.' },
+  changes: { label: 'May make changes without review', ask: ' make changes without review?', can: CHANGE_CAN, cannot: CHANGE_CANNOT, on: ' may make changes without review.', off: ' sends what it changes for review.' },
+};
+
+/** One switch of one connection. "May act as an administrator" is drawn for an administrator only, "May make changes without review" for everybody. */
+export function rightSwitch(id: string, name: string, on: boolean, right: AssistantRight = 'admin'): string {
+  return '<label class="switch cx-right" for="' + esc(id) + '"><input type="checkbox" role="switch" id="' + esc(id) + '" data-' + right + '-right' + (on ? ' checked' : '') + '><span>' + RIGHTS[right].label + '<span class="sr">: ' + esc(name) + '</span></span></label>';
 }
 /* Where a connected app sends people: the fact beside the name it gave itself. HTML. */
 type Goes = AssistantConnection['to'];
@@ -147,21 +161,22 @@ function goesTo(c: AssistantConnection): string {
 }
 /** Wires one such switch. Turning it on is asked twice, turning it off is not; it is locked while it saves; `tell` says what came of it, in a line that is there already.
     `c`: the connection, for an app: the question says where it sends people, and an address the site does not know is asked about once more. */
-export function wireRight(box: HTMLInputElement, name: string, save: (on: boolean) => Promise<unknown>, tell: (said: string) => void, c?: AssistantConnection): void {
+export function wireRight(box: HTMLInputElement, name: string, save: (on: boolean) => Promise<unknown>, tell: (said: string) => void, c?: AssistantConnection, right: AssistantRight = 'admin'): void {
+  const R = RIGHTS[right];
   const odd = !!c && c.to.kind !== 'known' && c.to.kind !== 'device', at = c && c.to.host ? c.to.host : '';
   const sure = (): Promise<boolean> => !odd ? Promise.resolve(true) : u.ask({ title: at ? 'Do you know ' + at + '?' : 'Do you know this app?',
     body: '<p>' + (at ? 'This app sends you to <b class="oa-host">' + esc(at) + '</b>, which is not an address this site knows.' : 'This site has no record of where this app sends you.') + ' Anyone can give an app any name, so “' + esc(name) + '” proves nothing.</p><p>Go on only if you connected it yourself and know whose it is. Otherwise leave it off and remove its access.</p>',
     ok: 'Yes, turn it on', cancel: 'Leave it off', danger: true });
   const put = (on: boolean): void => {
     box.checked = on; box.disabled = true; tell('Saving…');
-    save(on).then(() => { tell('Saved: ' + name + (on ? ' may act as an administrator.' : ' cannot act as an administrator.')); },
+    save(on).then(() => { tell('Saved: ' + name + (on ? R.on : R.off)); },
       (e: StoreError) => { box.checked = !on; tell('That was not saved: ' + (e.message || 'try again.')); }).then(() => { box.disabled = false; if (box.isConnected) box.focus({ preventScroll: true }); });
   };
   box.addEventListener('change', () => {
     if (!box.checked) { put(false); return; }
     /* it shows as on only once that is chosen */
     box.checked = false;
-    u.ask({ title: 'Let ' + name + ' act as an administrator?', body: (c ? '<p>' + goesTo(c) + '</p>' : '') + '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => (yes ? sure() : false)).then((yes) => { if (yes) put(true); else box.focus({ preventScroll: true }); });
+    u.ask({ title: 'Let ' + name + R.ask, body: (c ? '<p>' + goesTo(c) + '</p>' : '') + '<p>' + R.can + '</p><p>' + R.cannot + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => (yes ? sure() : false)).then((yes) => { if (yes) put(true); else box.focus({ preventScroll: true }); });
   });
 }
 
@@ -172,13 +187,15 @@ export function connectHtml(admin: boolean): string {
     /* the assistants already connected come first: whoever has some comes here for them, not to connect another */
     '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3>' +
     (admin ? '<div class="cx-act-say"><p>Each has a switch, <b>May act as an administrator</b>. It is off until you turn it on, for that assistant alone. ' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p></div>' : '') +
+    (approveFirst() ? '' : '<div class="cx-act-say"><p>Each has a switch, <b>May make changes without review</b>. It is off until you turn it on, for that assistant alone. ' + CHANGE_CAN + '</p><p>' + CHANGE_CANNOT + '</p></div>') +
     '<div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>' +
+    '<section class="cx-sent" id="cx-sent" aria-labelledby="cx-sent-h" hidden><h3 class="cx-h" id="cx-sent-h" tabindex="-1">What your assistant sent</h3><p class="note">It waits for you. Look at it, and keep what is right: it then shows as your own change. An administrator can decide it too.</p><p class="flash" id="cx-sent-said" role="status" hidden></p><div id="cx-sent-list"></div></section>' +
     '<div class="cx-pick" role="group" aria-label="Which assistant do you use?"><p class="cx-ask" aria-hidden="true">Which assistant do you use?</p><div class="cx-row">' +
     PRODUCTS.map((p) => '<button type="button" class="cx-opt" data-cx="' + esc(p.id) + '" aria-pressed="' + (p === now ? 'true' : 'false') + '" aria-controls="cx-steps">' + esc(p.name) + '</button>').join('') + '</div></div>' +
     '<div id="cx-steps" class="cx-steps"></div>' +
     '<div class="cx-can">' +
-    '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send suggestions, which an administrator checks first</li></ul></div>' +
-    '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (admin ? ', unless you turn on its switch above' : '') + '</li><li>See anything you cannot see</li></ul></div></div>';
+    '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send changes, which you or an administrator look at first</li></ul></div>' +
+    '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (approveFirst() && !admin ? '' : ', unless you turn on its switch above') + '</li><li>See anything you cannot see</li></ul></div></div>';
 }
 
 /* The assistants this account has connected, each with its name, when it was last used, its switch (an
@@ -195,10 +212,13 @@ function drawConnections(): void {
       '<li class="cx-conn-row"><div class="cx-conn-who"><b>' + esc(called[i]) + '</b>' + (c.host && c.name ? ' <span class="note">(' + esc(c.host) + ')</span>' : '') +
         '<span class="note cx-conn-when">' + goesTo(c) + '</span><span class="note cx-conn-when">' + (c.lastUsedAt ? 'Last used ' + esc(u.date(c.lastUsedAt)) : 'Not used yet') + ' · connected ' + esc(u.date(c.connectedAt)) + '</span></div>' +
         (admin ? rightSwitch('cx-right-' + i, called[i], c.admin === true) : '') +
+        (approveFirst() ? '' : rightSwitch('cx-changes-' + i, called[i], c.changes === true, 'changes')) +
         '<button type="button" class="btn quiet small" data-cx-off="' + i + '">Remove access<span class="sr"> of ' + esc(called[i]) + '</span></button></li>').join('') + '</ul>';
     list.forEach((c, i) => {
       const right = u.$('cx-right-' + i);
-      if (right instanceof HTMLInputElement) wireRight(right, called[i], (on) => store.setConnectionAdmin(c.id, on), tell, c);
+      if (right instanceof HTMLInputElement) wireRight(right, called[i], (on) => store.setConnectionRight(c.id, 'admin', on), tell, c);
+      const changes = u.$('cx-changes-' + i);
+      if (changes instanceof HTMLInputElement) wireRight(changes, called[i], (on) => store.setConnectionRight(c.id, 'changes', on), tell, c, 'changes');
     });
     box.querySelectorAll<HTMLButtonElement>('[data-cx-off]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -222,6 +242,28 @@ function drawConnections(): void {
   });
 }
 
+/* What the member's own assistants sent and is still to be decided, a row for each set (or page): the section is there
+   only while something waits. The dialog is the one the administrators review with (review.ts). */
+function drawSent(said?: string): Promise<void> {
+  const sec = u.$('cx-sent'), box = u.$('cx-sent-list'); if (!sec || !box || approveFirst()) return Promise.resolve();
+  return profileApi.assistantSets().then((sets) => {
+    if (!box.isConnected) return;
+    const line = u.$('cx-sent-said');
+    if (line) { line.hidden = !said; line.textContent = said || ''; }
+    sec.hidden = !sets.length && !said;
+    box.innerHTML = sets.length ? '<ul class="plain cx-conns">' + sets.map((s, i) => '<li class="cx-conn-row"><div class="cx-conn-who"><b>' + esc(setTitle(s)) + '</b><span class="note cx-conn-when">' + (s.id ? '“' + esc(s.summary) + '” · ' : '') + s.counts.waiting + (s.counts.waiting === 1 ? ' change' : ' changes') + ' · sent ' + esc(sentWhen(s.created, Date.now())) + '</span></div>' +
+      '<button type="button" class="btn small" data-cx-review="' + i + '" aria-haspopup="dialog">Look at it<span class="sr">: ' + esc(setTitle(s)) + '</span></button></li>').join('') + '</ul>' : '<p class="note">Nothing else is waiting.</p>';
+    box.querySelectorAll<HTMLButtonElement>('[data-cx-review]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const s = sets[Number(b.dataset.cxReview)]; if (!s) return;
+        openReview({ title: setTitle(s), admin: false, own: true, load: () => loadOwn(s.ref), back: () => [b.isConnected ? b : null, u.$('cx-sent-h')],
+          done: (r) => (r.kept ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(() => drawSent(r.words)),
+        }).then((opened) => { if (!opened) void drawSent('That had been decided meanwhile.'); }, (e: StoreError) => { void drawSent(e.message || 'That could not be opened. Try again.'); });
+      });
+    });
+  }, () => { /* the list of what waits is also under My suggestions */ });
+}
+
 /** Draws the chosen assistant's steps and wires the choices. `toTokens` opens the token section. */
 export function wireConnect(url: string, toTokens: () => void): void {
   const box = u.$('cx-steps'); if (!box) return;
@@ -239,4 +281,5 @@ export function wireConnect(url: string, toTokens: () => void): void {
   });
   draw(chosen());
   drawConnections();
+  void drawSent();
 }

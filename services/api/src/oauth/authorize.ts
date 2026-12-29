@@ -478,6 +478,8 @@ export interface Connection {
   lastUsedAt: string | null;
   /** It was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
+  /** It may make changes without review, as its holder does by hand. */
+  changes: boolean;
   /** Where it sends people: what tells a stranger's "Claude" from Claude. */
   to: SentTo;
 }
@@ -558,7 +560,7 @@ async function describeConnections(deps: AppDeps, sub: string, opts: { fetch: bo
         name = name || client?.name || null;
         if (client && name) app = JSON.stringify([name, [...new Set(client.redirectUris)].sort()]);
       }
-      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, admin: g.admin, to, app };
+      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, admin: g.admin, changes: g.changes, to, app };
     }),
   );
 }
@@ -610,6 +612,7 @@ export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpR
     refreshed: c.refreshedAt,
     lastUsed: c.lastUsedAt,
     admin: c.admin && session.user.isAdmin,
+    changes: c.changes,
   }));
   const csrf = await newFormToken(deps, session.user.sub, CONNECTIONS_BINDING);
   const res = connectionsPage({ userName: displayName(session.user), csrf, connections, removed: req.query.removed === '1' });

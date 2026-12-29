@@ -33,7 +33,10 @@ const PITCHES_MAX = 50;
 const EDITS_MAX = 100;
 const SAYS_MAX = 300;
 
+/** Said when the family member lets this assistant make changes without review (core/tokens.ts). */
+export const PUBLISHED = 'It is on the site already: this family member lets you make changes without review. It is their own change, kept in the change log. Say so, and say what was changed.';
 const WAITS = 'NOTHING IS PUBLISHED by this tool: what you send waits for an administrator of the site to say yes or no, whoever you are. Say so to the user in plain words.';
+const UNLESS = ' The one exception: a family member who lets this assistant make changes without review; then it applies at once as their own change, and the answer says so.';
 
 const text = (args: Args, key: string): string | undefined => (args[key] as string | null | undefined)?.trim() || undefined;
 
@@ -278,7 +281,7 @@ export const proposeStory: ToolDefinition = {
   sourced: { by: 'text' },
   once: true,
   description:
-    'Send the full draft of a NEW story to the family site in the name of the signed-in family member. THIS DOES NOT PUBLISH ANYTHING: the draft waits for an administrator, who publishes it or declines it, whoever you are (once published, it can be edited on the site). Say so to the user in plain words. ' +
+    'Send the full draft of a NEW story to the family site in the name of the signed-in family member. THIS DOES NOT PUBLISH ANYTHING: the draft waits for an administrator, who publishes it or declines it, whoever you are (once published, it can be edited on the site). Say so to the user in plain words.' + UNLESS + ' ' +
     'To change a story that exists, use update_story instead. When the draft comes from a pitch, give `pitchId` (list_story_pitches).\n' +
     STORY_MD_HELP +
     '\nRules the server enforces or the administrator checks:\n' +
@@ -309,7 +312,7 @@ export const proposeStory: ToolDefinition = {
     const pitchId = text(args, 'pitchId');
     const made = await send(ctx, { kind: 'story', summary: args.summary, details: args.details ?? '', sources: args.sources, story, newStory: true, ...(pitchId ? { pitchId } : {}) }, { pictures: args.pictures, dry: args.dry_run === true });
     const draft = made.proposed?.story as StoryDraft;
-    if (args.dry_run === true) return { dryRun: true, words: storyMdRefs(draft.markdown).words, outcome: 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
+    if (args.dry_run === true) return { dryRun: true, words: storyMdRefs(draft.markdown).words, outcome: ctx.user.assistantChanges ? 'applied at once' : 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
     return {
       id: made.id,
       status: made.status,
@@ -319,7 +322,7 @@ export const proposeStory: ToolDefinition = {
       ...newPictures(made),
       ...(pitchId ? { pitchId } : {}),
       ...warnings(made.warnings),
-      message: 'The draft is saved and is waiting for review. Nothing has been published: an administrator of the site must read it and publish it first. The family member can follow it under "My suggestions" on the site.',
+      message: made.status === 'approved' ? PUBLISHED : 'The draft is saved and is waiting for review. Nothing has been published: an administrator of the site must read it and publish it first. The family member can follow it under "My suggestions" on the site.',
     };
   },
 };
@@ -349,7 +352,7 @@ export const updateStory: ToolDefinition = {
   sourced: { by: 'text' },
   once: true,
   description:
-    'Send a new version of an existing story in the name of the signed-in family member. ' + WAITS + ' The story stays as it is until then.\n' +
+    'Send a new version of an existing story in the name of the signed-in family member. ' + WAITS + ' The story stays as it is until then.' + UNLESS + '\n' +
     'First read it: get_story {"slug": …}. Send its `slug`, its `version` (refused with changed_since when the story has changed meanwhile: read it again), a `summary` of what you changed and why, and either `markdown` (the whole new document) or `edits`: ' +
     '[{"old_text": …, "new_text": …}], applied in order, each `old_text` occurring exactly once in the text as it then stands (an empty `new_text` takes it out). ' +
     '`title`, `kicker`, `dek`, `hero` and `people` may be given too; what is left out or empty stays as it is. A story\'s slug is made from its title: once a new title is approved the story has a new slug, and the old one still finds it.\n' +
@@ -394,7 +397,7 @@ export const updateStory: ToolDefinition = {
     const draft = made.proposed?.story as StoryDraft;
     const diff = storyDiff(current, { ...current, ...draft });
     const count = (op: string) => diff.blocks.filter((b) => b.op === op).length;
-    if (args.dry_run === true) return { dryRun: true, replaces: current.slug, changes: { added: count('added'), removed: count('removed'), changed: count('changed'), fields: diff.fields.map((f) => f.name) }, outcome: 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
+    if (args.dry_run === true) return { dryRun: true, replaces: current.slug, changes: { added: count('added'), removed: count('removed'), changed: count('changed'), fields: diff.fields.map((f) => f.name) }, outcome: ctx.user.assistantChanges ? 'applied at once' : 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
     return {
       id: made.id,
       status: made.status,
@@ -405,7 +408,7 @@ export const updateStory: ToolDefinition = {
       ...newPictures(made),
       changes: { added: count('added'), removed: count('removed'), changed: count('changed'), fields: diff.fields.map((f) => f.name) },
       ...warnings(made.warnings),
-      message: 'The new version is saved and is waiting for review. The story on the site has not changed: an administrator must approve the new version first. The family member can follow it under "My suggestions" on the site.',
+      message: made.status === 'approved' ? PUBLISHED : 'The new version is saved and is waiting for review. The story on the site has not changed: an administrator must approve the new version first. The family member can follow it under "My suggestions" on the site.',
     };
   },
 };

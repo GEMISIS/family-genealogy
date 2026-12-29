@@ -18,6 +18,7 @@ import { reloadIfUpdated } from './fresh.ts';
 import './start.ts';
 import type { Topology } from 'topojson-specification';
 import { A, FH, addRoute, st, u, v } from './core.ts';
+import { anyPage, approveFirst } from './hand.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { townOf } from './places.ts';
@@ -209,7 +210,7 @@ function articleHtml(ctx: Ctx): string {
   const body = bodyHtml(ctx);
   /* the cards the story names itself stand in its text; at the end, every place that belongs to it */
   return '<article class="sto-art side-' + esc(d.side || 'p') + (ctx.preview ? ' sto-preview' : '') + '">' +
-    (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a><span class="sto-acts">' + (st.api && st.user && d.version ? '<a class="btn quiet small sto-edit" href="#stories-edit-' + esc(d.slug) + '">' + (st.user.isAdmin ? 'Edit this story' : 'Suggest a change to this story') + '</a>' : '') + shareButton('story', d.slug, d.title || 'this story', 'small') + '</span></p>') +
+    (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a><span class="sto-acts">' + (anyPage() && d.version ? '<a class="btn quiet small sto-edit" href="#stories-edit-' + esc(d.slug) + '">' + (approveFirst() ? 'Suggest a change to this story' : 'Edit this story') + '</a>' : '') + shareButton('story', d.slug, d.title || 'this story', 'small') + '</span></p>') +
     '<header class="sto-hero' + (m ? (tall ? ' tall' : ' wide') : '') + '">' + head + (m ? figure(ctx, m, undefined, 'sto-hero-fig') : '') + '</header>' +
     '<div class="sto-body">' + (body || '<p class="note">This story has no text yet.</p>') + '</div>' +
     '<footer class="sto-end">' +
@@ -450,7 +451,7 @@ v.stories = () => {
   const list = st.stories;
   tabPage('stories',
     (list.length ? '<div class="sto-list">' + list.map(storyCard).join('') + '</div>' : '<p class="note sto-empty">' + (grownOnSite(st.meta) ? 'No story has been written yet. Yours can be the first.' : 'The stories are still being written. The places to visit are ready.') + '</p>') +
-    (st.api && st.user ? '<aside class="sto-invite"><div><h2>Do you know a story?</h2><p>Write it down as you would tell it. An administrator reads it and adds it to the stories here.</p></div><a class="btn" href="#stories-write">Write a story</a></aside>' : ''));
+    (anyPage() ? '<aside class="sto-invite"><div><h2>Do you know a story?</h2><p>Write it down as you would tell it. ' + (approveFirst() ? 'An administrator reads it and adds it to the stories here.' : 'It joins the stories here as soon as you save it.') + '</p></div><a class="btn" href="#stories-write">Write a story</a></aside>' : ''));
   u.title('Stories');
   /* the read-only build: its list says nothing of how long a read each is, so it is counted from the text (in memory) */
   if (list.length && !st.api) storiesApi.all().then((docs) => {

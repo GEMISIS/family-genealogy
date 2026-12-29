@@ -37,7 +37,7 @@ import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
 import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
 import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
 import type { Section } from './person';
-import { getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
+import { PUBLISHED, getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
 import { SCANS, SCANS_HELP, withScans } from './web-files';
 import { DRY_RUN, DRY_SAID, FILE_OF_SCANS, SOURCES, refusal, sourcesOf, warnings } from './sources';
 import { guidelinesTool } from './guidelines';
@@ -717,7 +717,7 @@ const DEFINED: readonly ToolDefinition[] = [
     sourced: { by: 'finding' },
     once: true,
     description:
-      'Send a journey (an emigration, a move, a voyage, a military movement) to the family site in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "journey"; an administrator checks it, may edit it, and adds it or declines it. Say so to the user in plain words.\n' +
+      'Send a journey (an emigration, a move, a voyage, a military movement) to the family site in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "journey"; an administrator checks it, may edit it, and adds it or declines it. Say so to the user in plain words. The one exception: a family member who lets this assistant make changes without review; then it applies at once as their own change, and the answer says so.\n' +
       JOURNEY_FORMAT_HELP +
       '\n' +
       'The rules, which the server enforces:\n' +
@@ -745,7 +745,7 @@ const DEFINED: readonly ToolDefinition[] = [
         const dry = args.dry_run === true;
         const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId, joins: true } : {}), ...how, ...(dry ? { dryRun: true } : {}) }));
         const j = (made.proposed?.journey ?? {}) as { title?: string; people?: unknown[] };
-        if (dry) return { dryRun: true, journey: j.title ?? '', travellers: Array.isArray(j.people) ? j.people.length : 0, outcome: 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
+        if (dry) return { dryRun: true, journey: j.title ?? '', travellers: Array.isArray(j.people) ? j.people.length : 0, outcome: ctx.user.assistantChanges ? 'applied at once' : 'waits for an administrator', ...warnings(made.warnings), message: DRY_SAID };
         return {
           id: made.id,
           status: made.status,
@@ -755,7 +755,7 @@ const DEFINED: readonly ToolDefinition[] = [
           travellers: Array.isArray(j.people) ? j.people.length : 0,
           ...(made.attachments?.length ? { scans: made.attachments.length } : {}),
           ...warnings(made.warnings),
-          message: 'The journey is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site.',
+          message: made.status === 'approved' ? PUBLISHED : 'The journey is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site.',
         };
       } catch (e) {
         return refusal(e, ctx.deps.now(), e instanceof Error && 'code' in e && e.code === 'invalid_journey' ? 'journey' : undefined);

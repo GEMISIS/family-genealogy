@@ -14,7 +14,7 @@ const tokenOf = async (c: Client) => (await c.post('/api/me/tokens', { label: 'A
 const subOf = async (c: Client) => (await c.get('/api/me')).body.user.sub as string;
 
 async function world(on = true) {
-  const t = makeApp({ raw: fixtureRaw(), extras: true });
+  const t = makeApp({ raw: fixtureRaw(), extras: true, memberChanges: 'approve-first' });
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const [helper, member] = [await tokenOf(admin), await tokenOf(bea)];
@@ -61,7 +61,7 @@ describe('who is offered them', () => {
     const { id } = (await w.bea.get('/api/me/tokens')).body[0];
     expect((await w.bea.patch(`/api/me/tokens/${id}`, { admin: true })).status).toBe(403);
     await w.t.db.execute("UPDATE fh.account SET assistant_admin = true, role = 'admin' WHERE person_id = 'bea'");
-    expect(await w.t.app.deps.tokens.setAdminRight(w.beaSub, { token: id }, true)).toEqual({ was: false });
+    expect(await w.t.app.deps.tokens.setRight(w.beaSub, { token: id }, 'admin', true)).toEqual({ was: false });
     w.t.app.deps.forgetUser(w.beaSub);
     expect(await listed(w.t, w.member)).toEqual(ordinary);
     expect((await tool(w, w.member, 'list_accounts')).isError).toBe(true);

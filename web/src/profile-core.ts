@@ -133,9 +133,9 @@ export function unusualWords(parentName: string, childName: string, parentBorn: 
 }
 
 /** What saving or removing a link does, in the dialog's line. `add`: who is being added (null: a link already there). */
-export interface LinkWhat { admin: boolean; own: boolean; remove: boolean; add: 'person' | 'new' | null; onChange: OnChange; alsoAdmin?: boolean; first: string; other: string }
+export interface LinkWhat { admin: boolean; /** a member whose changes apply at once (`can.direct`) */ direct?: boolean; own: boolean; remove: boolean; add: 'person' | 'new' | null; onChange: OnChange; alsoAdmin?: boolean; first: string; other: string }
 export function linkWhat(o: LinkWhat): string {
-  if (o.admin) return 'Shows straight away. It is kept in the change log.';
+  if (o.admin || o.direct && o.onChange === 'at-once') return 'Shows straight away. It is kept in the change log.';
   if (o.remove) return (o.own ? '' : 'This is a suggestion. ') + 'An administrator checks every removal. The link stays until then.';
   if (o.add === 'new') return 'An administrator checks someone new before they show.';
   if (o.onChange === 'at-once') return 'Shows straight away.';
@@ -441,7 +441,7 @@ export type PartField = Field<string | null> & { reading?: 'set' | 'derived' };
 export interface ProfileEdit {
   person: PersonBrief;
   mine: boolean;
-  can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin'; approval?: { needs: Needs; by: PersonBrief[] } };
+  can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin'; direct?: true; approval?: { needs: Needs; by: PersonBrief[] } };
   header: {
     name: Field<string>;
     /** `derived`: none is recorded, and the server read one from a parent's surname inside the name */
@@ -817,9 +817,12 @@ export function waitingFor(c: { needs?: Needs; agreed?: true; waitingOn: PersonB
   return 'Waiting for an administrator';
 }
 
+/** The top line of edit mode where a member's changes apply at once. */
+const DIRECT = 'What you change shows straight away. It is kept in the change log.';
 /** The top line of edit mode on someone else's page: who will be asked. */
 export function approvalWords(can: ProfileEdit['can'], firstName: string): string {
-  if (!can.edit) return can.why === 'link_unconfirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'This page can be changed by the person themselves and by administrators.';
+  if (!can.edit) return can.why === 'link_unconfirmed' ? 'You can change other pages once an administrator has confirmed who you are in the tree.' : 'This page can be changed by the person themselves and by administrators.';
+  if (can.direct) return DIRECT;
   const a = can.approval;
   if (can.outcome === 'at-once') return 'New things you add show straight away; an administrator checks changes to what is already there.';
   if (a && a.needs === 'subject') return (firstOf(a.by[0]) || firstName) + ' will be asked to agree to each change.';
@@ -948,6 +951,7 @@ export function promptWords(n: number): string {
 /** What the top of edit mode says will happen to a change. */
 export function outcomeWords(can: ProfileEdit['can']): string {
   if (!can.edit) return 'This page can be changed by the person themselves and by administrators.';
+  if (can.direct) return DIRECT;
   if (can.outcome === 'at-once') return 'New things you add show straight away. Changes to what is already on your page are checked by an administrator first.';
   return 'An administrator looks at each change before it shows, because the link between your account and this page has not been confirmed yet.';
 }

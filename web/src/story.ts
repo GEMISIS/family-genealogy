@@ -15,6 +15,7 @@
    asks for them by id before it draws them. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { approveFirst } from './hand.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { setupApi } from './setup-api.ts';
@@ -164,7 +165,7 @@ const AGAIN = 'Change and send again';
 const ASKED = 'Sent. It is waiting for an administrator, and stays as it was until then.';
 /* what deleting an entry does, for the question before it */
 function deleting(e: { review: StoryReview }): string {
-  return '<p>' + (e.review === 'approved' ? 'The entry goes from your story and from the family’s record. If it rests on a document, an administrator agrees to that first, and it stays until then.' : 'The entry is deleted from your story. This cannot be undone, but you can add it again.') + '</p>';
+  return '<p>' + (e.review === 'approved' ? (approveFirst() ? 'The entry goes from your story and from the family’s record. If it rests on a document, an administrator agrees to that first, and it stays until then.' : 'The entry goes from your story and from the family’s record.') : 'The entry is deleted from your story. This cannot be undone, but you can add it again.') + '</p>';
 }
 function sentAgain(form: HTMLElement): void { u.okMsg(form, 'Sent again. It is waiting for an administrator.'); }
 function set(id: string, value: string): void { const e = u.$(id); if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e instanceof HTMLSelectElement) e.value = value; }
@@ -180,9 +181,9 @@ function focusOn(id: string): void { const e = u.$(id); if (e) e.focus(); }
 /* ---------- the top of the page: what the family sees and when, and where the contribution stands ---------- */
 
 function visibility(mode: string): string {
-  /* (of somebody no administrator has confirmed yet, everything waits) */
-  return mode === 'publish-then-review' && !(st.user && st.user.linkStatus === 'pending')
-    ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.'
+  /* (somebody who waits to be put in the tree is on no page yet) */
+  return mode === 'publish-then-review' && !A.gated()
+    ? 'What you add shows to the family straight away, your pictures too. It is kept in the change log.'
     : 'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
 function contributionHtml(story: Story): string {
@@ -191,7 +192,7 @@ function contributionHtml(story: Story): string {
   const note = c.note ? '<p class="story-note"><b>The administrator’s note:</b> ' + esc(c.note) + '</p>' : '';
   if (c.status === 'approved') return '<div class="story-state"><p><span class="status approved">Approved</span> An administrator has approved what you added. It is part of the family record.</p>' + note + '</div>';
   if (c.status === 'declined') return '<div class="story-state"><p><span class="status rejected">Declined</span> An administrator declined your latest additions. They are still here, marked “Declined” and visible to you and the administrators only. To send one in again, use “' + AGAIN + '” beside it.</p>' + note + '</div>';
-  return '<div class="story-state"><p><span class="status pending">Waiting for an administrator</span> ' + (story.mode === 'publish-then-review' ? 'An administrator will look at what you have added. The family sees what you wrote already, and your pictures once they are approved.' : 'What you have added is with the administrators, who approve it in one go.') + '</p>' + note + '</div>';
+  return '<div class="story-state"><p><span class="status pending">Waiting for an administrator</span> ' + (story.mode === 'publish-then-review' ? 'Some of what you added before is still with the administrators, who approve it in one go. Anything you add now shows straight away.' : 'What you have added is with the administrators, who approve it in one go.') + '</p>' + note + '</div>';
 }
 function topBlock(box: HTMLElement, cx: Ctx): void {
   function draw(): void { if (box.isConnected) box.innerHTML = '<p class="flash" id="st-vis">' + esc(visibility(cx.story.mode)) + '</p>' + contributionHtml(cx.story); }
@@ -266,7 +267,7 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
 function movesBlock(box: HTMLElement, cx: Ctx): Block {
   const me = st.P[cx.story.personId], user = st.user;
   const name = me ? me.name : user ? (user.givenName + ' ' + user.familyName).trim() : 'A member of the family';
-  box.innerHTML = heading('sm-h', 'Moves and journeys') + '<p class="note">When you moved from one town to another, or made a journey worth remembering. An administrator adds each one to the family’s journeys, where it shows on your page and on the map.</p><div id="sm-list"></div>' +
+  box.innerHTML = heading('sm-h', 'Moves and journeys') + '<p class="note">When you moved from one town to another, or made a journey worth remembering. ' + (approveFirst() ? 'An administrator adds each one to the family’s journeys, where it shows on your page and on the map.' : 'Each one joins the family’s journeys straight away, and shows on your page and on the map.') + '</p><div id="sm-list"></div>' +
     '<form class="form story-form" id="sm-form" novalidate><h3 class="story-form-h" id="sm-title">I moved</h3>' + u.formTop() +
     '<p class="hint">Give where you moved from, where you moved to, or both.</p>' +
     placeField('sm-from', 'Where you moved from') + placeField('sm-to', 'Where you moved to') +
@@ -274,8 +275,8 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
     field({ id: 'sm-how', label: 'How you travelled', optional: true, options: MEANS_OPTIONS, value: '' }) +
     field({ id: 'sm-ship', label: 'Name of the ship', optional: true, attrs: ' maxlength="120" autocomplete="off"', cls: 'sm-ship' }) +
     '<div class="field" id="sm-who"></div>' +
-    '<p class="hint">Until an administrator has added a move to the family’s journeys, you can change it or delete it here.</p>' +
-    '<div class="actions"><button class="btn" type="submit" id="sm-go">Send this move</button><button class="btn quiet" type="button" id="sm-cancel" hidden>Cancel</button></div></form>';
+    (approveFirst() ? '<p class="hint">Until an administrator has added a move to the family’s journeys, you can change it or delete it here.</p>' : '<p class="hint">To change one later, open your page and choose Edit.</p>') +
+    '<div class="actions"><button class="btn" type="submit" id="sm-go">' + (approveFirst() ? 'Send this move' : 'Add this move') + '</button><button class="btn quiet" type="button" id="sm-cancel" hidden>Cancel</button></div></form>';
   const list = u.el('sm-list'), form = u.el('sm-form', HTMLFormElement), go = u.el('sm-go'), cancel = u.el('sm-cancel'), how = u.el('sm-how', HTMLSelectElement), ship = form.querySelector<HTMLElement>('.sm-ship');
   const fromAt = placeWire('sm-from'), toAt = placeWire('sm-to'), when = dateControl('sm-when');
   dateWire('sm-when');
@@ -289,13 +290,13 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
   how.addEventListener('change', byShip); byShip();
 
   function chip(sg: Suggestion): string {
-    return sg.status === 'approved' ? '<span class="status approved">Approved</span>' : sg.status === 'rejected' ? '<span class="status rejected">Declined</span>' : '<span class="status pending">Waiting for an administrator</span>';
+    return sg.status === 'approved' ? '<span class="status approved">' + (approveFirst() ? 'Approved' : 'In the family’s journeys') + '</span>' : sg.status === 'rejected' ? '<span class="status rejected">Declined</span>' : '<span class="status pending">Waiting for an administrator</span>';
   }
   function draw(): void {
     if (!box.isConnected || !sent) return;
     if (cx.moves) cx.moves(sent.length);
     list.innerHTML = !sent.length ? '<p class="note">No moves yet.</p>' :
-      '<table class="tbl story-tbl"><caption class="sr">The moves and journeys you have sent</caption><thead><tr><th scope="col">Move</th><th scope="col">When</th><th scope="col">Review</th><th scope="col"><span class="sr">Change or delete</span></th></tr></thead><tbody>' +
+      '<table class="tbl story-tbl"><caption class="sr">The moves and journeys you have added</caption><thead><tr><th scope="col">Move</th><th scope="col">When</th><th scope="col">Review</th><th scope="col"><span class="sr">Change or delete</span></th></tr></thead><tbody>' +
       sent.map((sg) => {
         const j = journeyDraftOf(sg);
         if (!j) return '';
@@ -362,7 +363,7 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
     const journey = journeyRecord({ title: journeyTitle([name].concat(mates.map((x) => x.name)), from, to, ['moves', 'move']), kind: 'relocation', from: placeSend(fromV), to: placeSend(toV), depart: date, arrive: '', means: how.value, vessel, summary: '', stops: [], people: [cx.story.personId].concat(mates.map((x) => x.id)) });
     const summary = ('I moved' + (from ? ' from ' + from : '') + (to ? ' to ' + to : '') + (date ? ', ' + date : '')).slice(0, 300);
     const was = editing;
-    u.busy(go, true, 'Sending…');
+    u.busy(go, true, approveFirst() ? 'Sending…' : 'Saving…');
     /* a journey needs a source like every suggestion: here it is the traveller's own word, and says so */
     proposeApi.journey({ personId: cx.story.personId, summary, sources: [{ title: 'My own account', citation: 'Told by ' + name + ', who made this journey.' }] }, journey).then(() => {
       /* a change: the new version is with the administrators, so the one it replaces is taken back (one that was
@@ -370,7 +371,7 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
       const old: Promise<string> = was && was.status === 'pending' ? proposeApi.withdraw(was.id).then(() => '', (e: StoreError) => (e.code === 'already_decided' ? 'An administrator had already decided the earlier version, so it stands as it was; your change was sent as a new move.' : 'Your change was sent, but the earlier version could not be withdrawn (' + (e.message || 'try again') + '). Delete it from the list above.')) : Promise.resolve('');
       return old.then((left) => {
         u.busy(go, false); mode(null);
-        read(() => { if (left) u.showErrors(form, [{ id: '', msg: left }]); else u.okMsg(form, was ? (was.status === 'pending' ? 'Changed. An administrator will add it to the family’s journeys.' : 'Sent again. It is waiting for an administrator.') : 'Sent. An administrator will add it to the family’s journeys.'); focusOn(fromAt.focusId()); });
+        read(() => { if (left) u.showErrors(form, [{ id: '', msg: left }]); else u.okMsg(form, !approveFirst() ? 'Added. It shows on your page and on the map.' : was ? (was.status === 'pending' ? 'Changed. An administrator will add it to the family’s journeys.' : 'Sent again. It is waiting for an administrator.') : 'Sent. An administrator will add it to the family’s journeys.'); focusOn(fromAt.focusId()); });
       });
     }, (e: StoreError) => {
       u.busy(go, false);

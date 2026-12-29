@@ -2,9 +2,10 @@
  * Picture tags by selection: the routes' side of db/tag-writer.ts.
  *
  * A signed-in member marks a person in a picture (optionally the region they chose, the words
- * written there, and the place in the row from left to right). An administrator's tag applies at
- * once. A member's becomes a suggestion of kind `tag`, shown to them as pending on the picture,
- * and applies when an administrator approves it. There is no automatic matching of faces: every
+ * written there, and the place in the row from left to right). It applies at once, by whoever's hand
+ * (core/hand.ts), with one exception: a picture that would come to show on the page of somebody who
+ * has an account waits for them, or an administrator. That is a suggestion of kind `tag`, shown to its
+ * sender as pending on the picture, and in the inbox of the person named. There is no automatic matching of faces: every
  * tag is a person choosing a person.
  *
  * Besides add, move and remove, a request may be:
@@ -28,6 +29,13 @@ import type { PersonBrief, Snapshot, TreeService } from './snapshot';
 import { personBrief } from './snapshot';
 import type { SuggestionService } from './suggestions';
 import { SuggestionError } from './suggestions';
+import type { Approver } from './profile-approvals';
+import type { MemberChanges } from './hand';
+import { OWN_PAGE_ONLY, actorOf, askedAbout, holdersAmong, isConfirmed } from './hand';
+import { OTHERS_CHANGES_PER_DAY } from './profile-changes';
+import type { KV } from '../ports';
+import { allowToday } from './rate';
+import { authorNameOf } from './author-name';
 import { candidatesFor, checkRelative, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Media, SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
@@ -190,7 +198,7 @@ function summaryOf(snap: Snapshot, t: TagRequest, tagged: boolean): string {
   return `${verb} ${who} ${t.op === 'add' && tagged ? 'is ' : ''}in a picture`.slice(0, 300);
 }
 
-export function createTagService(deps: { db: Db; tree: TreeService; suggestions: SuggestionService; research?: ResearchService; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): TagService {
+export function createTagService(deps: { db: Db; tree: TreeService; suggestions: SuggestionService; research?: ResearchService; kv: KV; memberChanges?: MemberChanges; asked?: (approvers: readonly Approver[], who: string, line: string) => Promise<void>; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): TagService {
   const { db, tree, suggestions, now } = deps;
 
   const brief = (snap: Snapshot, id: string | undefined): PersonBrief | null => {
@@ -226,39 +234,51 @@ export function createTagService(deps: { db: Db; tree: TreeService; suggestions:
       } else if (change.op !== 'add' && !tagged) throw new TagError(404, 'not_found', 'That person is not tagged in this picture.');
       if (change.newPerson) checkRelative(snap, change.newPerson);
 
-      if (user.isAdmin) {
+      const hand = !user.isAdmin && deps.memberChanges !== 'approve-first' && (user.assistant === undefined || user.assistantChanges === true);
+      // whoever nobody has confirmed yet names themselves in a picture, and nobody else
+      if (!isConfirmed(user) && (change.newPerson || peopleOfRequest(change).some((id) => id !== user.personId))) throw new TagError(403, 'link_unconfirmed', OWN_PAGE_ONLY);
+      // it would show on the page of somebody with an account: theirs, or an administrator's, to agree to
+      const holders = hand && !tagged && (change.op === 'add' || change.op === 'replace') && change.personId !== undefined ? await holdersAmong(db, user, [change.personId]) : [];
+      const waits = await suggestions.pendingTags(change.mediaId, user.sub);
+      const about = peopleOfRequest(change);
+      const newName = change.newPerson ? fullName(change.newPerson.name) : '';
+      const already = waits.some((w) => peopleOfRequest(w.tag).some((id) => about.includes(id)) || (newName && w.tag.newPerson && fullName(w.tag.newPerson.name) === newName));
+      const refuseAlready = (): never => {
+        throw new TagError(409, 'already_pending', `You have already asked about this person in this picture. It is waiting for ${hand ? 'an answer' : 'an administrator'}.`);
+      };
+
+      if (user.isAdmin || (hand && !holders.length)) {
+        if (!user.isAdmin && already) refuseAlready();
+        if (!user.isAdmin && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, now()))) throw new TagError(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
         const nowMs = now();
         let made: { personId: string; created: boolean } | null = null;
         await db.tx(async (q) => {
           // someone of the same name is in the record already: only make a second one when the page says so
           if (change.newPerson && opts?.allowDuplicate !== true) await refuseNamesake(q, snap, change.newPerson);
           const plan = new Plan();
-          made = await planTagRequest(q, plan, snap, change, { accountId: user.sub, personReason: 'Named in a picture by an administrator' });
-          await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
+          made = await planTagRequest(q, plan, snap, change, { accountId: user.sub, personReason: user.isAdmin ? 'Named in a picture by an administrator' : `Named in a picture by ${authorNameOf(user, snap)} (account ${user.sub})` });
+          await plan.applyIn(q, { actor: actorOf(user), nowMs });
         });
         tree.invalidate();
         const done = made as { personId: string; created: boolean } | null;
-        deps.log?.('tag_changed', { op: change.op, by: 'admin', newPerson: !!done?.created });
+        deps.log?.('tag_changed', { op: change.op, by: user.isAdmin ? 'admin' : 'member', newPerson: !!done?.created });
         return { applied: true, ...(done?.created ? { personId: done.personId } : {}), view: (await view(user, change.mediaId)) as MediaView };
       }
 
       // what a member says about someone new attached to a relative is research into that relative's branch
       const rel = change.newPerson?.relative?.relativeId;
-      if (rel && rel !== user.personId && deps.research) {
+      if (rel && rel !== user.personId && deps.research && !hand) {
         const scope = await deps.research.scope(rel, { fresh: true });
         if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', BRANCH_CLOSED_MESSAGE);
       }
       // One request per person and picture at a time: a replace is about both people it names, so neither
       // can be in another of the member's waiting requests on the picture; someone new, by their name.
-      const waiting = await suggestions.pendingTags(change.mediaId, user.sub);
-      const about = peopleOfRequest(change);
-      const newName = change.newPerson ? fullName(change.newPerson.name) : '';
-      if (waiting.some((w) => peopleOfRequest(w.tag).some((id) => about.includes(id)) || (newName && w.tag.newPerson && fullName(w.tag.newPerson.name) === newName))) {
-        throw new TagError(409, 'already_pending', 'You have already asked about this person in this picture. It is waiting for an administrator.');
-      }
+      if (already) refuseAlready();
       // the suggestion is filed under the person tagged; for someone new, under the person replaced or their relative
       const anchor = change.personId ?? change.replacesId ?? change.newPerson?.relative?.relativeId ?? null;
-      const made = await suggestions.create(user, { personId: anchor, summary: summaryOf(snap, change, tagged), details: '' }, { via: 'web', tag: change });
+      const approvals = holders.length ? await askedAbout(db, snap, holders) : [];
+      const made = await suggestions.create(user, { personId: anchor, summary: summaryOf(snap, change, tagged), details: '' }, { via: 'web', tag: change, approvals });
+      if (approvals.length) await deps.asked?.(approvals, authorNameOf(user, snap), made.summary);
       deps.log?.('tag_requested', { op: change.op, id: made.id, newPerson: !!change.newPerson });
       return { applied: false, suggestionId: made.id, view: (await view(user, change.mediaId)) as MediaView };
     },

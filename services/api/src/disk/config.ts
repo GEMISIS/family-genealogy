@@ -40,7 +40,7 @@ export interface SiteConfig {
   proxy?: { from: string[]; header: string };
   smtp?: SmtpConfig;
   databaseUrl?: string;
-  selfContributions: 'approve-first' | 'publish-then-review';
+  memberChanges: 'at-once' | 'approve-first';
   /** Pages cited as sources are fetched and kept. */
   copyPages: boolean;
   uploadsPerDay: number;
@@ -62,7 +62,7 @@ export class ConfigError extends Error {
   }
 }
 
-const NAMES = ['SITE_ADDRESS', 'SITE_TITLE', 'SITE_SHORT_NAME', 'SITE_TAGLINE', 'SITE_CREDIT', 'DATA_FOLDER', 'LISTEN_HOST', 'LISTEN_PORT', 'PROXY_ADDRESSES', 'PROXY_HEADER', 'ALLOW_PUBLIC_PROXY_RANGES', 'ALLOW_PLAIN_HTTP', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_TLS', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM', 'MAIL_PER_DAY', 'DATABASE_URL', 'SELF_CONTRIBUTIONS', 'COPY_CITED_PAGES', 'UPLOADS_PER_DAY', 'KEEP_FREE_MB', 'BACKUP_PASSPHRASE_FILE', 'REQUESTS_PER_SECOND', 'LOG_REQUESTS'] as const;
+const NAMES = ['SITE_ADDRESS', 'SITE_TITLE', 'SITE_SHORT_NAME', 'SITE_TAGLINE', 'SITE_CREDIT', 'DATA_FOLDER', 'LISTEN_HOST', 'LISTEN_PORT', 'PROXY_ADDRESSES', 'PROXY_HEADER', 'ALLOW_PUBLIC_PROXY_RANGES', 'ALLOW_PLAIN_HTTP', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_TLS', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM', 'MAIL_PER_DAY', 'DATABASE_URL', 'MEMBER_CHANGES', 'SELF_CONTRIBUTIONS', 'COPY_CITED_PAGES', 'UPLOADS_PER_DAY', 'KEEP_FREE_MB', 'BACKUP_PASSPHRASE_FILE', 'REQUESTS_PER_SECOND', 'LOG_REQUESTS'] as const;
 type Name = (typeof NAMES)[number];
 
 /** An address of this machine that nothing outside it can reach. */
@@ -225,7 +225,8 @@ export function parseConfig(text: string, file: string): SiteConfig {
     ...(from ? { proxy: { from, header } } : {}),
     ...(smtp ? { smtp } : {}),
     ...(databaseUrl ? { databaseUrl } : {}),
-    selfContributions: oneOf('SELF_CONTRIBUTIONS', ['approve-first', 'publish-then-review'] as const, 'approve-first'),
+    // (SELF_CONTRIBUTIONS, which it took the place of, may still be in the file, and says nothing any more)
+    memberChanges: oneOf('MEMBER_CHANGES', ['at-once', 'approve-first'] as const, 'at-once'),
     copyPages: yes('COPY_CITED_PAGES', true),
     keepFreeMb: whole('KEEP_FREE_MB', 500, 100, 1_000_000),
     ...(get('BACKUP_PASSPHRASE_FILE') ? { passphraseFile: resolve(dirname(file), get('BACKUP_PASSPHRASE_FILE') as string) } : {}),

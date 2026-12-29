@@ -809,6 +809,8 @@ export interface LifeFactsContext {
   personId: string;
   viewer: { sub: string; isAdmin: boolean };
   editable: boolean;
+  /** Only what is about the person alone, or was put there by the viewer, is changed (a member whose place nobody has confirmed). */
+  onlyOwn?: true;
   /** What a change on this page does for the caller, when it does or does not wait for an administrator. */
   outcome: (critical: boolean) => Doing;
   /** The same for a change that is about others too: each of them is asked. */
@@ -825,6 +827,8 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
   const journeys: DuplicateJourney[] = [];
   const sources = new Set<number>();
   const { personId, editable } = ctx;
+  // what others are part of, or somebody else put there, is not theirs to change while nobody has confirmed who they are
+  const theirs = (mine: boolean) => (ctx.onlyOwn && !mine ? { editable: false } : {});
   const removal = (op: string, d: Doing, n?: number) => ({ op, ...d, ...(n ? { others: n } : {}) });
   const fact = (key: string, label: string, op: string, value: unknown, src: number[], origin: FactView['origin'], edit: Doing, removes: NonNullable<FactView['removes']>, o: { editable?: boolean; why?: string } = {}) => {
     const ok = o.editable ?? editable;
@@ -843,7 +847,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
     const own = ctx.outcome(critical);
     const forAll = rest.length ? await ctx.shared(rest) : own;
     const value = { ...journeyValue(r, (id) => snap.index.pos.has(id)), travellers: r.people.map((p) => briefById(snap, p.id)).filter((b) => b !== null), companions: rest.filter((id) => snap.index.pos.has(id)).length };
-    fact(`journey:${j.id}`, 'Journey', 'journey-edit', value, r.src.filter((n) => snap.sourceByN.has(n)), stored.origin === 'site' ? 'site' : 'research', forAll, rest.length ? [removal('journey-leave', own), removal('journey-remove', forAll, value.companions)] : [removal('journey-remove', own)]);
+    fact(`journey:${j.id}`, 'Journey', 'journey-edit', value, r.src.filter((n) => snap.sourceByN.has(n)), stored.origin === 'site' ? 'site' : 'research', forAll, rest.length ? [removal('journey-leave', own), removal('journey-remove', forAll, value.companions)] : [removal('journey-remove', own)], theirs(!rest.length));
     journeys.push({ key: `journey:${j.id}`, kind: j.kind, from: r.from, to: r.to, year: j.depart.year ?? j.arrive.year, arriveYear: j.arrive.year, means: j.means, vessel: j.vessel, stops: r.stops.length });
   }
 
@@ -865,7 +869,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
       const inIt = company.filter((c) => c.media_id === m.id && c.person_id !== personId && snap.index.pos.has(String(c.person_id))).length;
       const value = { mediaId: String(m.id), url: pictureUrlOf(m), ...pictureValue(m), year: m.taken_year === null ? null : Number(m.taken_year), isPortrait: m.is_profile_picture === true, others: inIt, ...(waiting ? { pending: true } : {}) };
       const locked = waiting && !ctx.viewer.isAdmin;
-      fact(`picture:${String(m.id)}`, 'Picture', 'picture-edit', value, [], m.origin === 'import' ? 'research' : own ? 'own' : 'site', change, [removal('picture-untag', change), removal('picture-remove', ctx.outcome(true), inIt)], locked ? { editable: false, why: `It is waiting for an administrator. ${changeWaiting(m)}` } : {});
+      fact(`picture:${String(m.id)}`, 'Picture', 'picture-edit', value, [], m.origin === 'import' ? 'research' : own ? 'own' : 'site', change, [removal('picture-untag', change), removal('picture-remove', ctx.outcome(true), inIt)], locked ? { editable: false, why: `It is waiting for an administrator. ${changeWaiting(m)}` } : theirs(own));
     }
   }
 
@@ -878,7 +882,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
     const fought = await q.query<Row>('SELECT sb.battle_id, sb.presence, sb.outcome, sb.note, sb.grade, b.name, b.kind, b.from_date_text, b.place_text FROM fh.service_battle sb JOIN fh.battle b ON b.id = sb.battle_id WHERE sb.service_record_id = $1 ORDER BY sb.position, sb.battle_id', [r.id]);
     for (const b of fought) {
       const battleId = String(b.battle_id);
-      fact(`battle:${r.id}/${battleId}`, 'Battle', 'battle-edit', { ...battleValue(b, b), serviceId: r.id, battleId }, [], s.research ? 'research' : 'site', d, [removal('battle-remove', d)]);
+      fact(`battle:${r.id}/${battleId}`, 'Battle', 'battle-edit', { ...battleValue(b, b), serviceId: r.id, battleId }, [], s.research ? 'research' : 'site', d, [removal('battle-remove', d)], theirs(false));
     }
   }
   return { facts, journeys, sources: [...sources] };

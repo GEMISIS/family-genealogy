@@ -20,7 +20,7 @@ const webDir = mkdtempSync(join(tmpdir(), 'fh-web-'));
 after(() => rmSync(webDir, { recursive: true, force: true }));
 writeFileSync(join(webDir, 'index.html'), '<!doctype html><html><head><title>Family history</title></head><body></body></html>');
 
-const config: DeployConfig = { awsProfile: 'default', account: '111111111111', region: 'us-east-1', domainName: 'family.example', hostedZoneName: 'family.example', siteTitle: 'Rowan family history', siteShortName: '', siteTagline: '', siteCredit: '', emailFrom: 'no-reply@family.example', emailViaSes: false, selfContributions: 'approve-first', dbRecoveryDays: 7, budgetUsd: 10, webFirewall: true, offline: true };
+const config: DeployConfig = { awsProfile: 'default', account: '111111111111', region: 'us-east-1', domainName: 'family.example', hostedZoneName: 'family.example', siteTitle: 'Rowan family history', siteShortName: '', siteTagline: '', siteCredit: '', emailFrom: 'no-reply@family.example', emailViaSes: false, memberChanges: 'at-once', dbRecoveryDays: 7, budgetUsd: 10, webFirewall: true, offline: true };
 
 function synth(over: Partial<DeployConfig> = {}) {
   // without bundling: the template is what is looked at, not the code

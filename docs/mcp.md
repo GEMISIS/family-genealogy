@@ -184,7 +184,7 @@ page and shows it beside the link. It can only do so for an `https` page that op
 address of the page itself, and the words that matter in `quote`.
 
 The text is one markdown document (the grammar: services/api/src/core/story-md.ts). Nothing an
-assistant sends is published until an administrator approves it. One request to the server is at most
+assistant sends is published until you or an administrator approve it, unless you let that assistant make changes. One request to the server is at most
 64 KiB, so a very long story is changed with `edits` rather than sent whole.
 
 ### Help wanted and your assistant
@@ -283,7 +283,7 @@ The answer, for a relative who is not an administrator:
 ```
 
 A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
-someone with an account of their own, the change waits for them first, as it would on the site.
+someone with an account of their own, that person can answer too.
 A change that says someone living has died is the exception: however it is told (a date, a grave, a marriage that ended
 by a death, a line about a funeral, a service record), it waits for an administrator alone, with everything sent on the
 same sources, and neither they nor whoever answers for them is asked or told.
@@ -320,8 +320,8 @@ An assistant cannot upload a file. It can name one that is on the open web, and 
 
 What happens to it: the address is fetched once everything else in the call can be taken, and what comes back
 is treated like a file you upload: kept apart, rewritten without its metadata (a PDF is kept as it is), and
-shown to nobody but you and the administrators. **It always waits for an administrator on the site**, an
-administrator's own assistant included, and a record sent with a scan waits as well. The administrator sees the
+shown to nobody but you and the administrators. **It waits to be looked at on the site** (by you, or an administrator), an
+administrator's own assistant included, unless you let that assistant make changes, and a record sent with a scan waits as well. The administrator sees the
 picture with its caption, its credit and a link to the page it came from, and keeps it or does not; one that is
 not kept is deleted. A kept picture shows its credit and that link in the gallery.
 
@@ -345,13 +345,23 @@ family link in `update_person` is held to the same.
 ### What an assistant may not do
 
 An assistant acts as the relative who connected it, never as more. It cannot make anything join the record
-by itself: what it sends waits in the same review as what is typed into the site. An account that is not linked to somebody in
+by itself: what it sends waits, for you or for an administrator, unless you let that assistant make changes (next section). An account that is not linked to somebody in
 the tree, or whose member has not said yet that the link is right, cannot connect one or make a token, and one made before reaches nothing: that holds for somebody
 who waits for an administrator too, though they can fill in their own details on the site meanwhile. (A group link's member who has said who they are, or has added themselves to the tree through a relative, is linked: they can
-connect one, and what it sends waits as everybody's does.) Somebody who added themselves, and a parent they named with it, has `unconfirmed` in every
+connect one, and it can change nothing but their own page.) Somebody who added themselves, and a parent they named with it, has `unconfirmed` in every
 answer, in words, until an administrator has confirmed them. It cannot see accounts
-or use any administrator function, and it cannot remove its own limits. The one exception is the next
-section.
+or use any administrator function, and it cannot remove its own limits. The one exception is "For administrators".
+
+### Keeping what your assistant sent, and letting it make changes
+
+On the Account page, under *AI assistant*, **What your assistant sent** lists what waits. "Look at it" opens each set, piece by piece:
+**Keep** what is right, and it shows as your own change; **Don't keep** the rest. An administrator can decide it too. (A picture of somebody
+who has an account then goes to them; a report that somebody with an account has died, and all that rests on the same source, is an administrator's.)
+
+Beside each assistant is **May make changes without review**. It is off until you turn it on, for that one assistant. With it
+on, what the assistant sends shows to the family at once, as if you had made the change yourself, and is in the change log with the assistant's
+name. It still cites a source for every piece, a picture of somebody who has an account still waits for them, and it can
+never remove a person or turn a switch on. You are told by email when it is turned on, and can turn it off at any time.
 
 ## For administrators
 
@@ -445,8 +455,8 @@ it should not spend effort (or yours) on a branch that cannot accept the result.
 Three more rules apply to everything that is sent:
 
 1. **Sources are required**, piece by piece (see "Every change says where it comes from").
-2. **Nothing is added until it is approved**, by an administrator, or by the person it is about where the
-   site asks them. (The exception is in "For administrators".)
+2. **Nothing is added until it is approved**, by you, by an administrator, or by the person it is about where the
+   site asks them, unless you let that assistant make changes without review. (Another exception is in "For administrators".)
 3. **For living people and children**: only published obituaries, public records and what the
    family itself supplies. No street addresses, no phone numbers, and nothing from people-search or
    social-media sites.

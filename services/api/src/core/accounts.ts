@@ -25,7 +25,7 @@ import type { Snapshot } from './snapshot';
 import type { Join } from './join';
 import { confirmJoin, joinOf } from './joined';
 import type { LinkStatus, SessionUser } from './types';
-import type { ConnectionRef } from './tokens';
+import type { ConnectionRef, Right } from './tokens';
 import { isId, isPlainObject, isSub } from './validate';
 
 export const ASSISTANT_INVITES_PER_DAY = 10;
@@ -251,7 +251,7 @@ export async function withdrawInvite(deps: AppDeps, admin: By, id: unknown, how:
 }
 
 // ---------------------------------------------------------------------------------------------
-// an administrator's assistants
+// what an assistant may do
 // ---------------------------------------------------------------------------------------------
 
 /** What a connection is called and where it sends people: the name is the app's own claim (or the label of a token), the address the fact. */
@@ -272,6 +272,12 @@ export async function recordAdminRight(deps: AppDeps, sub: string, ref: Connecti
   deps.log('assistant_admin_connection', { on, kind: 'grant' in ref ? 'app' : 'token' });
   if (on) await deps.notices.toAccount(sub, { kind: 'assistant-admin-connection', ...(who.to ? { app: who.name ?? null, to: who.to } : {}) });
 }
+/** The same for the right to make changes without review. */
+async function recordChangesRight(deps: AppDeps, sub: string, ref: ConnectionRef, on: boolean, who: Named): Promise<void> {
+  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-changes-changed', target: sub, reason: '', detail: { on, ...whichOne(ref, who) } });
+  deps.log('assistant_changes_connection', { on, kind: 'grant' in ref ? 'app' : 'token' });
+  if (on) await deps.notices.toAccount(sub, { kind: 'assistant-changes-connection', ...(who.to ? { app: who.name ?? null, to: who.to } : {}) });
+}
 
 /**
  * Something can read the record as this account from now on: an app that was allowed, or a personal token. Whoever
@@ -285,12 +291,18 @@ export async function recordConnection(deps: AppDeps, sub: string, ref: Connecti
   await deps.notices.toAccount(sub, 'grant' in ref && who.to ? { kind: 'assistant-connected', app: who.name ?? null, to: who.to } : { kind: 'token-created' });
 }
 
-/** Gives one of the administrator's own connections their rights, or takes them away. `nameOf` is asked only when something changed. */
-export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: ConnectionRef, on: unknown, nameOf: () => Promise<Named>): Promise<void> {
-  if (typeof on !== 'boolean') return refuse(400, 'invalid_input', 'admin must be true or false.');
-  if (on) requireLending(user);
-  const done = (await deps.tokens.setAdminRight(user.sub, ref, on)) ?? refuse(404, 'not_found', 'That connection is not there any more.');
-  if (done.was !== on) await recordAdminRight(deps, user.sub, ref, on, await nameOf());
+/**
+ * Gives one of the caller's own connections a right, or takes it away: `{admin: true | false}` (an administrator's, to
+ * act as one) or `{changes: true | false}` (anybody's, to make changes without review). One at a time, from a browser
+ * session only: no route a token opens leads here. `nameOf` is asked only when something changed.
+ */
+export async function setConnectionRight(deps: AppDeps, user: SessionUser, ref: ConnectionRef, body: Record<string, unknown>, nameOf: () => Promise<Named>): Promise<void> {
+  const right: Right = body.changes !== undefined ? 'changes' : 'admin';
+  const on = body[right];
+  if (typeof on !== 'boolean' || (body.admin !== undefined && body.changes !== undefined)) return refuse(400, 'invalid_input', 'Send admin or changes, one of them, as true or false.');
+  if (on && right === 'admin') requireLending(user);
+  const done = (await deps.tokens.setRight(user.sub, ref, right, on)) ?? refuse(404, 'not_found', 'That connection is not there any more.');
+  if (done.was !== on) await (right === 'admin' ? recordAdminRight : recordChangesRight)(deps, user.sub, ref, on, await nameOf());
 }
 
 /** Refuses anyone who has no administrator rights to lend to an assistant at the moment. */

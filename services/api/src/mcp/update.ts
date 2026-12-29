@@ -46,12 +46,14 @@ const MAX_RECORDS = 20;
 const SETS_SHOWN = 20;
 
 /** How this caller's changes are sent. */
-export const sending = (ctx: ToolContext): SendOptions & { via: 'mcp' } => (ctx.user.assistantAdmin ? { via: 'mcp', asAdmin: true } : { via: 'mcp' });
+export const sending = (ctx: ToolContext): SendOptions & { via: 'mcp' } => ({ via: 'mcp', ...(ctx.user.assistantAdmin ? { asAdmin: true } : {}), ...(ctx.user.assistantChanges ? { asMember: true } : {}) });
 
 const WAITS: Record<string, string> = { admin: 'waits for an administrator', subject: 'waits for the person it is about', parent: 'waits for a parent of the child it is about' };
 const ON_SITE = 'waits for an administrator on the site';
 const WITH_SCANS = `${ON_SITE}, because a scan came with it`;
 const AT_ONCE = 'applied at once';
+/** What the family member can do about what waits. */
+const THEIRS = 'The family member can keep or decline it themselves on the site (their account page, under AI assistant), and so can an administrator.';
 
 // ---------------------------------------------------------------------------------------------
 // refusals
@@ -468,7 +470,7 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
     const pieces = (sent?.results ?? []).map((r) => ({ change: places[r.index] ?? r.index, what: r.summary, ...inWords(r, asAdmin), ...(dry ? {} : { id: r.id }) }));
     const stored: (Said & { record: number; what: string; id?: string; why?: string })[] = [];
     for (const [i, r] of records.entries()) {
-      if (dry) stored.push({ record: i, what: r.summary, ...(asAdmin && r.scanned ? { outcome: WITH_SCANS, waits: true } : inWords({ outcome: asAdmin ? 'applied' : 'waiting', takesOut: false }, asAdmin)) });
+      if (dry) stored.push({ record: i, what: r.summary, ...(asAdmin && !user.assistantChanges && r.scanned ? { outcome: WITH_SCANS, waits: true } : inWords({ outcome: asAdmin || user.assistantChanges ? 'applied' : 'waiting', takesOut: false }, asAdmin)) });
       else stored.push({ record: i, what: r.summary, ...(await sendRecord(ctx, id, setId, r)) });
     }
     const all = [...pieces, ...stored];
@@ -489,7 +491,9 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
       message: dry
         ? DRY_SAID
         : applied === 0
-          ? 'Sent as one set, to be reviewed together on the person\'s page. Nothing on the page has changed yet: tell the family member that it waits for the people named here. list_my_suggestions shows what becomes of it.'
+          ? `Sent as one set, to be reviewed together on the person's page. Nothing on the page has changed yet: tell the family member that it waits for the people named here. ${THEIRS} list_my_suggestions shows what becomes of it.`
+          : !asAdmin
+            ? `${applied === all.length ? 'Applied' : `${applied} applied`} at once as the family member's own change, and kept in the change log.${applied === all.length ? ' Say what was changed.' : ` ${all.length - applied} wait. Say which is which.`}`
           : applied === all.length
             ? 'Applied at once with the administrator\'s rights, and kept in the change log. Say what was changed.'
             : `${applied} applied at once with the administrator's rights; ${all.length - applied} wait. A removal or a picture is never applied through an assistant, nor is what a scan came with: a person keeps or declines it on the site. Say which is which.`,
@@ -515,7 +519,10 @@ async function sendRecord(ctx: ToolContext, personId: string, setId: string, r: 
   const asAdmin = ctx.user.assistantAdmin === true;
   let id: string;
   try {
-    id = (await suggestions.create(ctx.user, { ...bodyOf(personId, r), ...(r.scans.length ? { attachments: r.scans } : {}) }, { via: 'mcp', batchId: setId })).id;
+    const made = await suggestions.create(ctx.user, { ...bodyOf(personId, r), ...(r.scans.length ? { attachments: r.scans } : {}) }, { via: 'mcp', batchId: setId });
+    id = made.id;
+    // (its member lets it make changes: the store has published it)
+    if (made.status === 'approved') return { outcome: AT_ONCE, waits: false, id };
   } catch (e) {
     // it was checked before anything was sent: only the record or a branch moving in between comes here
     if (!(e instanceof SuggestionError)) throw e;
@@ -576,9 +583,9 @@ function form(ctx: ToolContext, snap: Snapshot, edit: ProfileEdit, scope: { open
   let cut = false;
 
   type Doing = { onChange?: Outcome; alsoAdmin?: true };
-  const change = (d: Doing): string => (asAdmin ? AT_ONCE : `${WAITS[d.onChange === 'subject' || d.onChange === 'parent' ? d.onChange : 'admin']}${d.alsoAdmin && d.onChange !== 'admin' && d.onChange !== 'at-once' ? ', then for an administrator' : ''}`);
+  const change = (d: Doing): string => (asAdmin || (ctx.user.assistantChanges && d.onChange === 'at-once') ? AT_ONCE : `${WAITS[d.onChange === 'subject' || d.onChange === 'parent' ? d.onChange : 'admin']}${d.alsoAdmin && d.onChange !== 'admin' && d.onChange !== 'at-once' ? ', then for an administrator' : ''}`);
   const usual = change(edit.facts.find((f) => f.key === 'field:evidence') ?? { onChange: 'admin' });
-  const removal = (d: Doing): string => (asAdmin ? ON_SITE : change(d));
+  const removal = (d: Doing): string => (asAdmin && !ctx.user.assistantChanges ? ON_SITE : change(d));
   const usualRemoval = removal({ onChange: edit.facts.find((f) => f.key === 'field:evidence')?.onChange });
 
   const text = (v: unknown): unknown => {
@@ -617,10 +624,10 @@ function form(ctx: ToolContext, snap: Snapshot, edit: ProfileEdit, scope: { open
   out.whatHappens = {
     change: usual,
     add: change(edit.lists.life),
-    // never at once, whoever's assistant it is
-    addPicture: !edit.lists.pictures.canAdd ? 'cannot be added to this page' : !ctx.deps.web ? 'only on the site, by the family member' : `${asAdmin ? ON_SITE : WAITS.admin!}; until then only the family member and the administrators see it`,
+    // never at once, unless its member lets this assistant make changes
+    addPicture: !edit.lists.pictures.canAdd ? 'cannot be added to this page' : !ctx.deps.web ? 'only on the site, by the family member' : ctx.user.assistantChanges ? change(edit.lists.pictures) : `${asAdmin ? ON_SITE : WAITS.admin!}; until then only the family member and the administrators see it`,
     remove: usualRemoval,
-    ...(asAdmin ? {} : { addFamily: 'waits for the other person where they have an account, otherwise for an administrator' }),
+    ...(asAdmin || ctx.user.assistantChanges ? {} : { addFamily: 'waits for the other person where they have an account, otherwise for an administrator' }),
   };
 
   if (parts.includes('fields')) {
@@ -743,7 +750,7 @@ const RULES =
   '1. Every piece has its own `sources`: which one says so. No guesses. An online tree, an index entry or an encyclopaedia never makes a statement "confirmed". What the family member told you is {"told": …}: only what they really said.\n' +
   '2. Research scope: a person outside the direct lines and the opened branches is refused (branch_closed), administrators included, and so is a change to an open page that names such a person: as a relative, a co-parent, a traveller, someone in a picture. (People not attached to the living family\'s tree, with nobody living connected to them, are in no branch, and open.) Check get_research_scope before researching.\n' +
   '3. Places are towns or villages, never street addresses. For living people and children, use published obituaries, public records and what the family supplies; nothing from people-search or social-media sites, and no telephone numbers.\n' +
-  '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (an administrator, the person, or a parent of a child), who keeps or declines each piece. Say so when you send it. When the account is an administrator\'s who lets this assistant act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture and everything with a scan does. The answer says which is which.';
+  '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (the family member themselves on their account page, or an administrator), who keeps or declines each piece. Say so when you send it. When the family member lets this assistant make changes without review, they apply at once as their own; a picture of somebody with an account still waits for that person. When the account is an administrator\'s who lets this assistant act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture and everything with a scan does. The answer says which is which.';
 
 const GET_FOR_UPDATE: ToolDefinition = {
   name: 'get_person_for_update',
@@ -873,7 +880,7 @@ const ADD_PERSON: ToolDefinition = {
         ...warnings(sent.warnings),
         ...(sent.applied ? {} : { reviewAt: profileUrl(deps, other) }),
         message: sent.applied
-          ? 'Added with the administrator\'s rights, as "probable". Continue with get_person_for_update and update_person for places, events and the rest.'
+          ? 'Added ' + (asAdmin ? 'with the administrator\'s rights' : 'as the family member\'s own change') + ', as "probable". Continue with get_person_for_update and update_person for places, events and the rest.'
           : 'Sent. The person is not in the record yet: an administrator decides in the end. Do not send them again; list_my_suggestions shows what becomes of it.',
       };
     } catch (e) {

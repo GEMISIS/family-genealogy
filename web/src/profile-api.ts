@@ -8,6 +8,7 @@
      GET  /api/sources/{n}                   → one source
      GET  /api/me/approvals                  → changes waiting for the member's answer ({waiting, agreed, count})
      GET  /api/admin/review/sets, GET /api/review/sets/{ref}, POST …/decisions → the review (review.ts)
+     GET  /api/me/assistant-changes          → what the member's own assistants sent, for them to keep or decline
      GET  /api/me                            → `approvalsWaiting`, the count on the member's menu
 
    A refusal comes as the store's StoreError ({status, code, message, body}); `body` is the whole
@@ -48,6 +49,8 @@ export const profileApi = {
   decide: (decisions: Decision[]): Promise<DecisionResult[]> => api<{ results: DecisionResult[] }>('POST', '/api/admin/review/decisions', { decisions }).then((j) => j.results || []),
   decideMine: (decisions: Decision[]): Promise<DecisionResult[]> =>
     api<{ results: DecisionResult[] }>('POST', '/api/me/approvals/decisions', { decisions }).then((j) => { profileApiCount(); return j.results || []; }),
+  /** What the member's own assistants sent and is still to be decided: they keep or decline it themselves (`decideMine`). */
+  assistantSets: (): Promise<ReviewSet[]> => api<{ sets: ReviewSet[] }>('GET', '/api/me/assistant-changes').then((j) => j.sets || []),
   history: (personId: string, cursor?: string | null): Promise<{ changes: ProfileChangeItem[]; next: string | null }> =>
     api<{ changes: ProfileChangeItem[]; next: string | null }>('GET', '/api/people/' + enc(personId) + '/profile/history' + (cursor ? '?cursor=' + enc(cursor) : '')),
   /** Calls `fn` with the count whenever it is read. */

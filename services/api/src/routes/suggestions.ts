@@ -23,7 +23,7 @@ export async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
 export const suggestionRoutes: Route[] = [
   signedIn('POST', '/api/suggestions', ({ req, user, deps }) =>
     answering(async () => {
-      const suggestion = await deps.suggestions.create(user, readJsonBody(req), { via: 'web' });
+      const suggestion = await deps.suggestions.send(user, readJsonBody(req));
       return json(200, { suggestion });
     }),
   ),

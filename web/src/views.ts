@@ -6,6 +6,7 @@ import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { bioParagraphs, wallNote } from './inline.ts';
 import { A, st, u, v } from './core.ts';
+import { NOT_YET, anyPage, approveFirst } from './hand.ts';
 import { store } from './store.ts';
 import { nav, slugName, slugSearch, slugWords } from './nav.ts';
 import { shareButton } from './share.ts';
@@ -460,13 +461,13 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const S: Record<number, Source> = {}; srcs.forEach((s) => { S[s.n] = s; });
   /* "Edit my profile": the member's own page only, online (profile-edit.ts); another page's edit address shows the page, and says why */
   const ownPage = st.api && !!st.user && st.user.personId === p.id;
-  /* someone else's page: a member whose link an administrator confirmed suggests changes in the same edit mode (each is agreed by the person, a parent or an administrator) */
+  /* someone else's page: a member whose link an administrator confirmed suggests changes in the same edit mode (applied at once; each is agreed by somebody first where the site is set to that) */
   const canSuggest = st.api && !!st.user && !ownPage && !st.user.isAdmin && st.user.linkStatus === 'confirmed' && !!st.user.personId;
   /* an administrator edits anyone's page in the same edit mode: the change applies at once, into the change log */
   const canAdmin = st.api && !!st.user && !ownPage && st.user.isAdmin;
   const edit = askedEdit && (ownPage || canSuggest || canAdmin);
   if (askedEdit && !edit) nav.set('p-' + p.id);
-  const editWord = ownPage ? 'Edit my profile' : canSuggest ? 'Suggest changes' : canAdmin ? 'Edit this page' : '';
+  const editWord = ownPage ? 'Edit my profile' : canSuggest ? (approveFirst() ? 'Suggest changes' : 'Edit this page') : canAdmin ? 'Edit this page' : '';
   /* the sources cited for one field (born…) are not in the answer's list: they are fetched after the page is drawn */
   const fieldNums = own ? Object.keys(own.fieldSources).reduce((a: number[], k) => a.concat(own.fieldSources[k]), []) : [];
   const fieldCites = (field: string): string => { const l = own ? own.fieldSources[field] || [] : []; return l.map((n) => '<a class="cite" href="#src-' + esc(n) + '" data-src="' + esc(n) + '" aria-label="Source ' + esc(n) + '">' + esc(n) + '</a>').join('') + (l.length ? '<span class="pe-fs" data-fs="' + esc(l.join(' ')) + '" hidden>Family statement</span>' : ''); };
@@ -538,11 +539,11 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
      and for a member who cannot change the page (their link not confirmed yet), "Suggest a change", which opens its dialog here */
   const acts = (editWord ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit" data-w="' + editWord + '">' + editWord + '</a>' : '') +
     (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '') +
-    (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '') + shareButton('person', p.id, p.name);
+    (st.api && !ownPage && !canSuggest && !canAdmin && anyPage() && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '') + shareButton('person', p.id, p.name);
   const story = v.lifeStory.html(p, S, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
     (p.bio ? bioParagraphs(p.bio) : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>'));
   const head = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
-    (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
+    (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? NOT_YET : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
     '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1>' + (born ? '<p class="p-born" data-fact="born-name">' + esc(born.charAt(0).toUpperCase() + born.slice(1)) + '</p>' : '') + '<p class="p-dates" data-fact="dates">' + (dates ? esc(dates) : editWord ? '<span class="p-nodates">Dates not recorded</span>' : '') + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
     '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (p.surnameAtBirth && !p.birthSurname ? '<span class="ahn" data-fact="group"><span class="sr">Surname: </span>' + esc(p.surnameAtBirth) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated on the site</span>' : '') +

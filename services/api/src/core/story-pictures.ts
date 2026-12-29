@@ -61,6 +61,8 @@ export interface PictureDeps {
   now: () => number;
   /** The story is only looked at: the uploads it names are not there yet, and `store` is not called. */
   toCome?: boolean;
+  /** Which of the people in a new picture are to be asked first (core/hand.ts): they are left off it, and named in `asks`. */
+  asks?: (people: readonly string[]) => Promise<string[]>;
 }
 
 const refuse = (status: number, code: string, message: string): never => {
@@ -98,7 +100,9 @@ export interface SentPictures {
    * Makes the uploads waiting pictures (which uses them up) and gives the story as it is stored. Call it
    * once everything else that may be refused has been looked at, and `drop` when the story is then not stored.
    */
-  store(): Promise<{ markdown: string; hero?: unknown; pictures: DraftPicture[] }>;
+  store(): Promise<{ markdown: string; hero?: unknown; pictures: DraftPicture[]; asks: { mediaId: string; personId: string }[] }>;
+  /** Everybody said to be in the new pictures. */
+  people?: string[];
   drop(): Promise<void>;
 }
 
@@ -153,6 +157,7 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
   }
 
   const made = new Map<string, DraftPicture>();
+  const asks: { mediaId: string; personId: string }[] = [];
   const drop = async (): Promise<void> => {
     for (const p of made.values()) await discardWaitingPicture(deps.db, deps.blobs, p.id);
     made.clear();
@@ -162,6 +167,7 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
     ...(hero !== undefined ? { hero } : {}),
     ids: new Set([...uploads, ...carried.map((p) => p.id)]),
     drop,
+    people: [...new Set(fresh.flatMap((f) => f.people))],
     async store() {
       try {
         // read at the same time (each is its own run of the image function), stored one after the other
@@ -171,9 +177,12 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
           for (const r of read) if (r.status === 'fulfilled') for (const key of [r.value.imageKey, r.value.avatarKey]) await deps.blobs.remove(key);
           throw failed.reason;
         }
-        for (const [i, { upload, words, people }] of fresh.entries()) {
+        for (const [i, { upload, words, people: said }] of fresh.entries()) {
+          const ask = (await deps.asks?.(said)) ?? [];
+          const people = said.filter((p) => !ask.includes(p));
           const picture = (read[i] as PromiseFulfilledResult<Awaited<ReturnType<typeof preparePicture>>>).value;
           const id = await storeWaitingPicture(deps.db, people, { ...picture, uploadId: String(upload.id) }, words, { accountId: user.sub, origin: user.isAdmin ? 'admin' : 'self', nowMs: deps.now(), portrait: false });
+          asks.push(...ask.map((personId) => ({ mediaId: id, personId })));
           const place = typeof words.place === 'string' ? words.place : words.place?.name;
           made.set(String(upload.id), { id, ...(words.caption ? { caption: words.caption } : {}), ...(words.date ? { date: words.date } : {}), ...(place ? { place } : {}), ...(people.length ? { people } : {}), ...(words.page ? { page: words.page } : {}), ...(words.credit ? { credit: words.credit } : {}), w: picture.width, h: picture.height });
         }
@@ -183,7 +192,7 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
       }
       const now = (id: string): string => made.get(id)?.id ?? id;
       const stored = markdown.replace(/^( {0,3}!\[.*\]\(picture:)([^()\s]+)(\)[ \t]*)$/gm, (_all, before: string, id: string, after: string) => `${before}${now(id)}${after}`);
-      return { markdown: stored, ...(hero !== undefined ? { hero: typeof hero === 'string' ? now(hero) : hero } : {}), pictures: [...made.values(), ...carried] };
+      return { markdown: stored, ...(hero !== undefined ? { hero: typeof hero === 'string' ? now(hero) : hero } : {}), pictures: [...made.values(), ...carried], asks };
     },
   };
 }
