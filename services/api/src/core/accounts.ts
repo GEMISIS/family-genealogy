@@ -389,10 +389,10 @@ export type LinkChange =
   | { confirm: true; personId?: unknown }
   | { unlink: true; personId?: unknown; unconfirmed?: boolean };
 
-/** What stays behind on the page of the person a member was not: entries of theirs an administrator had approved, and changes to that page they had asked for. */
+/** What stays behind on the page of the person a member was not: entries of theirs that are on it, and changes to that page they had asked for. */
 export interface LeftBehind {
   personId: string;
-  approved: number;
+  onPage: number;
   changes: number;
   /** They had added that person themselves (core/joined.ts), who is out of the tree now; `parent`: the one they had named with them, and whether that person stays, because others hang on them. */
   gone?: { parent?: { name: string; stays: boolean } };
@@ -401,10 +401,10 @@ async function leftBehind(deps: AppDeps, sub: string, personId: string, join: Jo
   const there = async (id: string): Promise<boolean> => (await deps.db.query('SELECT 1 FROM fh.person WHERE id = $1', [id])).length > 0;
   if (join && !(await there(personId))) {
     const parent = join.parent?.made && join.parent.id ? { name: join.parent.name, stays: await there(join.parent.id) } : undefined;
-    return { personId, approved: 0, changes: 0, gone: parent ? { parent } : {} };
+    return { personId, onPage: 0, changes: 0, gone: parent ? { parent } : {} };
   }
   const changes = Number((await deps.db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND person_id = $2 AND status = 'pending' AND hidden_at IS NULL", [sub, personId]))[0].n);
-  return { personId, approved: (await addedAs(deps.db, sub, personId)).approved, changes };
+  return { personId, onPage: (await addedAs(deps.db, sub, personId)).onPage, changes };
 }
 
 /**

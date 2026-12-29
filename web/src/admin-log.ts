@@ -19,7 +19,7 @@ import type { AdminAccount, Change, HiddenList, HiddenStamp, ModerationTarget } 
 import { accountsBySub, refreshTabs, busy, buttons, flashAt, part, plural, reasonForm, say, stamp, whoIs } from './admin.ts';
 import { linked, named, needLinks, needNames, pictureCaption } from './admin-names.ts';
 import { recordApi } from './admin-record-api.ts';
-import { logRefs } from './log-refs.ts';
+import { TABLE_WORD, logRefs } from './log-refs.ts';
 import type { StoreError } from './types.ts';
 
 declare module './core.ts' {
@@ -115,11 +115,6 @@ function drawHidden(seq: number, said?: string): void {
 }
 
 /* ================= the change log ================= */
-/* the kinds of record the log names (its `table`), in words */
-const TABLE_WORD: Record<string, string> = {
-  person: 'Person', 'person-names': 'Names of a person', person_name: 'Name', parent_link: 'Parent link', partnership: 'Partnership', source: 'Source', source_file: 'File of a source', citation: 'Citation', media: 'Picture', media_person: 'Who is in a picture', story: 'Chapter', event: 'Life entry', occupation: 'Work', journey: 'Journey', organization: 'Organisation', service_record: 'Service record', place_to_visit: 'Place to visit',
-  field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', share: 'Share link', 'web-file': 'File from the web', record: 'Record',
-};
 const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Helped to sign in again (second step reset)', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled', 'signed-out-everywhere': 'Signed out everywhere',

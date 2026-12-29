@@ -15,7 +15,7 @@
    asks for them by id before it draws them. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
-import { approveFirst } from './hand.ts';
+import { AT_ONCE, approveFirst } from './hand.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { setupApi } from './setup-api.ts';
@@ -167,7 +167,8 @@ const ASKED = 'Sent. It is waiting for an administrator, and stays as it was unt
 function deleting(e: { review: StoryReview }): string {
   return '<p>' + (e.review === 'approved' ? (approveFirst() ? 'The entry goes from your story and from the family’s record. If it rests on a document, an administrator agrees to that first, and it stays until then.' : 'The entry goes from your story and from the family’s record.') : 'The entry is deleted from your story. This cannot be undone, but you can add it again.') + '</p>';
 }
-function sentAgain(form: HTMLElement): void { u.okMsg(form, 'Sent again. It is waiting for an administrator.'); }
+/* `shown`: where members' changes show at once, so does what is sent again (not of somebody who waits to be put in the tree) */
+function sentAgain(form: HTMLElement, shown: boolean): void { u.okMsg(form, shown ? 'Sent again. ' + AT_ONCE : 'Sent again. It is waiting for an administrator.'); }
 function set(id: string, value: string): void { const e = u.$(id); if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e instanceof HTMLSelectElement) e.value = value; }
 function heading(id: string, text: string): string { return '<h2 class="h3" id="' + id + '" tabindex="-1">' + esc(text) + '</h2>'; }
 /* a failure with no form to say it in: one line at the end of the element it concerns */
@@ -191,7 +192,8 @@ function contributionHtml(story: Story): string {
   if (!c) return '';
   const note = c.note ? '<p class="story-note"><b>The administrator’s note:</b> ' + esc(c.note) + '</p>' : '';
   if (c.status === 'approved') return '<div class="story-state"><p><span class="status approved">Approved</span> An administrator has approved what you added. It is part of the family record.</p>' + note + '</div>';
-  if (c.status === 'declined') return '<div class="story-state"><p><span class="status rejected">Declined</span> An administrator declined your latest additions. They are still here, marked “Declined” and visible to you and the administrators only. To send one in again, use “' + AGAIN + '” beside it.</p>' + note + '</div>';
+  /* (where what is added shows at once, something newer than what was declined may be on the page already) */
+  if (c.status === 'declined') return '<div class="story-state"><p><span class="status rejected">Declined</span> ' + (story.mode === 'publish-then-review' ? 'An administrator declined something you added. It is still here, marked “Declined” and visible to you and the administrators only. To send it again, correct it with “' + AGAIN + '” beside it.' : 'An administrator declined your latest additions. They are still here, marked “Declined” and visible to you and the administrators only. To send one in again, use “' + AGAIN + '” beside it.') + '</p>' + note + '</div>';
   return '<div class="story-state"><p><span class="status pending">Waiting for an administrator</span> ' + (story.mode === 'publish-then-review' ? 'Some of what you added before is still with the administrators, who approve it in one go. Anything you add now shows straight away.' : 'What you have added is with the administrators, who approve it in one go.') + '</p>' + note + '</div>';
 }
 function topBlock(box: HTMLElement, cx: Ctx): void {
@@ -248,9 +250,9 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
     if (!was && from !== null) body.fromYear = from;
     if (!was && to !== null) body.toYear = to;
     u.busy(go, true, 'Saving…');
-    (was ? storyApi.updateEvent(was, body).then((r) => r.waiting) : storyApi.addEvent(body).then(() => false)).then((waits) => {
+    (was ? storyApi.updateEvent(was, body).then((r) => ({ waits: r.waiting, shown: r.event.review === 'approved' })) : storyApi.addEvent(body).then(() => ({ waits: false, shown: false }))).then(({ waits, shown }) => {
       u.busy(go, false); mode(null);
-      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, waits ? ASKED : was ? 'Changed.' : 'Added. Add another, or go on.'); focusOn(where.focusId()); });
+      changed(cx, () => { if (resent) sentAgain(form, shown && !A.gated()); else u.okMsg(form, waits ? ASKED : was ? 'Changed.' : 'Added. Add another, or go on.'); focusOn(where.focusId()); });
     }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: where.focusId() }); });
   });
   cx.draws.push(draw); draw();
@@ -448,9 +450,9 @@ function eventsBlock(box: HTMLElement, cx: Ctx): Block {
     const was = editing, resent = again, body: StoryEventInput = was ? { kind: k[0], date: date || null, toYear: to, place: place || null, text: text || null } : { kind: k[0] };
     if (!was) { if (date) body.date = date; if (to !== null) body.toYear = to; if (place) body.place = place; if (text) body.text = text; }
     u.busy(go, true, 'Saving…');
-    (was ? storyApi.updateEvent(was, body).then((r) => r.waiting) : storyApi.addEvent(body).then(() => false)).then((waits) => {
+    (was ? storyApi.updateEvent(was, body).then((r) => ({ waits: r.waiting, shown: r.event.review === 'approved' })) : storyApi.addEvent(body).then(() => ({ waits: false, shown: false }))).then(({ waits, shown }) => {
       u.busy(go, false); mode(null);
-      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, waits ? ASKED : was ? 'Changed.' : 'Added. Add another, or go on.'); kind.focus(); });
+      changed(cx, () => { if (resent) sentAgain(form, shown && !A.gated()); else u.okMsg(form, waits ? ASKED : was ? 'Changed.' : 'Added. Add another, or go on.'); kind.focus(); });
     }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: where.focusId() }); });
   });
   lasts(); cx.draws.push(draw); draw();

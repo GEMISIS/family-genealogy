@@ -249,7 +249,7 @@ test('the mark: on the pill in place of the grade, and under the name on a chip'
 
 /* ---------- the administrator's side ---------- */
 const LINK = '/api/admin/users/u1/link';
-const ADDED = { sub: 'u1', email: 'rowan@family.test', name: 'Rowan Linden', personId: 'rowan-linden', personName: 'Rowan Linden', since: '2026-12-01T10:00:00Z', birthYear: 1999, parents: ['Ned Linden'], added: { homes: 1, events: 0, pictures: 0, approved: 0 }, details: { name: 'Rowan Linden', birthSurname: '', born: '1999', parents: '' }, candidates: [], namesakes: [],
+const ADDED = { sub: 'u1', email: 'rowan@family.test', name: 'Rowan Linden', personId: 'rowan-linden', personName: 'Rowan Linden', since: '2026-12-01T10:00:00Z', birthYear: 1999, parents: ['Ned Linden'], added: { homes: 1, events: 0, pictures: 0, onPage: 0, waiting: 1 }, details: { name: 'Rowan Linden', birthSurname: '', born: '1999', parents: '' }, candidates: [], namesakes: [],
   join: { relation: 'grandparent', sex: 'F', placed: true, relative: { personId: 'gus', name: 'Gus Linden' }, parent: { personId: 'ned', name: 'Ned Linden', made: true }, siblingOf: null } };
 async function identity(...links: Json[]): Promise<void> {
   st.user = { ...st.user, sub: 'admin', isAdmin: true, settled: true, personId: 'mia' };
@@ -260,7 +260,7 @@ async function identity(...links: Json[]): Promise<void> {
 test('the line says as what, through whom, and who else has the name; each relation in its words', async () => {
   await identity(ADDED);
   assert.match(at(), /Rowan Linden \(rowan@family\.test\) added themselves as a granddaughter of Gus Linden through Ned Linden \(added with them\)/);
-  assert.match(at(), /Has added 1 home\. You review that under Contributions/);
+  assert.match(at(), /Has added 1 home\. 1 waiting under Contributions\./);
   const join = ADDED.join;
   for (const [change, words] of [
     [{ relation: 'parent', parent: null }, /as the daughter of Gus Linden/], [{ relation: 'spouse', parent: null }, /as married to, or the partner of, Gus Linden/], [{ relation: 'uncle-aunt', sex: null }, /as a niece or nephew of Gus Linden through Ned Linden/],
@@ -280,7 +280,7 @@ test('yes in one tap; "Not them" says what goes, and what stays', async () => {
   assert.deepEqual(posts(LINK), [{ confirm: true, personId: 'rowan-linden' }]);
   assert.match(at(), /Rowan Linden is confirmed, and is in the tree like everybody else/);
   await identity(ADDED);
-  server['POST ' + LINK] = { ok: true, personId: null, linkStatus: 'none', left: { personId: 'rowan-linden', approved: 0, changes: 0, gone: { parent: { name: 'Ned Linden', stays: true } } } };
+  server['POST ' + LINK] = { ok: true, personId: null, linkStatus: 'none', left: { personId: 'rowan-linden', onPage: 0, changes: 0, gone: { parent: { name: 'Ned Linden', stays: true } } } };
   await press('Not them');
   assert.match(page.text(page.el('dlg')), /Take Rowan Linden off the tree again\?.*the entry they added is removed, with Ned Linden, the parent they named/s);
   page.el('dlg-ok').click(); await settle();
@@ -293,7 +293,7 @@ test('"They are someone else" is somebody who is in the tree: there is nobody to
   await press('They are someone else');
   assert.match(at(), /the entry they made for themselves is taken off the tree/);
   assert.throws(() => page.button('None of these: add as a new person'));
-  server['POST ' + LINK] = { ok: true, personId: 'val', linkStatus: 'confirmed', left: { personId: 'rowan-linden', approved: 0, changes: 0, gone: { parent: { name: 'Ned Linden', stays: false } } } };
+  server['POST ' + LINK] = { ok: true, personId: 'val', linkStatus: 'confirmed', left: { personId: 'rowan-linden', onPage: 0, changes: 0, gone: { parent: { name: 'Ned Linden', stays: false } } } };
   await press('Link to this person');
   assert.deepEqual(posts(LINK), [{ set: 'val', from: 'rowan-linden', unconfirmed: true }]);
   assert.match(at(), /out of the tree again, and so is Ned Linden/);

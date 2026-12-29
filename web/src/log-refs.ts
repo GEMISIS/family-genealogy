@@ -1,5 +1,12 @@
 /* Whom and which pictures the entries of the change log name by id, so that the log asks for them before it draws
-   them (admin-log.ts `rowName`, which reads the same columns). Pure: log-refs.test.ts. */
+   them (admin-log.ts `rowName`, which reads the same columns); and the words for the kinds of record. Pure: log-refs.test.ts. */
+
+/* the kinds of record the log names (its `table`), in words: every one the server writes has one */
+export const TABLE_WORD: Record<string, string> = {
+  person: 'Person', 'person-names': 'Names of a person', 'person-profile': 'Details of a person', person_name: 'Name', parent_link: 'Parent link', partnership: 'Partnership', source: 'Source', source_file: 'File of a source', citation: 'Citation', media: 'Picture', media_person: 'Who is in a picture', story: 'Chapter', event: 'Life entry', occupation: 'Work', journey: 'Journey', organization: 'Organisation', service_record: 'Service record', place_to_visit: 'Place to visit',
+  service_battle: 'Battle of a service record', battle: 'Battle', conflict: 'War', conflict_side: 'Side in a war', repository: 'Archive', association: 'Connection between people', alternate_fact: 'Differing account', enslaved_record: 'Record of an enslaved person', document: 'Research page',
+  field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', share: 'Share link', 'web-file': 'File from the web', record: 'Record',
+};
 
 /** What of an entry is read here (admin-api.ts `Change`). */
 export interface LogEntry { table: string; rowId: string; before: unknown; after: unknown; invited?: { personId: string } }
