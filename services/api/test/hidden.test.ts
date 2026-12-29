@@ -523,6 +523,37 @@ describe('somebody who waits for an administrator to say who they are', () => {
   });
 });
 
+describe('somebody who adds themselves through a relative', () => {
+  it('is offered nobody who is hidden, as the relative, among the names listed or on a card, and told nothing of them', async () => {
+    // (every route that shows people to an account that is not linked: a new one belongs in here)
+    expect(routes.filter((r) => r.path.startsWith('/api/setup/') && /\/(search|choose|join)$/.test(r.path)).map((r) => r.path)).toEqual(['/api/setup/identity/search', '/api/setup/relative/search', '/api/setup/relative/choose', '/api/setup/relative/join']);
+    const w = await world();
+    // the hidden one is a grandparent's child, an uncle's sister and wife, a parent on a card, and of the newcomer's own name
+    ok(await w.admin.post('/api/admin/people', { person: { name: 'Zandra Zanperson', id: 'zan-aunt', born: { d: '1961' }, living: 1, parents: ['gus', 'ivy'] } }));
+    ok(await w.admin.post('/api/admin/people', { person: { name: 'Kit Thorne', id: 'kit-thorne', born: { d: '1990' }, living: 1, parents: ['zan-aunt'] } }));
+    ok(await w.admin.post('/api/admin/partnerships', { a: 'zan-aunt', b: 'nil' }));
+    const { code } = await createGroupInvite(w.t.db, { label: 'Cousins', expiresDays: 7, maxUses: 3 }, 'fixture-admin', w.t.now());
+    const c = new Client(w.t.app);
+    await c.post('/api/auth/register', { email: 'ned@family.test', password: PASSWORD, givenName: 'Ned', familyName: 'Sedge', inviteCode: code });
+    ok(await c.post('/api/auth/confirm', { email: 'ned@family.test', code: w.t.auth.lastCode('ned@family.test'), password: PASSWORD }));
+    ok(await signIn(w.t, c, 'ned@family.test'));
+    const look = async (relation: string, name: string) => {
+      const found = ok(await c.post('/api/setup/relative/search', { relation, name })).body;
+      return [found, found.candidates.length ? ok(await c.post('/api/setup/relative/choose', { ref: found.candidates[0].ref })).body : null];
+    };
+    const all = async () => JSON.stringify([await look('grandparent', 'Gus Alder'), await look('uncle-aunt', 'Nil Stone'), await look('spouse', 'Kit Thorne'), await look('parent', 'Zandra Zanperson')]);
+    expect((await all()).match(/Zandra Zanperson/g)!.length).toBeGreaterThan(4);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'zan-aunt', reason: 'Private' }));
+    w.t.advance(86400_000);
+    ok(await signIn(w.t, c, 'ned@family.test'));
+    expect(await all()).not.toMatch(/Zan(?!alias)/);
+    // nor as "Is one of these you?", nor in what the last step says
+    const [, chosen] = await look('spouse', 'Kit Thorne');
+    const joined = await c.post('/api/setup/relative/join', { choice: chosen.choice, name: 'Zandra Zanperson' });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+  });
+});
+
 describe('a number is of what may be seen', () => {
   const sourceCounts = async (w: World, n: number) => { const { citedCount, names, alternates, associations, enslaved, links, occupations, service } = ok(await w.lee.get(`/api/sources/${n}`)).body; return { citedCount, names, alternates, associations, enslaved, links: links.length, occupations: occupations.length, service: service.length }; };
 

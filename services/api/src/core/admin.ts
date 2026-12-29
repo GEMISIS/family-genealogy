@@ -33,6 +33,7 @@ import { slugOf } from './blocks';
 import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
 import { copyDelivery } from './copies';
 import { noteCopyKept } from './web-copies';
+import { unmark } from './joined';
 import type { JourneyRecord } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { validatePatch } from './overlays';
@@ -589,6 +590,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
           const cols = Object.keys(values);
           await q.execute(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [into, ...cols.map((c) => values[c])]);
           await q.execute('DELETE FROM fh.person WHERE id = $1', [fromId]);
+          // (the kept one is not the work of somebody who added themselves alone)
+          await unmark(q, [fromId, into]);
           const merged = (await loadPeopleFull(q, [into])).people.get(into) as Person;
           const plan = new Plan();
           if (dryRun) throw new Preview(n, merged);

@@ -15,7 +15,7 @@ import { personPage } from '../core/person-page';
 import { viewerOf } from '../core/relative';
 import { BRANCH_CLOSED_MESSAGE } from '../core/research';
 import type { Snapshot } from '../core/snapshot';
-import { asSeenBy, lean, plain, profileUrl, ref, shorten, sourceView } from './shared';
+import { UNCONFIRMED, asSeenBy, lean, plain, profileUrl, ref, shorten, sourceView } from './shared';
 import type { ToolContext } from './shared';
 import { ToolError } from './shared';
 
@@ -173,7 +173,8 @@ function gapsOf(r: Read, id: string): Gap[] {
   const add = (gap: string, say: string, next?: string) => out.push({ gap, say, ...(next ? { next } : {}) });
   const living = p.living === 1 || p.minor === 1;
 
-  if (p.status && p.status !== 'confirmed') add('grade', `Their place in the tree is recorded as "${p.status}", not confirmed.`);
+  if (p.unconfirmed) add('unconfirmed', UNCONFIRMED[p.unconfirmed]);
+  else if (p.status && p.status !== 'confirmed') add('grade', `Their place in the tree is recorded as "${p.status}", not confirmed.`);
   if (!p.born?.d) add('birth-date', 'No birth date.');
   if (!p.born?.p) add('birth-place', 'No birthplace.');
   if (!living) {
@@ -278,7 +279,7 @@ export async function personAnswer(ctx: ToolContext, id: string, full: boolean):
   const p = page.person;
 
   const person: Record<string, unknown> = { id, name: p.name, url: profileUrl(ctx.deps, id), names: namesOfPerson(p, page.names) };
-  for (const [k, v] of Object.entries(p)) if (k !== 'id' && k !== 'name' && !ELSEWHERE.has(k)) person[k] = k === 'wall' ? plain(v) : v;
+  for (const [k, v] of Object.entries(p)) if (k !== 'id' && k !== 'name' && !ELSEWHERE.has(k)) person[k] = k === 'wall' ? plain(v) : k === 'unconfirmed' && p.unconfirmed ? UNCONFIRMED[p.unconfirmed] : v;
   // the record's own words and generations count from the root children: for a member with a person, theirs instead
   const me = viewerOf(snap, ctx.user.personId);
   if (me) {

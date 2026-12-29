@@ -101,6 +101,19 @@ export interface SelfConfirmedLink {
   details: IdentityRequestDetails;
   /** Who else they may be, closest first. */
   candidates: IdentityCandidate[];
+  /** They were not in the tree, and added themselves as a relative of somebody who is (services/api/src/core/joining.ts). */
+  join?: {
+    relation: string;
+    sex: string | null;
+    /** false: nobody could be found to tie them to, and an administrator places them */
+    placed: boolean;
+    relative: { personId: string | null; name: string };
+    /** the parent in between; `made`: added with them */
+    parent: { personId: string | null; name: string; made: boolean } | null;
+    siblingOf: string | null;
+  };
+  /** With `join`: others in the record of that very name. */
+  namesakes?: IdentityCandidate[];
 }
 
 /** What stays on the page of the person a member was not: entries of theirs that were approved, and changes to it they had asked for. */
@@ -108,6 +121,8 @@ export interface LeftBehind {
   personId: string;
   approved: number;
   changes: number;
+  /** They had added that person themselves, who is out of the tree now, and the parent they had named, unless others hang on that one. */
+  gone?: { parent?: { name: string; stays: boolean } };
 }
 
 /** What a member wrote when nobody in the tree matched them. Free text throughout. */
@@ -119,7 +134,7 @@ export interface IdentityRequestDetails {
   spouse?: string;
   relation?: string;
   /** They had said they were somebody in the tree, and an administrator said they are not. */
-  notThem?: { name: string; note: string };
+  notThem?: { name: string; note: string; added?: { relation: string; relative: string } };
 }
 
 /** An entry already in the record that a request may be about (core/setup.ts `LikelyPerson`). */
@@ -197,6 +212,8 @@ export interface AdminNotice {
   accountId: string;
   personId?: string;
   refId?: string;
+  /** of `identity-self-confirmed`: they added that person to the tree themselves */
+  added?: true;
   /** of `import-held`: how many of each kind */
   held?: Record<string, number>;
 }

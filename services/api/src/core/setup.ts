@@ -14,7 +14,7 @@
  * the setup before the question existed is asked it once, alone; nothing else of the setup comes back.
  *
  * Until identity is settled the account gets no family data: the router lets it reach its own account and these routes,
- * nothing else. But waiting stops nobody. While a request is with the administrators ((c), or a claim of (b) that waits), the
+ * nothing else. But waiting stops nobody. While a request is with the administrators ((d), or a claim of (b) that waits), the
  * account goes through all the later steps, about itself: its names and the answer to the research question are kept on
  * the account, and its homes, events and pictures on a provisional person nobody else can see (core/waiting.ts; the few
  * routes for it are the router's `WAITING`). `status` then says `waiting` and the step they are at. Whoever links the
@@ -50,20 +50,37 @@
  *       - they are someone else, in the record or added to it: the link moves, and all they added that no administrator
  *         has approved moves with it, in one transaction. Linked to somebody they have not seen they are asked "Is this
  *         you?" once; added as a new person they are not;
- *       - not them: the link goes, all of that is theirs again on a provisional person, and a request of (c) is made for
+ *       - not them: the link goes, all of that is theirs again on a provisional person, and a request of (d) is made for
  *         them (core/waiting.ts `refute`): they are told that they were not matched with that entry (`details.notThem`),
  *         and asked how they are related.
  *      EXCEPT an account that an administrator has said no to (`claimRule`, `removed`): one took its link away, or
  *      declined its request. It does not link itself again, as anybody, with no one looking: it has no search, it tells
- *      the administrators who it is (c), and a choice it was offered before is a claim that waits (`holdClaim`), which an
- *      administrator approves or turns into a request of (c).
+ *      the administrators who it is (d), and a choice it was offered before is a claim that waits (`holdClaim`), which an
+ *      administrator approves or turns into a request of (d).
  *      The search differs by kind: one that was invited or made as a particular person and answered "No, that is not
  *      me" is offered only people whose recorded birth year is the one typed (a name alone would say who is living).
  *      A claim that waits though its account may link itself (from when a group invite's did) is opened when its member
  *      next asks where they stand (`visit`, which is GET /api/setup): linked as above, with all they have added. If the
  *      person has an account by now, or is not in the record, the claim is closed (declined, by the account itself:
  *      `details.fell`), and they search again with all they have added kept.
- *  (c) Nobody matches: the member says who they are and how they are related, which becomes a
+ *  (c) Nobody matches: they add themselves, through a relative who is in the record (core/joining.ts): `findRelative`,
+ *      `chooseRelative`, `join`. They say what somebody is to them (a parent; a husband, wife or partner; a grandparent; an
+ *      uncle or aunt), find that person by name, and with one of the last two say which of the relative's children, or
+ *      brothers and sisters, is their own mother or father, or name one who is not listed. In one transaction the person is
+ *      made, and the parent they named, tied as they said; the account is linked to them as `self-confirmed` and settled;
+ *      and whatever waited is put there. An uncle or aunt whose parents are not in the record gives nothing to tie a new
+ *      parent to: nobody is invented, they are in, tied to nobody, and an administrator places them. The record is open to
+ *      them at once, as to a claimant, with the same limits, and naming a relative gives nothing over that relative's page.
+ *      They are in the record for everybody from that moment, marked as not confirmed wherever a person's grade is shown
+ *      (core/joined.ts). Somebody of the same name who is there already is put to them first: "Is one of these you?" is a
+ *      claim of (b). The handles of the two searches are never taken by one another. An account does this once, ever, and one
+ *      that an administrator has said no to (`removed`) never.
+ *      An administrator then says, on the Identity page, as of a claim:
+ *       - yes, that is them: the link is confirmed, and the mark goes;
+ *       - they are someone else in the record: the link moves with all they have added; the person they had made goes for
+ *         good, with the parent they named unless others hang on that person;
+ *       - not them: the same, and they wait with a request of (d), told that they could not be placed there.
+ *  (d) They cannot name anybody, or have been said no to: the member says who they are and how they are related, which becomes a
  *      request for the administrators. The administrators are shown the likely existing entries for
  *      it (`likelyPeople`) and approve by linking one of them, or by making a person row (refused as
  *      `namesake_exists` while someone of the same full name is in the record, unless the page says
@@ -72,7 +89,7 @@
  *      themselves. Somebody linked to an entry they have not seen is asked "Is this you?" once; a No gives them
  *      back what they had added (core/profile.ts `unlink`). Declined for good, the account stays unlinked and keeps
  *      its entries to itself, for a next request, until it is removed.
- *  (d) An administrator who is in nobody's place yet adds themselves (`addSelf`): there is no one they would have to ask,
+ *  (e) An administrator who is in nobody's place yet adds themselves (`addSelf`): there is no one they would have to ask,
  *      and in a new record nobody to find. The person is made, linked (confirmed) and settled in one step.
  *
  * The first administrator to settle who they are in a record without a root person becomes its root (core/roots.ts).
@@ -92,6 +109,9 @@ import type { Profile, ProfileService, SetupState } from './profile';
 import { AccountError, SETUP_STATES, identitySettled, isTaken, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
 import { plantRoot } from './roots';
+import type { Joining } from './joining';
+import { createJoining } from './joining';
+import { hasJoined, joinOf } from './joined';
 import { otherNames } from './snapshot';
 import type { Snapshot, TreeService } from './snapshot';
 import { fold, squash } from './tree';
@@ -184,6 +204,8 @@ export interface SetupStatus {
     approvalFirst?: boolean;
     /** With `find`: there is no search for this account, only the request to the administrators. */
     askOnly?: boolean;
+    /** With `find` and `waiting`: they may add themselves through a relative (`findRelative`, `chooseRelative`, `join`). */
+    mayJoin?: true;
     /** With `find`, for an administrator: they may add themselves (`addSelf`). `first`: the record has nobody in it yet, so there is nothing to search. */
     addSelf?: 'first' | 'missing';
   };
@@ -202,6 +224,8 @@ export interface AdminNotice {
   /** A person id where one is involved; never anything the member typed. */
   personId?: string;
   refId?: string;
+  /** With `identity-self-confirmed`: they added that person themselves. */
+  added?: true;
   held?: Record<string, number>;
 }
 
@@ -216,9 +240,15 @@ export interface SetupService {
   /** (b) "Yes, this is me": links the account as self-confirmed and settles identity; for an account that an
    *  administrator has said no to, a pending request for an administrator to approve instead. */
   claim(user: SessionUser, body: unknown): Promise<SetupStatus>;
-  /** (c) Nobody matched: a request for the administrators. From somebody who was not who they said, and has a request waiting because of it: what they add to that one. */
+  /** (c) Nobody matched: people in the record who may be the relative they name, at most three. */
+  findRelative: Joining['findRelative'];
+  /** (c) "This is my grandmother": who may be the parent in between, and a `choice` for `join`. */
+  chooseRelative: Joining['chooseRelative'];
+  /** (c) Adds them to the tree as what they said they are to that relative, linked as self-confirmed and settled. */
+  join: Joining['join'];
+  /** (d) They cannot name anybody: a request for the administrators. From somebody who was not who they said, and has a request waiting because of it: what they add to that one. */
   requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
-  /** (d) An administrator with no person: adds themselves to the tree as `{name, born?, birthSurname?, sex?}`, linked and settled. */
+  /** (e) An administrator with no person: adds themselves to the tree as `{name, born?, birthSurname?, sex?}`, linked and settled. */
   addSelf(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** Moves past a step after identity (settled, or waiting for an administrator): `{step, action: "done" | "skip"}`. */
   step(user: SessionUser, body: unknown): Promise<SetupStatus>;
@@ -262,7 +292,7 @@ function near(a: string, b: string): boolean {
   return a.length === b.length ? rest(a, b) : a.length > b.length ? a.slice(i + 1) === b.slice(i) : b.slice(i + 1) === a.slice(i);
 }
 
-const words = (s: string): string[] => squash(fold(s)).split(' ').filter((w) => w.length > 1);
+export const words = (s: string): string[] => squash(fold(s)).split(' ').filter((w) => w.length > 1);
 const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
 const nameWords = (s: string): string[] => words(s).filter((w) => !SUFFIXES.has(w));
 /** A name folded for comparing whole names: case, accents, punctuation and spacing do not count. */
@@ -290,12 +320,12 @@ export function strictName(typed: { name: string; birthSurname?: string }, perso
 }
 
 /** Whether one of a person's parents has a name with one of these (folded) words in it. */
-function parentFits(idx: Snapshot['index'], i: number, typed: string[]): boolean {
+export function parentFits(idx: Snapshot['index'], i: number, typed: string[]): boolean {
   return typed.length > 0 && idx.parents[i].some((j) => typed.some((w) => words(idx.people[j].name).includes(w)));
 }
 
 /** Whether a typed first name fits a word of somebody's name: the same, a slip of the pen, or one the beginning of the other. */
-const firstNear = (x: string, first: string): boolean => near(x, first) || (first.length >= 3 && (x.startsWith(first) || first.startsWith(x)) && x.length >= 3);
+export const firstNear = (x: string, first: string): boolean => near(x, first) || (first.length >= 3 && (x.startsWith(first) || first.startsWith(x)) && x.length >= 3);
 
 /**
  * Who has each word in one of their names, by position in the record: made once for a loaded record, so that a
@@ -320,7 +350,7 @@ function peopleByWord(idx: Snapshot['index']): Map<string, number[]> {
   return map;
 }
 /** Everyone `nameScore` or `strictName` could say yes to: both want the first name, so whoever has no word like it is out. */
-function maybeNamed(idx: Snapshot['index'], name: string): number[] {
+export function maybeNamed(idx: Snapshot['index'], name: string): number[] {
   const first = words(name)[0], strictFirst = nameWords(name)[0];
   const out = new Set<number>();
   for (const [w, who] of peopleByWord(idx)) if (w === strictFirst || firstNear(w, first)) for (const i of who) out.add(i);
@@ -413,6 +443,15 @@ export function nameScore(typed: { name: string; birthSurname?: string }, person
   return best;
 }
 
+/** Whether an administrator has said no to an account: took a person away from it, or declined its request, now or ever. */
+export async function saidNo(q: Queryable, sub: string): Promise<boolean> {
+  return (
+    (await q.query('SELECT 1 FROM fh.account WHERE id = $1 AND link_decided_at IS NOT NULL AND link_decided_by IS DISTINCT FROM $1', [sub])).length > 0 ||
+    (await q.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'declined' AND decided_by IS DISTINCT FROM $1 LIMIT 1", [sub])).length > 0 ||
+    (await q.query("SELECT 1 FROM fh.change_log WHERE table_name = 'account' AND row_id = $1 AND action = 'link-removed' LIMIT 1", [sub])).length > 0
+  );
+}
+
 /** What a member typed in a request, as text for matching. */
 function typedIn(details: unknown): { name: string; birthSurname: string; born: string; parents: string } {
   const d = isPlainObject(details) ? details : {};
@@ -480,9 +519,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
    * the audit entry of a link taken away, and a request declined by anybody but the account itself (`details.fell`).
    */
   async function claimRule(sub: string, profile: Profile): Promise<'at-once' | 'group' | 'invited' | 'removed'> {
-    if (profile.linkDecidedAt && profile.linkDecidedBy !== sub) return 'removed';
-    if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'declined' AND decided_by IS DISTINCT FROM $1 LIMIT 1", [sub])).length) return 'removed';
-    if ((await db.query("SELECT 1 FROM fh.change_log WHERE table_name = 'account' AND row_id = $1 AND action = 'link-removed' LIMIT 1", [sub])).length) return 'removed';
+    if (await saidNo(db, sub)) return 'removed';
     if (await joinedByGroup(db, sub)) return 'group';
     return profile.linkDecidedAt || (await invitedAsPerson(db, sub)) ? 'invited' : 'at-once';
   }
@@ -504,7 +541,10 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     if (!settled) {
       const requests = await db.query<Row>("SELECT id, status, note, details, created_at, decided_at FROM fh.identity_request WHERE account_id = $1 ORDER BY (status = 'pending') DESC, created_at DESC, id DESC LIMIT 1", [user.sub]);
       // their own request comes back with what they sent, so that any browser of theirs can show it
-      const last = requests[0] ? { ...requestView(requests[0]), ...(isPlainObject(requests[0].details) ? { details: requests[0].details } : {}) } : undefined;
+      // (not what names people by id: core/join.ts)
+      const { join: _join, ...wrote } = requests[0] && isPlainObject(requests[0].details) ? requests[0].details : {};
+      const last = requests[0] ? { ...requestView(requests[0]), ...(isPlainObject(requests[0].details) ? { details: wrote } : {}) } : undefined;
+      const mayJoin = async (): Promise<boolean> => !user.isAdmin && (await claimRule(user.sub, profile)) !== 'removed' && !(await hasJoined(db, user.sub)) && (await db.query(`SELECT 1 FROM fh.person WHERE ${notProvisional('id')} LIMIT 1`)).length > 0;
       if (typeof profile.personId === 'string' && profile.personId) {
         const person = card(await tree.get(), profile.personId);
         identity.mode = 'confirm';
@@ -515,12 +555,14 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         identity.mode = 'waiting';
         identity.request = last;
         identity.added = (await addedBy(db, [user.sub])).get(user.sub);
+        if (await mayJoin()) identity.mayJoin = true;
       } else {
         identity.mode = 'find';
         if (last) identity.lastRequest = last;
         const added = (await addedBy(db, [user.sub])).get(user.sub);
         if (added && added.homes + added.events + added.pictures) identity.added = added;
         if ((await claimRule(user.sub, profile)) === 'removed') Object.assign(identity, { approvalFirst: true, askOnly: true });
+        else if (await mayJoin()) identity.mayJoin = true;
         if (user.isAdmin) identity.addSelf = (await db.query(`SELECT 1 FROM fh.person WHERE ${notProvisional('id')} LIMIT 1`)).length ? 'missing' : 'first';
       }
     }
@@ -666,6 +708,29 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     return { id, status: 'declined', sub, ...(next ? { request: next } : {}) };
   }
 
+  /** Keeps these people as the ones the account may say it is, a quarter of an hour, in place of any it was offered before; the handles, and what is shown. */
+  async function offer(sub: string, personIds: readonly string[], typed: Record<string, string>): Promise<Candidate[]> {
+    const snap = await tree.get(), refs: Record<string, string> = {};
+    const candidates = personIds.map((id): Candidate => {
+      const ref = randomBytes(9).toString('base64url');
+      refs[ref] = id;
+      return { ref, ...(card(snap, id) as PersonCard) };
+    });
+    await kv.put({ pk: `IDFIND#${sub}`, sk: 'META', type: 'identity-candidates', refs, typed, ttl: Math.floor(now() / 1000) + CANDIDATE_TTL_SECONDS });
+    return candidates;
+  }
+  const joining = createJoining({
+    db, kv, tree, now, log: deps.log, offer,
+    profileOf: (sub) => profiles.get(sub, { fresh: true }),
+    refused: async (sub, profile) => (await claimRule(sub, profile)) === 'removed',
+    async joined(user, personId) {
+      deps.forgetUser(user.sub);
+      await arrived(user.sub);
+      await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId, added: true });
+      return done(user);
+    },
+  });
+
   /** The person an administrator adds for a member, with the parent links they chose. `typed`: what the member wrote of themselves. */
   async function makePerson(admin: SessionUser, body: Record<string, unknown>, typed: ReturnType<typeof typedIn>, reason: string): Promise<string> {
     if (!isPlainObject(body.person)) return refuse(400, 'invalid_input', 'Send the person to create as {person: {name, …}}, or {existingPersonId}.');
@@ -758,6 +823,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     notify,
     arrived,
 
+    ...joining,
+
     async visit(user) {
       await openClaim(user);
       return status(user);
@@ -833,14 +900,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       // name and year first, then name only; within each, a parent who matches, then the closer name
       scored.sort((a, b) => a.tier - b.tier || Number(b.parent) - Number(a.parent) || b.score - a.score || a.i - b.i);
       const top = scored.slice(0, MAX_CANDIDATES);
-      const refs: Record<string, string> = {};
-      const candidates: Candidate[] = top.map(({ i }) => {
-        const ref = randomBytes(9).toString('base64url');
-        refs[ref] = idx.people[i].id;
-        return { ref, ...(card(snap, idx.people[i].id) as PersonCard) };
-      });
-      // the handles live a quarter of an hour, for this account, and replace any earlier ones
-      await kv.put({ pk: `IDFIND#${user.sub}`, sk: 'META', type: 'identity-candidates', refs, typed: { name, birthSurname, born, parents: parentName }, ttl: Math.floor(now() / 1000) + CANDIDATE_TTL_SECONDS });
+      const candidates = await offer(user.sub, top.map(({ i }) => idx.people[i].id), { name, birthSurname, born: born ?? '', parents: parentName });
       // counts only: never the name or the date that was typed
       deps.log?.('identity_search', { sub: user.sub, candidates: candidates.length, matched: scored.length, nameOnly: scored.filter((x) => x.tier === 1).length });
       const used = await kv.get<{ pk: string; sk: string; n?: number }>(`RATE#${user.sub}`, `find-me#${nowIso().slice(0, 10)}`);
@@ -977,8 +1037,9 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const links: Record<string, unknown>[] = [];
       for (const a of self) {
         const sub = String(a.id), personId = String(a.person_id), name = `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), person = card(snap, personId);
+        const said = await claimOf(db, sub, personId), join = await joinOf(db, sub, personId), inTree = (id: string) => snap.index.pos.has(id);
         // what they say of themselves, should they turn out to be somebody else: the name on their account, and what they had searched with
-        const typed = typedIn(((await claimOf(db, sub, personId))?.details as Record<string, unknown> | undefined)?.typed);
+        const typed = typedIn((said?.details as Record<string, unknown> | undefined)?.typed);
         const wrote = { ...typed, name: name || typed.name, birthSurname: typed.birthSurname || String(a.birth_surname ?? '') };
         links.push({
           sub, email: a.email, name, personId, personName: person?.name ?? null, since: iso(a.identity_settled_at as Date | null),
@@ -987,6 +1048,16 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
           added: await addedAs(db, sub, personId),
           details: wrote,
           candidates: likelyPeople(snap, wrote, linked).filter((c) => c.personId !== personId),
+          // they added themselves: as what, through whom, and who else in the record has that very name
+          ...(join ? {
+            join: {
+              relation: join.relation, sex: join.sex ?? null, placed: !join.unplaced,
+              relative: { personId: inTree(join.relativeId) ? join.relativeId : null, name: join.relativeName },
+              parent: join.parent ? { personId: join.parent.id && inTree(join.parent.id) ? join.parent.id : null, name: join.parent.name, made: join.parent.made === true } : null,
+              siblingOf: join.siblingOf?.name ?? null,
+            },
+            namesakes: namesakeCandidates(snap, { name: person?.name ?? wrote.name }, linked).namesakes.filter((n) => n.personId !== personId).slice(0, MAX_CANDIDATES),
+          } : {}),
         });
       }
       return {

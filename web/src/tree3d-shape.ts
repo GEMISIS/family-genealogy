@@ -44,6 +44,8 @@ export interface TreeNode {
   more: number;
   /** a small tree: the partner of a descendant (not the descendant) */
   partner?: boolean;
+  /** words under the name in place of the years: that nobody has confirmed them yet */
+  mark?: string;
   /** a place in the tree's frame; an acorn's, a small tree's and the marker's are in the view's own frame (they do not turn with the tree) */
   pos: V3;
 }
@@ -265,11 +267,13 @@ export function buildTree(data: TreeData): TreeModel {
 
 /* ---------- the confirmed line ---------- */
 /** What the walk needs of a person: proven parents, sex, and how sure the record is of them. */
-export interface LinePerson { parents?: string[]; sex?: string; status?: string; possible?: number }
+export interface LinePerson { parents?: string[]; sex?: string; status?: string; possible?: number; unconfirmed?: string }
 /** Whether a person is sure enough to be drawn on Home's tree. `onSite`: in a record that grew on the site (grown.ts),
     where everyone is entered on somebody's word. That is graded "probable" however well they know their own parents, and
-    a tree that waited for "confirmed" would stay bare whoever its owner adds. */
-export function sureOf(q: LinePerson, onSite: boolean): boolean { return !q.possible && (q.status === 'confirmed' || (onSite && q.status === 'probable')); }
+    a tree that waited for "confirmed" would stay bare whoever its owner adds. Somebody who added themselves, and the
+    parent they named with it, are drawn in any record while they wait for an administrator (`unconfirmed`): their own
+    tree, and their relatives', would be without them otherwise. They carry their mark there. */
+export function sureOf(q: LinePerson, onSite: boolean): boolean { return !q.possible && (q.status === 'confirmed' || ((onSite || !!q.unconfirmed) && q.status === 'probable')); }
 /** The confirmed ancestors of one person, by Ahnentafel number (father 2n, mother 2n + 1; the smaller number when
     someone is an ancestor twice). Only proven parent links are followed, and only to a parent graded
     "confirmed" and not reached through a possible parent: the line stops at the first one who is not.

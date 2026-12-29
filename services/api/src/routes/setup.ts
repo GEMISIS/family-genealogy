@@ -48,9 +48,17 @@ export const setupRoutes: Route[] = [
   signedIn('POST', '/api/setup/identity/search', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.findMe(user, readJsonBody(req))))),
   // (b) "Yes, this is me": {ref}
   signedIn('POST', '/api/setup/identity/claim', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.claim(user, readJsonBody(req))))),
-  // (c) nobody matched: {name, birthSurname?, born?, parents?, spouse?, relation}
+  // (c) nobody matched, so they add themselves through a relative (core/joining.ts):
+  // {relation: "parent" | "spouse" | "grandparent" | "uncle-aunt", name, born?, parentName?} → at most three people
+  signedIn('POST', '/api/setup/relative/search', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.findRelative(user, readJsonBody(req))))),
+  // {ref} → {choice, relative, parents, sides}: who may be the parent in between
+  signedIn('POST', '/api/setup/relative/choose', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.chooseRelative(user, readJsonBody(req))))),
+  // {choice, name, born?, birthSurname?, sex?, parent?: {ref} | {name, sex?, living?, side?}, allowDuplicate?: true} → the status
+  // (409 namesake_exists {candidates}: "Is one of these you?", with handles for the claim above)
+  signedIn('POST', '/api/setup/relative/join', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.join(user, readJsonBody(req))))),
+  // (d) they cannot name anybody: {name, birthSurname?, born?, parents?, spouse?, relation}
   signedIn('POST', '/api/setup/identity/request', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.requestPerson(user, readJsonBody(req))))),
-  // (d) an administrator who is not in the tree adds themselves: {name, born?, birthSurname?, sex?, allowDuplicate?: true}
+  // (e) an administrator who is not in the tree adds themselves: {name, born?, birthSurname?, sex?, allowDuplicate?: true}
   // (409 namesake_exists {candidates} while one of that name is in the record)
   adminOnly('POST', '/api/setup/identity/add', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.addSelf(user, readJsonBody(req))))),
   // the steps after identity: {step: "details" | "picture" | "life", action: "done" | "skip"}

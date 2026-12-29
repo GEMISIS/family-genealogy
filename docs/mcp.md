@@ -288,8 +288,9 @@ somebody of that name already, nothing is sent and the answer lists who it may b
 An assistant acts as the relative who connected it, never as more. It cannot make anything join the record
 by itself: what it sends waits in the same review as what is typed into the site. An account that is not linked to somebody in
 the tree, or whose member has not said yet that the link is right, cannot connect one or make a token, and one made before reaches nothing: that holds for somebody
-who waits for an administrator too, though they can fill in their own details on the site meanwhile. (A group link's member who has said who they are is linked: they can
-connect one, and what it sends waits as everybody's does.) It cannot see accounts
+who waits for an administrator too, though they can fill in their own details on the site meanwhile. (A group link's member who has said who they are, or has added themselves to the tree through a relative, is linked: they can
+connect one, and what it sends waits as everybody's does.) Somebody who added themselves, and a parent they named with it, has `unconfirmed` in every
+answer, in words, until an administrator has confirmed them. It cannot see accounts
 or use any administrator function, and it cannot remove its own limits. The one exception is the next
 section.
 
@@ -345,7 +346,7 @@ entry in the audit trail says `via: assistant`. It can never change an administr
 one it acts for nor another's.
 
 **Not offered, on purpose**: group invites; sending an invitation by email (it is a person who says whose mailbox it is), or seeing the address one went to; making or unmaking an administrator; removing an account;
-saying who somebody is when they joined with a group link or asked to be added; seeing what they have filled in while they wait; resetting a second factor; hiding or removing
+saying who somebody is when they joined with a group link, added themselves or asked to be added; seeing what they have filled in while they wait; resetting a second factor; hiding or removing
 content; merging people; and everything else under `/api/admin`. Those need a person on the site.
 
 Think before you switch it on. An assistant reads what other people wrote (suggestions, notes, web pages it

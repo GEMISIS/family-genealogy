@@ -347,7 +347,8 @@ administrator's edit, an approved proposal and an undo alike.
 questions, the count of men checked: the records themselves are rows) and `visit/main` (the list of graves and the region table: the entries are rows);
 `action-list/main` + `action/<id>`, `wall-list/main` + `wall/<person id>`; and the live state of the
 task list (`action-state`, `action-taken`, `action-edit`, `action-note`, `action-proposal`) and
-`admin-notice`.
+`admin-notice`; and `unconfirmed/<person id>` (`{how, parents, partnership?}`): somebody who added themselves to the tree, or the parent they named with it,
+whom no administrator has confirmed yet (core/join.ts). It goes when one has, and with the person.
 
 **`tree_version`** — one row. Bumped in the same transaction as every write to anything the function
 keeps in memory.
@@ -381,7 +382,7 @@ ALTER the earlier migrations use on DSQL; the registration route looks a code up
 **`invite_use`** (007) — who joined with which group invite: key `account_id` (no foreign key, so
 the row outlives a removed account), `invite_id` → group_invite.id, `used_at`, `confirmed_at` (the
 emailed code was entered or the account has signed in; until then an abandoned registration gives
-its place back). An account made with a group invite is unlinked until its member picks themselves in the tree, which links it (`self-confirmed`).
+its place back). An account made with a group invite is unlinked until its member picks themselves in the tree, or adds themselves to it, which links it (`self-confirmed`).
 
 **`suggestion`**, **`attachment`** — who, about which person, the proposed change, its sources,
 status, who decided and when, the patch that was applied; uploaded files by S3 key.
@@ -419,7 +420,8 @@ story), `target_id` (no foreign key; null for something not made yet), `target_n
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
 administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`: a member who picked themselves) it is the person they chose. A claim is
 `approved` with `decided_by` the account itself when it linked them at once, `declined` by an administrator who said it is not them, and `pending` only
-for an account an administrator had said no to; one the account closed itself (`details.fell`) counts for nothing against it. While one waits, what the account adds is on a provisional person (`person.id` =
+for an account an administrator had said no to; `details.join` with it says that they added that person themselves, and what was made with them (core/join.ts: ids of people, for
+administrators and the loader only); one the account closed itself (`details.fell`) counts for nothing against it. While one waits, what the account adds is on a provisional person (`person.id` =
 `waiting <account id>`, hidden: core/waiting.ts). **`contribution`** — what a member added about themselves, as one item of
 the administrators' queue. `account_id` is no foreign key (migration 021): a contribution outlives a removed account.
 

@@ -7,8 +7,9 @@
      confirm   the account is tied to a person (by its invite, or by an administrator: also when one found or
                made the person in answer to a request): "Is this you?" Yes / No, asked once; nothing is settled before
      find      it is tied to nobody: name and birth year → at most three candidates → "This is me", which lets them in
-               at once as that person (an administrator is told, and looks afterwards), or "None of these" → a note for
-               the administrators. An account an administrator has said no to has the note only (`askOnly`)
+               at once as that person (an administrator is told, and looks afterwards), or "None of these" → they add
+               themselves through a relative who is in the tree (setup-join.ts), and are in just the same. Who can name
+               nobody writes a note for the administrators. An account an administrator has said no to has the note only (`askOnly`)
      add       an administrator adds themselves: at once in a record with nobody in it (`first`: the start of a new
                tree, nothing to search), and in place of the note when nobody matches
      waiting   that note is with the administrators, who have to add them to the tree first. It stops nobody: the
@@ -32,6 +33,7 @@ import { nav } from './nav.ts';
 import { SETUP_STEP_BOX, setupApi, setupSkip } from './setup-api.ts';
 import { dateField, dateRead, dateText, dateWire } from './datefield.ts';
 import { signOutSelf } from './sign-out-dialog.ts';
+import { SEXES, joinSteps, personCard, relationWords } from './setup-join.ts';
 import type { SetupAddSelf, SetupAdded, SetupCandidate, SetupIdentityRequest, SetupLaterStep, SetupPersonCard, SetupPersonRequest, SetupRequestDetails, SetupSearch, SetupStatus, SetupStepId, SetupStepStatus, SetupStepsView } from './setup-api.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
@@ -72,6 +74,8 @@ function addedText(a: SetupAdded | undefined): string {
 let typed: SetupSearch | null = null;
 /* an administrator whom nobody matches adds themselves (there is nobody else to ask) */
 let mayAdd = false;
+/* they may add themselves through a relative who is in the tree */
+let mayJoin = false;
 /* somebody who waits for an administrator: the step they opened again to add more to it, and that they will say later how they are related */
 let reopened: SetupLaterStep | null = null, tellLater = false;
 /* what somebody whose request was declined has added, which is kept */
@@ -149,6 +153,7 @@ function shell(n: number, s: SetupStatus): HTMLElement {
       'Before the family record opens, one thing has to be settled: who you are in the family tree. It takes a minute.') + '</p></div>' +
     (hello ? welcomeHtml(hello) : '') +
     (one ? '' : stepList(s)) +
+    (on && !ready && s.identity.mayJoin ? '<p class="setup-instead"><b>Do you know a relative who is in the family tree?</b> <button type="button" class="linkish" id="su-instead">Add yourself through them</button>, and the family record opens at once.</p>' : '') +
     ((s.settled || on) && s.state !== 'research' && !ready ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
     '<div id="setup-body"></div>' +
     (gate ? '<div class="setup-foot">' + (first ? '<p class="note">Setting this up for somebody else? Add them on <a href="#admin-people">the admin pages</a>, then invite them.</p>' : me && me.isAdmin ? '<p class="note">You are an administrator: <a href="#admin">the admin pages</a> are open to you already, for example to link your own account on the Users page.</p>' : '') +
@@ -157,6 +162,7 @@ function shell(n: number, s: SetupStatus): HTMLElement {
     '</div>');
   const out = u.$('setup-out'); if (out) out.addEventListener('click', () => { A.signOut(); });
   const all = u.$('setup-out-all'); if (all) signOutSelf(all);
+  const instead = u.$('su-instead'); if (instead) instead.addEventListener('click', () => { join(n, u.el('setup-body'), () => { draw(n, s, true); }, 'Go on as before', true); focusHead(true); });
   if (hello) u.el('su-notme').addEventListener('click', () => { notMe(n, hello.name, u.el('su-notme'), u.el('su-hello')); });
   return u.el('setup-body');
 }
@@ -216,6 +222,7 @@ function draw(n: number, s: SetupStatus, moved: boolean): void {
   if (!on) { reopened = null; tellLater = false; }
   kept = s.identity.mode === 'find' ? addedText(s.identity.added) : '';
   const asks = asksHow(s);
+  mayJoin = s.identity.mayJoin === true;
   if (asks) reopened = null;
   const box = shell(n, s), step = reopened || laterStep(s);
   if (asks) requestStep(n, box, undefined, false, s.identity.request?.details);
@@ -298,11 +305,6 @@ function researchStep(n: number, box: HTMLElement, root: boolean): void {
 /* ---------- identity: "Is this you?" ---------- */
 function born(c: SetupPersonCard): string { return c.birthYear ? 'born ' + c.birthYear : 'year of birth not on record'; }
 function andList(names: string[]): string { return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]; }
-/* all that is shown of a person before identity is settled: the name, the year of birth, the parents' names */
-function personCard(c: SetupPersonCard, action?: string): string {
-  return '<div class="setup-person"><p class="setup-name">' + esc(c.name) + '</p><dl class="facts small"><dt>Born</dt><dd>' + (c.birthYear ? esc(c.birthYear) : '<span class="note">Year not on record</span>') + '</dd><dt>Parents</dt><dd>' +
-    (c.parents.length ? esc(andList(c.parents)) : '<span class="note">None on record</span>') + '</dd></dl>' + (action || '') + '</div>';
-}
 function confirmStep(n: number, box: HTMLElement, person: SetupPersonCard): void {
   box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">Is this you?</h2>' +
     '<p>An administrator has tied your account to this person in the family tree. Check that it is you: the family record opens once you have answered.</p>' +
@@ -332,13 +334,13 @@ function confirmStep(n: number, box: HTMLElement, person: SetupPersonCard): void
 
 /* ---------- identity: "Who are you?" ---------- */
 function attemptsLine(left: number): string {
-  return left > 0 ? 'You can search ' + (left === 1 ? 'once more' : left + ' more times') + ' today.' : mayAdd ? 'That was the last search for today.' : 'That was the last search for today. If none of these is you, tell the administrators who you are, or try again tomorrow.';
+  return left > 0 ? 'You can search ' + (left === 1 ? 'once more' : left + ' more times') + ' today.' : mayAdd ? 'That was the last search for today.' : 'That was the last search for today. If none of these is you, ' + (mayJoin ? 'add yourself through a relative' : 'tell the administrators who you are') + ', or try again tomorrow.';
 }
 /* a request an administrator turned down, with their note; `next` is what the member can do now */
 /* (`fell`: nobody turned it down. The person they had chosen cannot be theirs any more, and they choose again) */
 function declinedNote(last: SetupIdentityRequest | undefined, next: string): string {
   const d = last && last.details, keeps = kept ? '<p>What you have added about yourself is kept: ' + esc(kept) + '.</p>' : '';
-  if (last && last.status === 'declined' && d && d.fell) return '<div class="admin-note setup-declined" role="status"><p><b>You said you are ' + esc(d.name) + '. ' + (d.fell === 'taken' ? 'That entry in the family tree has been linked to an account since' : 'That entry is not in the family tree any more') + ', so please look for yourself again.</b></p>' + keeps + '<p>If you do not find yourself, tell the administrators who you are.</p></div>';
+  if (last && last.status === 'declined' && d && d.fell) return '<div class="admin-note setup-declined" role="status"><p><b>You said you are ' + esc(d.name) + '. ' + (d.fell === 'taken' ? 'That entry in the family tree has been linked to an account since' : 'That entry is not in the family tree any more') + ', so please look for yourself again.</b></p>' + keeps + '<p>If you do not find yourself, ' + (mayJoin ? 'you can add yourself to the tree' : 'tell the administrators who you are') + '.</p></div>';
   return last && last.status === 'declined' ? '<div class="admin-note setup-declined" role="status"><p><b>' + (last.kind === 'claim' ? 'An administrator could not confirm that you are ' + esc(last.details && last.details.name ? last.details.name : 'the person you chose') + ' (you chose them on ' + esc(u.date(last.created)) + ').' : 'An administrator declined the request you sent on ' + esc(u.date(last.created)) + '.') + '</b></p>' +
     (last.note ? '<p>Their note: ' + esc(last.note) + '</p>' : '<p>They left no note.</p>') + keeps + '<p>' + next + '</p></div>' : '';
 }
@@ -360,16 +362,16 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
   dobWire('su-born'); wireSkip(n, keep);
   const again = u.$('su-again'); if (again) again.addEventListener('click', () => { keep(); requestStep(n, box, last); focusHead(true); });
   function keep(): SetupSearch { typed = { name: val('su-name'), birthSurname: val('su-birthname'), born: dobText(dobRead('su-born')), parentName: val('su-parent') }; return typed; }
-  /* the way on when nobody matches: a note for the administrators, or for one of them the form that adds them */
-  const TELL = mayAdd ? 'Add me to the tree' : 'Tell the administrators who I am';
-  function noneButton(label: string): string { return '<button type="button" class="btn' + (mayAdd ? '' : ' quiet') + '" id="su-none">' + esc(label) + '</button>'; }
-  function wireNone(): void { const b = u.$('su-none'); if (b) b.addEventListener('click', () => { keep(); if (mayAdd) addStep(n, box, false, last); else requestStep(n, box, last); focusHead(true); }); }
+  /* the way on when nobody matches: a relative who is in the tree, or a note for the administrators; for one of them the form that adds them */
+  const TELL = mayAdd || mayJoin ? 'Add me to the tree' : 'Tell the administrators who I am';
+  function noneButton(label: string, first = mayAdd): string { return '<button type="button" class="btn' + (first ? '' : ' quiet') + '" id="su-none">' + esc(label) + '</button>'; }
+  function wireNone(): void { const b = u.$('su-none'); if (b) b.addEventListener('click', () => { keep(); if (mayAdd) addStep(n, box, false, last); else if (mayJoin) join(n, box, () => { findStep(n, box, last); }, 'Back to the search', false, last); else requestStep(n, box, last); focusHead(true); }); }
   function show(list: SetupCandidate[], left: number): void {
     results.innerHTML = (list.length ?
       '<h3 class="h3" id="su-res-h" tabindex="-1">Is one of these you?</h3><ul class="setup-cands">' + list.map((c, i) => '<li>' + personCard(c, '<button type="button" class="btn" data-claim="' + i + '" aria-label="This is me: ' + esc(c.name) + ', ' + esc(born(c)) + '">This is me</button>') + '</li>').join('') + '</ul>' +
       '<div class="actions">' + noneButton(mayAdd ? 'None of these: add me to the tree' : 'None of these is me') + '</div>' :
-      '<h3 class="h3" id="su-res-h" tabindex="-1">Nobody matches</h3><p>Nobody in the record matches that name and year of birth. Check the spelling of your first name and surname and the year, try the surname you were born with, or ' + (mayAdd ? 'add yourself to the tree' : 'tell the administrators who you are: they can find your entry or add you') + '.</p>' +
-      '<div class="actions">' + noneButton(TELL) + '</div>') +
+      '<h3 class="h3" id="su-res-h" tabindex="-1">Nobody matches</h3><p>Nobody in the record matches that name and year of birth. Check the spelling of your first name and surname and the year, try the surname you were born with, or ' + (mayAdd || mayJoin ? 'add yourself to the tree' : 'tell the administrators who you are: they can find your entry or add you') + '.</p>' +
+      '<div class="actions">' + noneButton(TELL, mayAdd || mayJoin) + '</div>') +
       '<p class="note" id="su-left">' + esc(attemptsLine(left)) + '</p>';
     if (left <= 0) go.disabled = true;
     wireNone();
@@ -384,18 +386,7 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     wireNone();
     u.el('su-refused').focus();
   }
-  function claim(c: SetupCandidate, btn: HTMLButtonElement): void {
-    u.ask({ title: 'You are ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and puts it right if it is wrong.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
-      if (!sure || !A.current(n)) return;
-      u.busy(btn, true, 'One moment…');
-      setupApi.claim(c.ref).then((s) => { if (A.current(n)) apply(n, s, true); }, (e: StoreError) => {
-        if (e.code === 'signin' || !A.current(n)) return;
-        if (e.code === 'already_linked') { read(n, true); return; }
-        refused(e.code === 'person_taken' ? 'That person is already linked to an account. If it is you, ask an administrator to put it right; if it is not, search again or tell the administrators who you are.' :
-          e.code === 'invalid_choice' ? 'That choice has run out: the people a search shows can be chosen for 15 minutes, and once. Search again.' : (e.message || 'That did not work. Search again.'));
-      });
-    });
-  }
+  const claim = (c: SetupCandidate, btn: HTMLButtonElement): void => { sayMe(n, c, btn, refused); };
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const f = keep(), errs: FormError[] = [];
@@ -418,8 +409,8 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
       if (err.code === 'already_linked' || err.code === 'ask_administrator') { read(n, true); return; }
       if (err.code === 'too_many_attempts') {
         go.disabled = true;
-        u.showErrors(form, [{ id: '', msg: 'That is enough searches for today. Tell the administrators who you are (below) and they will link your account, or try again tomorrow.' }]);
-        results.innerHTML = '<div class="actions">' + noneButton(TELL) + '</div>';
+        u.showErrors(form, [{ id: '', msg: 'That is enough searches for today. ' + (mayAdd || mayJoin ? 'Add yourself to the tree (below)' : 'Tell the administrators who you are (below) and they will link your account') + ', or try again tomorrow.' }]);
+        results.innerHTML = '<div class="actions">' + noneButton(TELL, mayAdd || mayJoin) + '</div>';
         wireNone();
         return;
       }
@@ -429,10 +420,23 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
   });
 }
 
+/* "This is me", asked once more and said: they are in as that person. `refused`: what to say where it was not to be */
+function sayMe(n: number, c: SetupCandidate, btn: HTMLButtonElement, refused: (msg: string) => void): void {
+  u.ask({ title: 'You are ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and puts it right if it is wrong.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
+    if (!sure || !A.current(n)) return;
+    u.busy(btn, true, 'One moment…');
+    setupApi.claim(c.ref).then((s) => { if (A.current(n)) apply(n, s, true); }, (e: StoreError) => {
+      if (e.code === 'signin' || !A.current(n)) return;
+      if (e.code === 'already_linked') { read(n, true); return; }
+      refused(e.code === 'person_taken' ? 'That person is already linked to an account. If it is you, ask an administrator to put it right; if it is not, search again or tell the administrators who you are.' :
+        e.code === 'invalid_choice' ? 'That choice has run out: the people a search shows can be chosen for 15 minutes, and once. Search again.' : (e.message || 'That did not work. Search again.'));
+    });
+  });
+}
+
 /* ---------- identity: an administrator who is not in the tree adds themselves ---------- */
 /* `first`: there is nobody in the record yet, and this is the first page of a new site. The person is made, tied to the
    account and settled in one step; the next step of the setup follows. */
-const SEXES: [string, string][] = [['', 'Not recorded'], ['F', 'Female'], ['M', 'Male']];
 function addStep(n: number, box: HTMLElement, first: boolean, last: SetupIdentityRequest | null | undefined): void {
   const me = st.user, t = typed || { name: me ? (me.givenName + ' ' + me.familyName).trim() : '', birthSurname: me ? me.birthSurname : '', born: '', parentName: '' };
   box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">' + (first ? 'Add yourself' : 'Add yourself to the tree') + '</h2>' +
@@ -477,6 +481,22 @@ function addStep(n: number, box: HTMLElement, first: boolean, last: SetupIdentit
   });
 }
 
+/* ---------- identity: nobody matched, and they know a relative who is in the tree (setup-join.ts) ---------- */
+/* `waits`: they have sent the note for the administrators already, and go back to where it is; there is nothing to skip */
+function join(n: number, box: HTMLElement, back: () => void, backLabel: string, waits: boolean, last?: SetupIdentityRequest): void {
+  const me = st.user, t = typed || { name: me ? (me.givenName + ' ' + me.familyName).trim() : '', birthSurname: me ? me.birthSurname : '', born: '' };
+  joinSteps({
+    box, backLabel, bornProblem,
+    me: { name: t.name, birthSurname: t.birthSurname || '', born: t.born },
+    current: () => A.current(n),
+    tell: () => { if (waits) back(); else requestStep(n, box, last); focusHead(true); },
+    back: () => { back(); focusHead(true); },
+    skip: waits ? '' : skipButton(), wireSkip: () => { if (!waits) wireSkip(n, () => { /* what was typed of themselves is kept by the search */ }); },
+    apply: (s) => { typed = null; apply(n, s, true); }, read: () => { read(n, true); }, focus: () => { focusHead(true); },
+    claim: (c, btn, refused) => { sayMe(n, c, btn, refused); },
+  });
+}
+
 /* ---------- identity: nobody matched, a note for the administrators ---------- */
 /* `only`: this account has no search to go back to (an administrator decided about it: `askOnly`) */
 /* `sent`: they had said they were somebody in the tree, and are not. Their request waits already, with what is known of them; what it
@@ -485,7 +505,7 @@ function requestStep(n: number, box: HTMLElement, last: SetupIdentityRequest | u
   const t = sent ? { name: sent.name, birthSurname: sent.birthSurname, born: sent.born, parentName: sent.parents } : typed || { name: '', birthSurname: '', born: '', parentName: '' };
   const other = sent && sent.notThem;
   box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">' + (sent ? 'How are you related to the family?' : 'Tell the administrators who you are') + '</h2>' +
-    (sent ? (other ? '<p>An administrator had a look: the <b>' + esc(other.name) + '</b> in the family tree is somebody else, so your account was not matched with that entry.' + (other.note ? ' They wrote: “' + esc(other.note) + '”' : '') + '</p>' : '') +
+    (sent ? (other && other.added ? '<p>An administrator had a look, and could not place you in the family tree as ' + esc(relationWords(other.added.relation, other.added.relative)) + '. So the entry you had made for yourself has been taken off the tree again.' + (other.note ? ' They wrote: “' + esc(other.note) + '”' : '') + '</p>' : other ? '<p>An administrator had a look: the <b>' + esc(other.name) + '</b> in the family tree is somebody else, so your account was not matched with that entry.' + (other.note ? ' They wrote: “' + esc(other.note) + '”' : '') + '</p>' : '') +
       '<p>Nothing is lost. What you have added is kept, and you can go on adding to it. Say how you are related, so that an administrator can add you to the tree in the right place. Only the administrators see it.</p>' :
     (only ? declinedNote(last, 'You can send them a new request below.') + '<p>Your account is not linked to anyone in the family tree. Only an administrator can link it.</p>' : '') +
     '<p>An administrator has to add you to the family tree, or find you in it, before the family record opens. Say enough for them to place you; only the administrators see it. You can go on setting up your account meanwhile, and everything you enter is kept.</p>') +
@@ -563,7 +583,8 @@ function waitingStep(n: number, box: HTMLElement, s: SetupStatus): void {
     '<p>You said you are <b>' + esc(d && d.name ? d.name : 'someone in the family tree') + '</b>' + (d && d.born ? ', born ' + esc(d.born) : '') + '. That is usually confirmed within a day. Nothing is emailed: come back and sign in, and the family record is open to you.</p>' + saved :
     request ?
     '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator has to add you to the tree first</h2>' +
-    '<p>' + (d && d.notThem ? 'You were not matched with the <b>' + esc(d.notThem.name) + '</b> in the tree, so you will be added as yourself. ' : 'You told us who you are on <b>' + esc(u.date(request.created)) + '</b>, and nobody in the tree matched. ') + 'An administrator adds you, or finds you in it, usually within a day; the family record opens to you then. Nothing is emailed: come back and sign in to see. Everything you enter is kept.</p>' + saved +
+    '<p>' + (d && d.notThem ? (d.notThem.added ? 'You could not be placed as ' + esc(relationWords(d.notThem.added.relation, d.notThem.added.relative)) + ', so an administrator finds your place. ' : 'You were not matched with the <b>' + esc(d.notThem.name) + '</b> in the tree, so you will be added as yourself. ') : 'You told us who you are on <b>' + esc(u.date(request.created)) + '</b>, and nobody in the tree matched. ') + 'An administrator adds you, or finds you in it, usually within a day; the family record opens to you then. Nothing is emailed: come back and sign in to see. Everything you enter is kept.</p>' + saved +
+    (s.identity.mayJoin ? '<p class="setup-instead"><b>Do you know a relative who is in the family tree?</b> <button type="button" class="linkish" id="su-instead-here">Add yourself through them</button>, and the family record opens at once.</p>' : '') +
     (d && d.notThem ? '<p><button type="button" class="linkish" id="su-tell">' + (d.relation ? 'Change what you wrote about how you are related' : 'Say how you are related to the family') + '</button></p>' : '') +
     (sent.length ? '<details class="setup-sent"><summary>What you sent</summary><dl class="facts small answers">' + sent.map((x) => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('') + '</dl></details>' : '') :
     '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator needs to finish this</h2>' +
@@ -573,6 +594,8 @@ function waitingStep(n: number, box: HTMLElement, s: SetupStatus): void {
   box.querySelectorAll<HTMLButtonElement>('[data-open]').forEach((b) => {
     b.addEventListener('click', () => { const x = b.dataset.open; if (x === 'life' || x === 'picture' || x === 'details') { reopened = x; draw(n, s, true); } });
   });
+  const instead = u.$('su-instead-here');
+  if (instead) instead.addEventListener('click', () => { join(n, box, () => { waitingStep(n, box, s); }, 'Back', true); focusHead(true); });
   const tell = u.$('su-tell');
   if (tell) tell.addEventListener('click', () => { requestStep(n, box, undefined, false, d); focusHead(true); });
   const btn = u.el('su-check');

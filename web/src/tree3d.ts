@@ -462,7 +462,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   function nameFont(n: TreeNode): string { return (n.kind === 'self' ? '600 18px ' : n.kind === 'more' ? 'italic 13px ' : small(n) ? (n.gen < -2 ? '12px ' : '13.5px ') : '15px ') + FONT; }
   function subFont(n: TreeNode): string { return (small(n) ? '500 10px ' : '500 11.5px ') + UI; }
   /* the grove's names stand alone (the years are in the card): fewer words on a busy lawn */
-  function subOf(n: TreeNode): string { return n.kind === 'more' || n.kind === 'grove' || n.kind === 'acorn' ? '' : [n.years, n.more ? '+' + n.more.toLocaleString('en-US') + ' more' : ''].filter(Boolean).join(' · '); }
+  function subOf(n: TreeNode): string { return n.mark ? n.mark : n.kind === 'more' || n.kind === 'grove' || n.kind === 'acorn' ? '' : [n.years, n.more ? '+' + n.more.toLocaleString('en-US') + ' more' : ''].filter(Boolean).join(' · '); }
   /* where a name may stand: a person's above their marker, the trunk's on it; an acorn's over it or under it; a small
      tree's under its foot or over its crown (never beside, where it would seem to name the neighbour; the place it
      stood last is tried first, so names do not hop about) */
@@ -473,7 +473,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
       ctx.font = nameFont(n); nameW[i] = ctx.measureText(short(n.name)).width + 2;
       ctx.font = subFont(n); nameW[i] = Math.max(nameW[i], ctx.measureText(subOf(n)).width + 10); /* (with its backing) */
     }
-    const w = nameW[i], h = big ? 36 : n.kind === 'more' || n.kind === 'grove' || n.kind === 'acorn' ? 17 : 30, r = markR(i) + 3;
+    const w = nameW[i], h = big ? 36 : (n.kind === 'more' || n.kind === 'grove' || n.kind === 'acorn') && !n.mark ? 17 : 30, r = markR(i) + 3;
     let all: Box[];
     if (n.kind === 'acorn') {
       const top = p.y - acornSize(i) * 1.1 - 2;
