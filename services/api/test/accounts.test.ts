@@ -319,7 +319,7 @@ describe('"Is this you?"', () => {
     const t = makeApp();
     t.auth.adminCreateUser({ email: 'bea@family.test', temporaryPassword: TEMP });
     const { c } = await firstSignIn(t, 'bea@family.test');
-    expect((await c.get('/api/setup')).body.identity).toEqual({ mode: 'find' });
+    expect((await c.get('/api/setup')).body.identity).toEqual({ mode: 'find', mayJoin: true });
     const search = (body: Record<string, unknown>) => c.post('/api/setup/identity/search', body);
     // a name alone, a year alone, a first name alone, a surname alone: refused before anything is looked up
     for (const body of [{ name: 'Bea Alder' }, { born: '1975' }, { name: 'Bea', born: '1975' }, { name: 'Alder', born: '1975' }, { name: '', born: '' }, {}]) {

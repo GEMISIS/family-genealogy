@@ -165,7 +165,8 @@ Without mail:
 - Whoever holds a working invite can find out whether an address has an account here, by trying to register it (each address that has none uses the invite, or
   a place of a group link, up). With mail they could not: the code would go to the mailbox. So give links to those they are for.
 - Whoever joins with a group link and names a living relative without an account is let in as them at once, with or without mail, until an administrator
-  looks (**Admin** → **Identity**): give one only to people you would let in. Somebody who is not in the tree sees nothing of the record before an
+  looks (**Admin** → **Identity**): give one only to people you would let in. Somebody who is not in the tree can add themselves to it as the child, partner, grandchild, niece or
+  nephew of a relative who is, and is let in at once too; the family sees them there, marked as not confirmed, until an administrator looks. Whoever can name no relative sees nothing of the record before an
   administrator has added them. What they can do meanwhile is fill in their own details: at most 30 homes and events and 8 pictures, 75 MB of uploads a day. It is in the data folder like
   everything else, and goes when you remove the account.
 - Everybody uses an authenticator app.

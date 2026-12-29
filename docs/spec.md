@@ -775,7 +775,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   (precomputed child map and search strings; no per-request full scans beyond a linear filter).
 - `core/snapshot.ts` — the record as the API serves it, loaded from SQL and kept in memory until the one-row
   tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
-  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
+  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?") with `core/joining.ts`, `core/joined.ts` and `core/join.ts` (somebody who adds themselves through a relative) and `core/own-details.ts` (what they say of themselves, on their page),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
   `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts`, `core/unseen.ts` and `core/hidden-changes.ts` with
   `db/hidden.ts` (what hiding covers, and removing for good), `core/life.ts`, `core/times.ts`,
@@ -888,7 +888,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     - The read-only build reads the whole line from its files before the first drawing.
   - Home (`src/views.ts`) asks for `GET /api/home` and nothing else of the record. The numbers are the answer's. The tree
     is grown from its people: the confirmed line is walked over them (`confirmedAncestors`; in a record that grew on the site,
-    where everyone stands on somebody's word, whoever is graded `probable` is on it too: `sureOf`), six generations at most, and
+    where everyone stands on somebody's word, whoever is graded `probable` is on it too, and in any record somebody who added themselves and waits to be confirmed, marked: `sureOf`), six generations at most, and
     the Ahnentafel numbers in `line` beyond those are only counted, at the twig they lead to ("12 more confirmed ancestors
     beyond"). Only where the answer says it is `truncated` are more descendants asked for, a generation at a time. The
     read-only build answers the same from its files.
@@ -2267,7 +2267,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   and its expiry, and the page that makes one says so. The administrators get one notice (`identity-self-confirmed`; nothing is
   emailed), and what was said is kept as an `fh.identity_request` (`details.claim`, status `approved`, `decided_by` the account
   itself). A person who has an account cannot be claimed (`409 person_taken`, without saying whose it is), nor one who is hidden.
-- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`). Everything they add or
+- **What such a member may do before an administrator has confirmed them** (`linkStatus: "pending"`). But for their name and date of birth (below), everything they add or
   change about that person waits for an administrator, in every `selfContributions` mode: homes, events and pictures from My story, and
   every change to the page. They cannot suggest changes to anybody else's page or add people (`403 link_unconfirmed`), nobody
   asks them to agree to a change, and their consent to research opens no branch. They read the record as any member does, and may
@@ -2284,6 +2284,64 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
     they are told that they were not matched with that entry, and asked how they are related. Unlinking such an account on the Accounts page is the same.
   The steps of the setup they had done, and their answer about research, stay theirs each time. Of two such answers at once one holds: the other is
   `409 link_changed` or `409 already_decided`. Tests: `test/claims.test.ts`.
+- **What they say about themselves reaches their page** (`core/own-details.ts`), at once, as their own change: when an account links itself to
+  somebody who is in the record (a claim, or one made earlier that opens), in the same transaction, from what they looked for themselves with; and
+  whenever a linked member saves their names (`PATCH /api/me`: "Your details" of the setup, and the account page). It is written by the page editor's planner
+  (`planProfileChange`, on "I know this myself"), so it is cited to their family statement, is in the change log under their account
+  (reason "What they said about themselves on signing up"), and can be undone there.
+  - *Surname.* One that differs from the page's becomes the surname. The page's becomes the surname at birth where none is on record, with its middle
+    names; one on record stays, unless they gave another. Who looked for themselves under the name the tree has, and has another family
+    name on their account (with the same first name), goes by that one.
+  - *First name.* It fills an empty one or an initial. Another spelling becomes theirs, and the name as it was is kept as "also known as". A short form, or another
+    name altogether, is only added as "also known as". Middle names are added where there are none, and never taken out.
+  - *Date of birth* (a claim's). It fills an empty one and completes a year. In place of another date, that one is kept beside it as a rival value
+    (`alternate_fact`), as a year is that is completed. A bare year changes nothing about a date of that year.
+  - The parent's name of the search is written nowhere. What the editor refuses (a hidden field, a name past its length) is left out, and never stands in the way.
+  - *"Not them"*, *"They are someone else"* and unlinking put the page back in the same transaction, sources of the name and the date
+    included, and the log shows both. What somebody else has changed since stays as they left it. A confirmed link keeps it all.
+  Their homes, events and pictures are another matter: they wait for a review (above). Tests: `test/own-details.test.ts`, whose last one walks a whole
+  sign-up and says who sees what.
+- **Whoever is not in the tree adds themselves, through a relative who is** (`core/joining.ts`; rule (c) of `core/setup.ts`), and is in at
+  once like a claimant. An account does it once, ever.
+  - *The relative.* They say what that person is to them (`parent`; `spouse`: a husband, wife or partner; `grandparent`;
+    `uncle-aunt`) and give a first name and a surname; a year of birth and a parent's name are optional, and rank. At most three
+    cards: name, years of birth and death, the parents' names. The dead and those with an account are found; a child, somebody hidden,
+    and somebody born too long ago to be that to anyone living are not. A name counts as in the search for oneself (close is
+    enough), with every other name on record and the surname of a husband or wife. 6 searches a day, of their own. The handles are of
+    this search alone: `claim` does not take one, and this does not take one of `claim`'s.
+  - *The parent in between*, for a grandparent (their children) and an uncle or aunt (their brothers and sisters, and those of their
+    husband or wife): chosen from the list, or named when not listed, and then made with them, as a child of the
+    grandparent, or of the parents of the uncle, the aunt or the one they married (whose brother or sister it is, they say).
+    One who is named and is on the list under that very name is that one.
+  - *Not placed.* When that uncle's or aunt's parents are not in the record there is nothing to tie a new parent to. Nobody is
+    invented: the newcomer is made, tied to nobody, and let in, and the Identity page says whose niece or nephew they are and what their parent is
+    called.
+  - *Somebody of the same name* who is living and no child, or a would-be brother, sister or partner of the relative with nearly the same first name,
+    is put to them first: "Is one of these you?" is the claim above. "No, I am someone else" goes on, and the Identity page names whoever has that very name.
+  - *One transaction* makes the person (and the parent), their links or partnership, links the account (`self-confirmed`, settled),
+    answers a request of theirs that waits, puts what they had added meanwhile on the person, and keeps what they said in an answered
+    `fh.identity_request` (`details.claim`, `details.join`: `core/join.ts`). One notice (`identity-self-confirmed`, `added: true`).
+    If any of it fails there is nothing of it.
+  - *Seen, and marked.* They are in the record for everybody from then on, shown as any living person is, graded `probable` with
+    the evidence "Added by themselves when they joined."; so are the parent they named, the links and the partnership. A mark of its own says that nobody has
+    confirmed them: a page of `fh.document` (kind `unconfirmed`, under the person's id; no migration), which the loader (`db/tree-store.ts`) reads. What is served then
+    has `unconfirmed`: `"self"` on them, `"named"` on that parent, `true` on both sides' entry in `unions`. It stays when the account is removed, and is shown no more once an
+    administrator has confirmed the account or given the person another grade on their page. The app says it wherever a person's grade is shown ("Added themselves · not yet confirmed", "Named by a new member · not yet
+    confirmed": the profile, the People list, a card in the tree), under the name on every chip in a page's Family part, and on Home's tree, which draws
+    them in every record though they are `probable` (`sureOf`). An assistant reads it as `unconfirmed`, in a sentence.
+  - *What they may do* is what a claimant may, below. Naming a relative gives nothing over that relative's page: no change, no approval, no consent.
+  - *What an administrator says*, on the Identity page, each all or nothing: *"Yes, that is them"* confirms the link, and the mark goes, from the parent they came through
+    as well: whatever came with them and is still `probable` is `confirmed`. *"They are someone else"*, somebody in the tree: the account moves there with all
+    it has added, approved or not, to wait there; what others tied to the entry (pictures, children, a marriage) goes to that person too; the entry goes for
+    good, and the parent named with it, unless anybody else hangs on that one or an administrator has graded it since. Nothing they had said of themselves is written on the
+    person. *"Not them"*: the entry goes in the same way, everything they entered is theirs again on a provisional person, and they wait with
+    a request (`details.notThem.added: {relation, relative}`): told that they could not be placed there, and asked how they are related.
+    The connection may be corrected on their page like any other before or after; what an administrator put there keeps its grade.
+    An entry another person was merged into is not theirs alone any more: it has no mark and is never taken out. An assistant does not
+    unlink such an account (`403 needs_person`), for that takes a person out of the record.
+  - Whoever can name nobody writes to the administrators in words (`request`), and may still add themselves while that waits. An
+    account an administrator has said no to has that note only. An administrator without a person adds themselves without a relative (`add`).
+  Tests: `test/joining.test.ts`, `test/hidden.test.ts`; the pages: `web/src/setup-join.test.ts`.
 - **A claim that waits though its account may link itself** (from when a group link's did) is carried out by `GET /api/setup`, which the
   page asks for on every visit and at "Check again": linked as above, with all they had added, the request answered by the member
   themselves, and its notice replaced. If the person has an account by then, or is not in the record, the request is closed by the
@@ -2593,7 +2651,7 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions, root?: true}` (`root`: the tree is built around them, "Research scope and consent"). `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?, added?, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `approvalFirst` and `askOnly`, together: an administrator has said no to them; `addSelf`, for an
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, added?, mayJoin?: true, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `mayJoin`, also with `waiting`: they may add themselves through a relative; `approvalFirst` and `askOnly`, together: an administrator has said no to them; `addSelf`, for an
   administrator: they may add themselves; `first` while the record has nobody in it, when there is nothing to search),
   `{mode: "waiting", request: {id, status, kind, note, created, decidedAt, details}, added: {homes, events, pictures}}` (a request is with the admins, and
   `state` and `steps` go on through the later steps with `settled: false`; `added`: how much is kept for them, also with `find` after a request was declined;
@@ -2616,6 +2674,18 @@ section is the detail. `docs/database.md` describes every table and query.
   `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
   account. Ask an administrator."), `409 already_linked`.
+- `POST /api/setup/relative/search` `{relation: "parent"|"spouse"|"grandparent"|"uncle-aunt", name, born?, parentName?}` →
+  `{candidates: [{ref, name, birthYear, deathYear, died, parents: [names]}], more, attemptsLeft}`: at most 3 (`more`: there are others). `400 invalid_input`
+  without a first name and a surname, `429 too_many_attempts` after 6 a day, `409 already_linked`, `403 ask_administrator` for an account an
+  administrator has said no to or that has added itself before; those two from the next two routes as well. Logged as the relation and counts. `ref` is an opaque
+  handle: 15 minutes, this account, once, and for the next route only.
+- `POST /api/setup/relative/choose` `{ref}` → `{choice, relation, relative, parents: [{ref, name, birthYear, deathYear, of}], sides: [{ref, name}]}`: `parents`, who may be the
+  parent in between, and `of`, through whom; `sides`, with an uncle or aunt, they and whoever they married. Kept for an hour. `400 invalid_choice`.
+- `POST /api/setup/relative/join` `{choice, name, born?, birthSurname?, sex?: "F"|"M", parent?: {ref} | {name, sex?, living?: true, side?}, allowDuplicate?: true}` → the status, settled,
+  `linkStatus: "pending"`. `400 parent_needed` (with a grandparent, an uncle or an aunt), `400 impossible_years` (the parent's or grandparent's years rule
+  theirs out, in words), `400 invalid_choice`, `409 namesake_exists {candidates: [{ref, name, birthYear, parents}]}` (`ref` for `claim`), `409 conflict` (nothing was
+  done), `429` after 10 tries a day.
+  (All three are under `/api/setup/`, which is what the router opens to an account that is not settled.)
 - An account has one request or claim with the administrators at a time (`409 already_requested`, also of many sent
   at once: a short-lived `IDREQUEST#<sub>`/`META` lets one through) and sends at most 5 a day (`429 too_many_attempts`).
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
@@ -2733,11 +2803,12 @@ section is the detail. `docs/database.md` describes every table and query.
   `{add: {person: {name, …}, parents?: [ids], allowDuplicate?: true}, personId}` (a member who linked themselves to `personId` is somebody the record
   does not have: made and linked, settled; `409 namesake_exists {candidates}` as for a request). `personId` (with `set`: `from`) is who the page showed, and
   `unconfirmed: true` that the link was the member's own: `409 link_changed` when it is not so any more. →
-  `{ok, personId, linkStatus, left?: {personId, approved, changes}}` (`left`: what stays on the page of the person a member had chosen and is not). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
+  `{ok, personId, linkStatus, left?: {personId, approved, changes, gone?: {parent?: {name, stays}}}}` (`left`: what stays on the page of the person a member had chosen and is not; `gone`: they had added that person themselves, who is out of the record, and `stays` whether the parent they named is still in it). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
-- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, approved}, details, candidates}],
+- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, approved}, details, candidates, join?, namesakes?}],
   requests: [{id, sub, email, details, created, candidates}], total, more}`: the oldest 50 requests, `total` how many
-  wait, `more` what to send as `?after=` for the next 50 (null at the end). `candidates` are the entries already in the
+  wait, `more` what to send as `?after=` for the next 50 (null at the end). `join`, of somebody who added themselves: `{relation, sex, placed, relative: {personId, name}, parent: {personId, name, made} | null, siblingOf}`
+  (a `personId` is null when they are not in the record, or not any more), and `namesakes` others of that very name. `candidates` are the entries already in the
   record the request may be about, at most 10, closest first: `[{personId, name, born, died, living, minor,
   parents: [names], hasAccount, match}]` (`born`/`died` years or null). There is no privacy cap here: living or
   not, children too. `match` is `name-and-year` (the name fits, same or close, and the birth year is the one
@@ -2763,7 +2834,7 @@ section is the detail. `docs/database.md` describes every table and query.
   `409 already_decided` also while another administrator is deciding it. (No: the link goes and the
   administrators get an `identity-declined` notice; the person row stays for them to deal with.)
   A notice goes when the request, link or contribution it announced has been decided, or the contribution is in the queue no more.
-  `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:
+  `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?, added?}]}` (`type`:
   identity-declined, identity-self-confirmed, identity-request, contribution, and `import-held` with `held`);
   `POST /api/admin/notices/{id}/dismiss`. Notices are shown on the admin pages; nothing is emailed.
 - Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,

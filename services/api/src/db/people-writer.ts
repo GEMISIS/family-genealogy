@@ -31,7 +31,7 @@ export const BRANCH_SPEC: TableSpec = { table: 'fh.branch', key: ['id'], columns
 
 /** A record as it is compared and logged: without what belongs to the picture rows or to the reader, and the name parts (columns beside the record). */
 export function comparable(p: Person): Person {
-  const { media: _media, photo: _photo, overlay: _overlay, given: _given, surname: _surname, nickname: _nickname, birthSurname: _birth, birthSurnameDerived: _derived, surnameAtBirth: _atBirth, middle: _middle, middleDerived: _middleRead, birthMiddle: _birthMiddle, birthMiddleDerived: _birthMiddleRead, nameAtBirth: _nameAtBirth, ...rest } = p;
+  const { media: _media, photo: _photo, overlay: _overlay, unconfirmed: _unconfirmed, given: _given, surname: _surname, nickname: _nickname, birthSurname: _birth, birthSurnameDerived: _derived, surnameAtBirth: _atBirth, middle: _middle, middleDerived: _middleRead, birthMiddle: _birthMiddle, birthMiddleDerived: _birthMiddleRead, nameAtBirth: _nameAtBirth, ...rest } = p;
   return rest as Person;
 }
 
@@ -404,7 +404,7 @@ export async function planDeletePerson(q: Queryable, plan: Plan, id: string): Pr
   run('DELETE FROM fh.occupation WHERE person_id = $1', 5);
   run("DELETE FROM fh.alternate_fact WHERE subject_table = 'person' AND subject_id = $1", 5);
   run('DELETE FROM fh.association WHERE person_a_id = $1 OR person_b_id = $1', 5);
-  run("DELETE FROM fh.document WHERE kind = 'wall' AND id = $1", 1);
+  run("DELETE FROM fh.document WHERE kind IN ('wall', 'unconfirmed') AND id = $1", 2);
   run('DELETE FROM fh.contribution WHERE person_id = $1', 1);
   // a record of someone enslaved is that individual's: it stays, without the person who goes
   for (const c of ['held_by_person_id', 'received_by_person_id', 'linked_person_id']) run(`UPDATE fh.enslaved_record SET ${c} = NULL WHERE ${c} = $1`, 2);

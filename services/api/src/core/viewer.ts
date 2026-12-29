@@ -25,7 +25,7 @@ import type { LightPerson } from './types';
  * field of `PersonView`, or of an answer that has an ETag, changes, so that a browser holding the old shape is
  * not told 304. (core/parts.ts `SHAPE` is the same for the lists in parts.)
  */
-export const VIEW_SHAPE = 1;
+export const VIEW_SHAPE = 2;
 
 export const PEOPLE_MAX_WORDS = 100;
 export const ANCESTORS_DEFAULT_LIMIT = 400;

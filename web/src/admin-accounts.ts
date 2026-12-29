@@ -12,6 +12,7 @@ import type { AdminAccount, IdentityCandidate, IdentityDecided, IdentityDecision
 import { accountsBySub, askingIfLiving, busy, buttons, flashAt, part, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
 import { familyLines, familyLinesReady, needLinks, needNames, personName } from './admin-names.ts';
 import { recordApi } from './admin-record-api.ts';
+import { relationWords } from './setup-join.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
 
@@ -126,7 +127,9 @@ function linkForm(box: HTMLElement, o: { id: string; sub: string; name: string; 
 
 /* what stays on the page of the person they were not, and is an administrator's to look at */
 function leftSaid(r: { left?: LeftBehind }): string {
-  const l = r.left, who = l ? personName(l.personId) : '', n = (k: number, one: string, many: string): string => (k === 1 ? '1 ' + one : k + ' ' + many);
+  const l = r.left, gone = l?.gone;
+  if (gone) return ' The entry they had added is out of the tree again' + (gone.parent ? gone.parent.stays ? '. ' + gone.parent.name + ', the parent they had named, stays: others hang on that entry by now.' : ', and so is ' + gone.parent.name + ', the parent they had named.' : '.');
+  const who = l ? personName(l.personId) : '', n = (k: number, one: string, many: string): string => (k === 1 ? '1 ' + one : k + ' ' + many);
   if (!l || !(l.approved + l.changes)) return '';
   return ' On the page of ' + who + (l.approved ? ' ' + n(l.approved, 'entry of theirs stays', 'entries of theirs stay') + ' that an administrator had approved: remove ' + (l.approved === 1 ? 'it' : 'them') + ' there if wrong.' : '') +
     (l.changes ? (l.approved ? ' And ' : ' ') + n(l.changes, 'change they asked for there still waits', 'changes they asked for there still wait') + ' in the review queue.' : '');
@@ -251,7 +254,7 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
     '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Is this them?</h2>' +
-    '<p class="note">They joined with an invitation, said who they are in the tree, and are in as that person already. What they add there waits for you before the family sees it, and their branch is closed to research until you say yes. If you are not sure, ask them, or ask a relative.</p><div id="idn-self"></div>' +
+    '<p class="note">They joined with an invitation, said who they are in the tree, and are in as that person already; or they were not in the tree, and added themselves as a relative of somebody who is. What they add there waits for you before the family sees it, and their branch is closed to research until you say yes. If you are not sure, ask them, or ask a relative.</p><div id="idn-self"></div>' +
     '<div id="idn-held" hidden><h3 class="h3 idn-h">Waiting to be let in</h3><p class="note">These have to wait: an administrator had said no to them before, or they have not been back since they chose. The family record is closed to them until you approve.</p><div id="idn-claim"></div></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. They fill in their own details meanwhile, which go to whoever you link them to. Their account sees no family data until you have decided and, when you link it to somebody already in the tree, until they have answered “Is this you?”.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
   drawIdentity(seq);
@@ -296,12 +299,27 @@ function addedLine(x: IdentityRequest): string {
 const whose = (x: { name: string; email: string }): string => (x.name ? x.name + ' (' + x.email + ')' : x.email);
 const bornOf = (x: { birthYear: number | null; parents: string[] }): string => (x.birthYear ? 'born ' + x.birthYear : 'year of birth not on record') + (x.parents.length ? ' · parents ' + x.parents.join(' and ') : '');
 
+/* who somebody who added themselves says they are: to whom, through whom, and what is left to do */
+function joinedAs(x: SelfConfirmedLink, pname: string): { said: string; more: string } | null {
+  const j = x.join;
+  if (!j) return null;
+  const link = (p: { personId: string | null; name: string }): string => (p.personId ? '<a href="#p-' + esc(p.personId) + '">' + esc(p.name) + '</a>' : '<b>' + esc(p.name) + '</b>'), mark = '\u0001';
+  const as = esc(relationWords(j.relation, mark, j.sex)).replace(mark, link(j.relative));
+  const through = j.parent && j.placed ? ' through ' + link(j.parent) + (j.parent.made ? ' <span class="note">(added with them)</span>' : '') : '';
+  const twins = x.namesakes || [];
+  return {
+    said: 'added themselves as ' + as + through + (j.placed ? '' : ': <b>not placed</b>'),
+    more: (j.placed ? '' : '<p class="idn-place">The tree does not say who the parents of ' + (j.siblingOf ? esc(j.siblingOf) : esc(j.relative.name)) + ' are, so <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a> is tied to nobody yet.' + (j.parent ? ' Their mother or father, they say, is <b>' + esc(j.parent.name) + '</b>, a brother or sister of ' + esc(j.siblingOf || j.relative.name) + '.' : '') + ' Add the connection on their page.</p>') +
+      (twins.length ? '<p class="idn-place">There is another of that name in the tree: ' + twins.map((c) => '<a href="#p-' + esc(c.personId) + '">' + esc(c.name) + '</a> <span class="note">(' + esc(candidateYears(c)) + ')</span>').join(', ') + '. If that is them, use “They are someone else”.</p>' : ''),
+  };
+}
+
 /* Whoever linked themselves, one tap each: yes, that is them; they are someone else (chosen or added under the line); not them. */
 function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said: string) => void): void {
   box.innerHTML = links.length ? '<ul class="idn-claim-list idn-self-list">' + links.map((x, i) => {
-    const who = whose(x), pname = personName(x.personId, x.personName), some = countAdded(x.added), ok = x.added ? x.added.approved : 0;
+    const who = whose(x), pname = personName(x.personId, x.personName), some = countAdded(x.added), ok = x.added ? x.added.approved : 0, joined = joinedAs(x, pname);
     const act = (what: string, cls: string, label: string, more: string): string => '<button type="button" class="btn' + cls + ' small" data-self="' + what + '" data-i="' + i + '"' + (what === 'other' ? ' aria-expanded="false" aria-controls="idn-other-' + i + '"' : '') + '>' + label + '<span class="sr">: ' + esc(more) + '</span></button>';
-    return '<li><p><b>' + esc(who) + '</b> says they are <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(bornOf(x)) + ')' + (x.since ? ' · since ' + esc(u.date(x.since)) : '') + '</span></p>' +
+    return '<li><p><b>' + esc(who) + '</b> ' + (joined ? joined.said + ' <span class="note">· in the tree as <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a>, ' + (x.birthYear ? 'born ' + x.birthYear : 'year of birth not given') : 'says they are <a href="#p-' + esc(x.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(bornOf(x)) + ')') + (x.since ? ' · since ' + esc(u.date(x.since)) : '') + '</span></p>' + (joined ? joined.more : '') +
       '<p class="note idn-added">' + (some ? 'Has added ' + some + (ok ? '; ' + (ok === 1 ? '1 of them is' : ok + ' of them are') + ' approved already.' : '. You review that under <a href="#admin-contributions">Contributions</a>.') : 'Has added nothing yet.') + '</p>' +
       '<span class="actions">' + act('yes', '', 'Yes, that is them', who + ' is ' + pname) + act('other', ' quiet', 'They are someone else', who + ' is not ' + pname) + act('no', ' quiet', 'Not them', who + ' is not ' + pname) + '</span>' +
       '<p class="field-err" id="idn-self-err-' + i + '" role="alert" hidden></p><div class="idn-other" id="idn-other-' + i + '" hidden></div></li>';
@@ -313,7 +331,7 @@ function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said:
         const open = other.hidden;
         other.hidden = !open; b.setAttribute('aria-expanded', String(open)); other.innerHTML = '';
         if (open) other.appendChild(requestCard({ id: 'self-' + x.sub, sub: x.sub, email: x.email, created: x.since, details: x.details, candidates: x.candidates }, undefined, done, {
-          account: name, pname,
+          account: name, pname, added: !!x.join,
           decide: (body) => ('existingPersonId' in body ? askingIfLiving((living) => adminApi.someoneElse(x, body, living)) : 'person' in body ? adminApi.someoneElse(x, body.parents ? { person: body.person, parents: body.parents, ...(body.allowDuplicate ? { allowDuplicate: true as const } : {}) } : { person: body.person, ...(body.allowDuplicate ? { allowDuplicate: true as const } : {}) }) : Promise.reject(new Error('Choose who they are.')))
             .then((r) => ({ id: x.sub, status: 'approved' as const, sub: x.sub, ...(r.personId ? { personId: r.personId } : {}), settled: 'person' in body, ...(r.left ? { left: r.left } : {}) })),
         }));
@@ -322,7 +340,8 @@ function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said:
       const go = (): void => {
         busy(b, true, 'Saving…');
         (what === 'yes' ? adminApi.yesThem(x) : adminApi.notThem(x)).then((r) => {
-          done(what === 'yes' ? name + ' is ' + pname + '. What they have added is under Contributions, for you to look at.' : 'Noted: ' + name + ' is not ' + pname + '. They are told, and are among the requests to be added now, with everything they have filled in.' + leftSaid(r));
+          if (x.join) { store.invalidate(); A.reloadIndex(); }
+          done(what === 'yes' ? (x.join ? pname + ' is confirmed, and is in the tree like everybody else.' : name + ' is ' + pname + '.') + ' What they have added is under Contributions, for you to look at.' : (x.join ? 'Noted. ' + name + ' is told, and is' : 'Noted: ' + name + ' is not ' + pname + '. They are told, and are') + ' among the requests to be added now, with everything they have filled in.' + leftSaid(r));
         }, (e: StoreError) => {
           busy(b, false);
           if (decidedMeanwhile(e)) { done(say(e, LINK_REFUSED)); return; }
@@ -330,7 +349,11 @@ function drawSelfMade(box: HTMLElement, links: SelfConfirmedLink[], done: (said:
         });
       };
       if (what === 'yes') { go(); return; }
-      u.ask({ title: name + ' is not ' + pname + '?', body: '<p>The family record closes to them. They are told, kindly, that they were not matched with this entry, and asked how they are related. They keep everything they have filled in that nobody has approved yet.</p><p>If you know who they are, use “They are someone else” instead: then it goes to the right person at once.</p>', ok: 'Not them', cancel: 'Go back' }).then((sure) => { if (sure) go(); });
+      if (x.join) {
+        u.ask({ title: 'Take ' + pname + ' off the tree again?', body: '<p>The family record closes to them, and the entry they added is removed' + (x.join.parent && x.join.parent.made ? ', with <b>' + esc(x.join.parent.name) + '</b>, the parent they named, unless others hang on that entry' : '') + '. They are told, kindly, that they could not be placed there, and asked how they are related. They keep everything they have filled in about their life.</p><p>If only the connection is wrong, go back and correct it on their page instead. If they are somebody who is in the tree already, use “They are someone else”.</p>', ok: 'Not them', cancel: 'Go back' }).then((sure) => { if (sure) go(); });
+        return;
+      }
+      u.ask({ title: name + ' is not ' + pname + '?', body: '<p>The family record closes to them. They are told, kindly, that they were not matched with this entry, and asked how they are related. They keep everything they have filled in that nobody has approved yet, and the name and date of birth they gave go from ' + esc(pname) + '’s page again.</p><p>If you know who they are, use “They are someone else” instead: then it goes to the right person at once.</p>', ok: 'Not them', cancel: 'Go back' }).then((sure) => { if (sure) go(); });
     });
   });
 }
@@ -397,15 +420,16 @@ function candidateYears(c: IdentityCandidate): string {
    `instead`: the same for somebody who linked themselves to `pname` and is not them, under their line: whom they are to be. There is no
    declining in that ("Not them" is on the line), and it is another call. */
 type Decided = IdentityDecided & { left?: LeftBehind };
-interface Instead { account: string; pname: string; decide(body: IdentityDecision): Promise<Decided> }
+/* `added`: `pname` is an entry they made themselves, which goes when they are somebody else: there is nobody to add */
+interface Instead { account: string; pname: string; added: boolean; decide(body: IdentityDecision): Promise<Decided> }
 function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done: (said: string) => void, instead?: Instead): HTMLElement {
   const el = document.createElement(instead ? 'div' : 'article'), rid = safeId(x.id), d = x.details || {}, acct = instead ? instead.account : account ? account.name || account.email : x.email, asked = d.name || acct;
   if (!instead) el.className = 'card sg st-pending';
   const decide = (body: IdentityDecision): Promise<Decided> => (instead ? instead.decide(body) : adminApi.decideRequest(x.id, body));
-  const cands = x.candidates || [], ready = !!d.name, ways = waysFor(ready, cands.length > 0).filter((w) => !instead || w[0] !== 'decline');
+  const cands = x.candidates || [], added = !!instead && instead.added, ready = !!d.name && !added, ways = waysFor(ready, cands.length > 0).filter((w) => !instead || (w[0] !== 'decline' && !(added && w[0] === 'new')));
   const wrote: [string, string | undefined][] = [['Full name', d.name], ['Birth surname', d.birthSurname], ['Born', d.born], ['Parents', d.parents], ['Husband, wife or partner', d.spouse], ['How they are related', d.relation]];
-  el.innerHTML = (instead ? '<p>Who is ' + esc(acct) + ', if not ' + esc(instead.pname) + '? <span class="note">What they have added and nobody has approved yet goes to whoever you choose.</span></p>' : '<header class="card-h"><span class="status pending">Waiting for you</span><h2>' + esc(asked) + ' asks to be added</h2><p class="note">From the account of ' + esc(acct) + ' <span class="note">(' + esc(x.email) + ')</span>' + (x.created ? ' · sent ' + esc(u.date(x.created)) : '') + '</p></header>') +
-    (d.notThem ? '<p class="note">They said they were the ' + esc(d.notThem.name) + ' in the tree, and an administrator said they are not.' + (d.relation ? '' : ' They have been asked how they are related.') + '</p>' : '') + addedLine(x) +
+  el.innerHTML = (instead ? '<p>Who is ' + esc(acct) + (added ? ' in the tree' : ', if not ' + esc(instead.pname)) + '? <span class="note">' + (added ? 'What they have added goes to whoever you choose, and the entry they made for themselves is taken off the tree.' : 'What they have added and nobody has approved yet goes to whoever you choose.') + '</span></p>' : '<header class="card-h"><span class="status pending">Waiting for you</span><h2>' + esc(asked) + ' asks to be added</h2><p class="note">From the account of ' + esc(acct) + ' <span class="note">(' + esc(x.email) + ')</span>' + (x.created ? ' · sent ' + esc(u.date(x.created)) : '') + '</p></header>') +
+    (d.notThem && d.notThem.added ? '<p class="note">They had added themselves as ' + esc(relationWords(d.notThem.added.relation, d.notThem.added.relative)) + ', and an administrator said that this is not right.' + (d.relation ? '' : ' They have been asked how they are related.') + '</p>' : d.notThem ? '<p class="note">They said they were the ' + esc(d.notThem.name) + ' in the tree, and an administrator said they are not.' + (d.relation ? '' : ' They have been asked how they are related.') + '</p>' : '') + addedLine(x) +
     (instead ? '' : '<p class="fam-label">What they wrote</p><dl class="facts small">' + wrote.filter((w) => w[1]).map((w) => '<dt>' + w[0] + '</dt><dd>' + esc(w[1]) + '</dd>').join('') + '</dl>') +
     (cands.length ? '<p class="fam-label">Already in the record?</p><p class="hint">People whose names match what they wrote, closest first. Link the account to one of them rather than adding them a second time.</p><ul class="idn-cands">' +
       cands.map((c, i) => {
@@ -416,7 +440,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
     (ready ? '<div class="idn-new"><p class="fam-label">As a new person</p><p><b>' + esc(d.name) + '</b>' + (d.born ? ', born ' + esc(d.born) : '') + ', recorded as living.' + (d.parents ? ' <span class="note">Not tied to their parents yet: “Change details first” does that too.</span>' : '') + '</p>' +
       '<div class="actions"><button type="button" class="btn' + (cands.length ? ' quiet' : '') + '" data-quick>' + (cands.length ? 'None of these: add' : 'Add') + ' as a new person<span class="sr">: ' + esc(d.name) + '</span></button></div><p class="field-err" id="idn-q-err-' + rid + '" role="alert" hidden></p></div>' : '') +
     '<div class="decide"><div class="seg idn-ways" role="group" aria-label="What to do with the request of ' + esc(asked) + '">' + ways.map((w) => '<button type="button" data-way="' + w[0] + '" aria-pressed="false">' + w[1] + '</button>').join('') + '</div>' +
-    '<div class="idn-way" id="idn-w-' + rid + '"><p class="hint">' + (ready ? 'Or choose one of these. ' : (cands.length ? 'None of the people above? ' : '') + 'Choose one of the ' + (instead ? 'two' : 'three') + '. ') + 'Look for them in the tree first: under another spelling, or a birth surname.</p></div></div>';
+    '<div class="idn-way" id="idn-w-' + rid + '"><p class="hint">' + (ready ? 'Or choose one of these. ' : (cands.length ? 'None of the people above? ' : '') + (added ? 'Press the button above. ' : 'Choose one of the ' + (instead ? 'two' : 'three') + '. ')) + 'Look for them in the tree' + (added ? '' : ' first') + ': under another spelling, or a birth surname.</p></div></div>';
   const box = part(el, '.idn-way', HTMLElement);
   buttons(el, '[data-cand]').forEach((b) => {
     b.addEventListener('click', () => {

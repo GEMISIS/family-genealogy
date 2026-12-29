@@ -22,6 +22,8 @@ import { allowToday } from './rate';
 import { endIdTokens } from './session';
 import { addedAs } from './waiting';
 import type { Snapshot } from './snapshot';
+import type { Join } from './join';
+import { confirmJoin, joinOf } from './joined';
 import type { LinkStatus, SessionUser } from './types';
 import type { ConnectionRef } from './tokens';
 import { isId, isPlainObject, isSub } from './validate';
@@ -380,8 +382,15 @@ export interface LeftBehind {
   personId: string;
   approved: number;
   changes: number;
+  /** They had added that person themselves (core/joined.ts), who is out of the tree now; `parent`: the one they had named with them, and whether that person stays, because others hang on them. */
+  gone?: { parent?: { name: string; stays: boolean } };
 }
-async function leftBehind(deps: AppDeps, sub: string, personId: string): Promise<LeftBehind> {
+async function leftBehind(deps: AppDeps, sub: string, personId: string, join: Join | null): Promise<LeftBehind> {
+  const there = async (id: string): Promise<boolean> => (await deps.db.query('SELECT 1 FROM fh.person WHERE id = $1', [id])).length > 0;
+  if (join && !(await there(personId))) {
+    const parent = join.parent?.made && join.parent.id ? { name: join.parent.name, stays: await there(join.parent.id) } : undefined;
+    return { personId, approved: 0, changes: 0, gone: parent ? { parent } : {} };
+  }
   const changes = Number((await deps.db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND person_id = $2 AND status = 'pending' AND hidden_at IS NULL", [sub, personId]))[0].n);
   return { personId, approved: (await addedAs(deps.db, sub, personId)).approved, changes };
 }
@@ -396,7 +405,9 @@ async function leftBehind(deps: AppDeps, sub: string, personId: string): Promise
  *    them, settled (core/setup.ts `addInstead`). Not through an assistant.
  *  A link the member made themselves that is set to somebody else, or taken away, takes with it all they added that no
  *  administrator has approved (core/profile.ts `relink`, `unlink`); `left` says what stays on the first person's page.
- *  - `confirm`: a link the member made themselves becomes an administrator's (it can open their branch from now on).
+ *  A person the member had added to the tree themselves (core/joining.ts) goes out of the record when the account leaves them (`left.gone`).
+ *  - `confirm`: a link the member made themselves becomes an administrator's (it can open their branch from now on), and
+ *    whoever they had added with it is as sure as the rest of the record.
  */
 export async function linkAccount(deps: AppDeps, admin: By, account: unknown, change: LinkChange, how: How = {}): Promise<{ personId: string | null; linkStatus: LinkStatus; left?: LeftBehind }> {
   const { sub, profile: current } = await accountOf(deps, account);
@@ -408,7 +419,10 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
   // what the write itself is held to: the link as it is here, or was on the page
   const was = typeof current.personId === 'string' && seen !== undefined ? { was: { personId: current.personId, unconfirmed: 'unconfirmed' in change && change.unconfirmed === true } } : undefined;
   const from = current.linkStatus === 'pending' && typeof current.personId === 'string' ? current.personId : null;
-  const left = async (): Promise<{ left?: LeftBehind }> => (from === null ? {} : { left: await leftBehind(deps, sub, from) });
+  const join = from === null ? null : await joinOf(deps.db, sub, from);
+  // (taking a person out of the record is a person's to do, on the site)
+  if (how.via && join && !('confirm' in change)) return refuse(403, 'needs_person', 'They added themselves to the tree, and taking the account off that entry removes the entry. A person decides that on the site, on the Identity page, not an assistant.');
+  const left = async (): Promise<{ left?: LeftBehind }> => (from === null ? {} : { left: await leftBehind(deps, sub, from, join) });
   const changed = () => {
     deps.research.invalidate();
     // (what they had added there may have left the person's page with them)
@@ -440,7 +454,12 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
     if ('confirm' in change) {
       if (how.via) refuseUnlessLiving(await deps.tree.get(), current.personId, how, false);
       if (current.linkStatus === 'pending') {
-        if (!(await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1 AND person_id = $4 AND link_state = 'self-confirmed'", [sub, new Date(deps.now()).toISOString(), admin.sub, current.personId]))) refuse(409, 'link_changed', 'That account has been decided about since the page was loaded. Reload and check again.');
+        const at = new Date(deps.now()).toISOString(), personId = current.personId;
+        await deps.db.tx(async (q) => {
+          if (!(await q.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1 AND person_id = $4 AND link_state = 'self-confirmed'", [sub, at, admin.sub, personId]))) refuse(409, 'link_changed', 'That account has been decided about since the page was loaded. Reload and check again.');
+          const added = await joinOf(q, sub, personId);
+          if (added) await confirmJoin(q, added, at);
+        });
         await deps.setup.arrived(sub);
         await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '' });
         changed();

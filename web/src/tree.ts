@@ -256,7 +256,7 @@ function canopy(seq: number, got: Line, ask: AskLine): void {
     card.setAttribute('aria-label', p.name);
     body.innerHTML = '<div class="cnp-who">' + face(p, half) + '<div class="cnp-who-t"><h2 id="cnp-card-n">' + esc(p.name) + '</h2>' +
       (u.when(p) ? '<p class="cnp-yrs">' + esc(u.when(p)) + '</p>' : '') + (rel ? '<p class="cnp-rel">' + esc(rel) + '</p>' : '') +
-      (a && a.lead ? '<p class="cnp-lead">An unproven lead, not a proven ancestor</p>' : p.status && p.status !== 'confirmed' ? '<p class="cnp-grade">' + u.pill(p) + '</p>' : '') + '</div>' +
+      (a && a.lead ? '<p class="cnp-lead">An unproven lead, not a proven ancestor</p>' : p.unconfirmed || (p.status && p.status !== 'confirmed') ? '<p class="cnp-grade">' + u.pill(p) + '</p>' : '') + '</div>' +
       '<button type="button" class="btn quiet small cnp-x" id="cnp-x">Close</button></div>' +
       '<p class="cnp-sum" id="cnp-sum"></p>' +
       '<div class="actions cnp-acts"><a class="btn" href="#p-' + esc(id) + '">Open profile</a>' + (isStart ? '' : '<a class="btn quiet" href="#' + esc(treeHash(id, 'canopy')) + '">See ' + esc(A.firstName(p)) + '’s tree</a>') + '</div>';
