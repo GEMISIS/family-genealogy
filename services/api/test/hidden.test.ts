@@ -1159,9 +1159,9 @@ describe('what a story and a life story show and name', () => {
     ok(await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve' }));
     expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The whole end.'), hero: 'm-zan' });
     const read = await tool(w, 'get_story', { slug: 'the-alders' });
-    const made = await tool(w, 'update_story', { slug: 'the-alders', version: read.version, summary: 'The end again', edits: [{ old_text: 'The whole end.', new_text: 'The end.' }], sources: goodSources });
+    const made = await tool(w, 'update_story', { slug: 'the-alders', version: read.version, summary: 'The end again', edits: [{ old_text: 'The whole end.', new_text: 'The end.[^1]' }], sources: goodSources });
     ok(await w.admin.post(`/api/admin/suggestions/${made.id}/decision`, { decision: 'approve' }));
-    expect((await stored(w)).story).toEqual({ body_md: TEXT, hero: 'm-zan' });
+    expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The end.[^1]'), hero: 'm-zan' });
     // the life story, by an administrator and by a member
     w.t.advance(1000);
     ok(await change(w.admin, 'gus', fieldChange('narrative', READ, READ.replace('The end.', 'The very end.')), register));
@@ -1169,7 +1169,7 @@ describe('what a story and a life story show and name', () => {
     await kept(w, 'gus', fieldChange('narrative', READ.replace('The end.', 'The very end.'), READ), register);
     expect((await stored(w)).life).toBe(TEXT);
     for (const x of HIDE) ok(await w.admin.post('/api/admin/unhide', x));
-    expect(await stored(w)).toEqual(was);
+    expect(await stored(w)).toEqual({ ...was, story: { ...(was.story as object), body_md: TEXT.replace('The end.', 'The end.[^1]') } });
     expect((await story(w.lee)).hero).toBe('m-zan');
   });
 

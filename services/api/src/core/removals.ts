@@ -20,22 +20,13 @@ import { marriagePlaceOf } from './life';
 import { ALL_NAME_PARTS } from './name-parts';
 import { LIFE_REMOVALS } from './profile-life';
 import type { ProfileFields, ProfileOp } from './profile-changes';
+import { there } from './there';
 import { isPlainObject } from './validate';
+
+export { there };
 
 const REMOVALS: ReadonlySet<string> = new Set(['name-remove', 'life-remove', 'paragraph-remove', 'connection-remove', ...LIFE_REMOVALS]);
 const PART_KEYS: ReadonlySet<string> = new Set(['born', 'died', 'buried']);
-
-/**
- * How the site, its forms and its data files write that they have nothing: "Not known", "Not recorded", "No date",
- * "none-recorded", "unknown (perhaps Leeds)", "?", a dash. In any case, and with spaces, hyphens or underscores.
- */
-const NOTHING = /^(?:[\s.,;:?!…_"'“”‘’–—-]*|[\s"'“‘([]*(?:(?:date|year|place|name|age|details?)[\s_-]+)?(?:(?:is|was)[\s_-]+)?(?:unknown|undated|unrecorded|n\/a|not[\s_-]+(?:known|recorded|given|stated)|none(?:[\s_-]+(?:known|recorded|given))?|no[\s_-]+(?:date|year|place|name)(?:[\s_-]+(?:known|recorded|given))?)[\s"'”’)\]]*(?:[([][^()[\]]{0,300}[)\]])?[\s.?!]*)$/i;
-/** Whether a value says something: the one notion of it for everything here. A list or an object does when any part of it does. */
-export function there(v: unknown): boolean {
-  if (v === undefined || v === null) return false;
-  if (typeof v === 'string') return v.length > 400 || !NOTHING.test(v);
-  return Array.isArray(v) ? v.some(there) : isPlainObject(v) ? Object.values(v).some(there) : true;
-}
 
 /** Whether a `fields` change empties something. `was` says what the page showed; a value it does not mention counts as there. */
 function empties(fields: ProfileFields, was: Record<string, unknown>): boolean {

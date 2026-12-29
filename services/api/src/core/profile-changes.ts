@@ -42,7 +42,7 @@ import type { AnyNamePart, NameParts } from './name-parts';
 import { ALL_NAME_PARTS, NAME_PARTS, nameAtBirth } from './name-parts';
 import { planCopyNote } from './audit';
 import type { Cited, SourceHow, Warning } from './cited';
-import { MARK_NEEDED, READ_AS_STORED, WHY_BETTER, beforeTheirTime, beforeWords, ceilingOf, gradeHeld, neededWords, replacedWords, replacesOf, shownHow, sourceHow, statesSomething, toldTitle, uncitedIn, warningsOf } from './cited';
+import { MARK_NEEDED, READ_AS_STORED, WHY_BETTER, beforeTheirTime, beforeWords, ceilingOf, gradeHeld, neededWords, replacedWords, replacesOf, shownHow, sourceHow, sourceKey, statesSomething, toldTitle, uncitedIn, warningsOf } from './cited';
 import type { Checkable, SourceChecks } from './source-checks';
 import { NARRATIVE_MAX, composeNarrative, measureChange } from './narrative';
 import { StoryDraftError } from './blocks';
@@ -2246,6 +2246,8 @@ export interface SendOptions {
   until?: number;
   /** A set: something else that goes in it, on the same sources, says that the person has died (core/deaths.ts `recordSaysDied`). */
   death?: boolean;
+  /** Through an assistant, with `death`: the sources of what says so. A change that names one of them would tell of it too. */
+  deathOn?: readonly SourceRef[];
   /** `addPerson`: everything is checked and the answer says what would happen; nothing is written. */
   dryRun?: boolean;
 }
@@ -2559,7 +2561,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     const ceiling = await ceilingOf(db, sent.sources);
     const uncited = op.op === 'fields' && op.fields.narrative ? uncitedIn(documentDiff(typeof op.was.narrative === 'string' ? op.was.narrative : '', op.fields.narrative).blocks) : null;
-    if (uncited?.added && uncited.bare.length === uncited.added) return refuse(400, 'source_required', MARK_NEEDED);
+    if (uncited?.added && uncited.bare.length === uncited.added) return refuse(400, 'mark_required', MARK_NEEDED);
     const edits = op.op === 'fields' || /-(?:edit|remove|leave)$/.test(op.op);
     const replaces = edits && personId ? replacesOf(op, keysOf(op).keys, await (how.page ?? (async () => (await get(user, personId))?.facts ?? []))()) : [];
     if (replaces.length && !sent.note && !('reason' in op && op.reason)) return refuse(400, 'why_needed', `${replaces.map((r) => replacedWords(snap, r)).join('; ')}. ${WHY_BETTER}`);
@@ -3858,7 +3860,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const saying = new Set<unknown>();
     if (!user.isAdmin) for (const x of list) if (isPlainObject(x) && (await tellsOfDeath(user, personId, x.op))) saying.add(x);
     const reports = saying.size > 0 || (opts.death === true && !user.isAdmin && user.personId !== personId);
-    const howFor = (x: unknown): Sending => (saying.has(x) || (reports && shared.length > 0 && !(isPlainObject(x) && Array.isArray(x.sources) && x.sources.length)) ? { ...how, death: true } : how);
+    // (an assistant's changes name their sources one by one: one that names a source of such a change tells of it as well)
+    const telling = new Set((assistant && reports ? [...(opts.deathOn ?? []), ...[...saying].flatMap((x) => sourceRefs((x as { sources?: unknown }).sources, MAX_STORY_SOURCE_REFS))] : []).map(sourceKey));
+    const tells = (x: unknown): boolean => telling.size > 0 && isPlainObject(x) && Array.isArray(x.sources) && sourceRefs(x.sources, MAX_STORY_SOURCE_REFS).some((r) => telling.has(sourceKey(r)));
+    const howFor = (x: unknown): Sending => (saying.has(x) || tells(x) || (reports && shared.length > 0 && !(isPlainObject(x) && Array.isArray(x.sources) && x.sources.length)) ? { ...how, death: true } : how);
     // what this account has waiting on this page already, from another set or on its own
     const taken = new Set((await db.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2", [user.sub, personId])).flatMap((r) => (isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? targetsOf((r.proposed.change as unknown as ProfileChange).op) : [])).filter((t) => !t.endsWith(':new')));
     const seen = new Map<string, number>();

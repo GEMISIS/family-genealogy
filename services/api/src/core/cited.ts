@@ -22,11 +22,11 @@ import { yearIn } from '../db/records';
 import { selectIn } from '../db/sync';
 import type { Queryable } from '../db/types';
 import type { FactView, ProfileOp, SourceRef } from './profile-changes';
-import { there } from './removals';
 import type { SourceCheck } from './source-checks';
 import type { Snapshot } from './snapshot';
 import type { StoryDiff, StoryMdBlock } from './story-md';
 import { parseStoryMd, storyMdRefs, storyMdText } from './story-md';
+import { there } from './there';
 import { asText, isPlainObject } from './validate';
 
 /** How a source was read: the record itself, a picture of it, somebody's transcription, or no more than an index entry or a list of results. */
@@ -143,6 +143,9 @@ export function sourceHow(raw: Record<string, unknown>, kind: SourceRef['kind'],
   if (!(READ_AS as readonly unknown[]).includes(raw.read)) bad(`add "read", how you read it: ${READ_HELP}.`);
   return { says, read: raw.read as ReadAs, ...(raw.file === true ? { file: true } : {}) };
 }
+
+/** What two mentions of one source have in common. */
+export const sourceKey = (r: SourceRef): string => (r.kind === 'existing' ? `n:${r.n}` : r.kind === 'link' ? `u:${r.url.trim().replace(/^https?:\/\//i, '').replace(/#.*$/s, '').replace(/\/+$/, '')}` : r.kind === 'citation' ? `c:${r.title}|${r.citation}`.toLowerCase().replace(/\s+/g, ' ') : 'told');
 
 // ---------------------------------------------------------------------------------------------
 // what needs a source

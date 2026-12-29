@@ -732,7 +732,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   `via: "mcp"` alone, with `asAdmin` or without, whether the change waits or applies. `docs/mcp.md`, "Every change says where it comes
   from", has the rule and the kinds as a member reads them.
   - A piece of a set takes nothing from the set's `sources`: it has its own, or points at one (`{ref}`, resolved by `mcp/sources.ts`). `400
-    source_required` otherwise. What a change states is `STATES`, one answer for every kind of change; what a tool sends is `sourced` of
+    source_required` otherwise, `400 mark_required` for a text that marks nothing of what it adds. What a change states is `STATES`, one answer for every kind of change; what a tool sends is `sourced` of
     its definition (`mcp/shared.ts`), and `test/mcp-sourced.test.ts` fails for a writing tool without one.
   - A `SourceRef` or a suggestion's source sent this way has `says` and `read` (`record | image | transcription | index`; `fh.source.read_as`
     once it is in the record, as `record | image | transcript | index-entry`) besides what every source has, `file`, `told` (the day) and

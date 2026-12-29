@@ -77,8 +77,10 @@ const GOOD = (version: string): Record<string, Record<string, unknown>> => ({
 });
 
 /** The texts inside a change, a record, a journey and a marriage, which their tools read by hand. */
+/** Each with the source and the reason it has to have, so that it is read to its end. */
+const cited = (list: [Path, unknown][]): [Path, unknown][] => list.map(([at, own]) => [at, { sources: agentSources, note: 'It is nearer.', ...(own as object) }]);
 const OPEN: Record<string, (max: number) => [Path, unknown][]> = {
-  changes: () => [
+  changes: () => cited([
     ...FIELDS.flatMap((f): [Path, unknown][] => (['born', 'died'].includes(f) ? [[['d'], 0], [['p'], 0]] as [Path, unknown][] : [[[], 0]] as [Path, unknown][]).map(([more]) => [['fields', f, ...more], { op: 'fields' }])),
     ...Object.entries(OPS).flatMap(([op, keys]) => keys.map((k): [Path, unknown] => [[k], { op }])),
     ...Object.entries(ITEM_KEYS).flatMap(([type, keys]) => keys.map((k): [Path, unknown] => [['item', k], { op: 'life-add', item: { type, title: 'Work', place: 'Leeds' } }])),
@@ -87,11 +89,11 @@ const OPEN: Record<string, (max: number) => [Path, unknown][]> = {
     [['other', 'personId'], { op: 'connection-add', relation: 'child' }],
     ...['name', 'born', 'died'].map((k): [Path, unknown] => [['other', 'newPerson', k], { op: 'connection-add', relation: 'child', other: { newPerson: { name: 'Una Voss' } } }]),
     ...['title', 'from', 'to', 'depart', 'arrive', 'means', 'vessel', 'route', 'summary'].map((k): [Path, unknown] => [['journey', k], { op: 'journey-edit', id: 'j1' }]),
-    [['sources', 0, 'url'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: [{ title: 'A page' }] }],
+    [['sources', 0, 'url'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: [{ title: 'A page', says: 'It says so.', read: 'image' }] }],
     [['sources', 0, 'citation'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: [{ title: 'A book' }] }],
     [['sources', 0, 'quote'], { op: 'fields', fields: { evidence: 'Read there.' }, sources: agentSources }],
-  ],
-  records: () => [...PROPOSABLE_FACTS.flatMap((type) => FACTS[type].cols.map((c): [Path, unknown] => [[c.f], { type, title: 'Smith', full: 'Una Voss' }])), ...['summary', 'details'].map((k): [Path, unknown] => [[k], { type: 'occupation', title: 'Smith' }])],
+  ]),
+  records: () => cited([...PROPOSABLE_FACTS.flatMap((type) => FACTS[type].cols.map((c): [Path, unknown] => [[c.f], { type, title: 'Smith', full: 'Una Voss' }])), ...['summary', 'details'].map((k): [Path, unknown] => [[k], { type: 'occupation', title: 'Smith' }])]),
   journey: () => [...['title', 'kind', 'from', 'to', 'depart', 'arrive', 'means', 'vessel', 'route', 'summary', 'evidence', 'grade'].map((k): [Path, unknown] => [[k], { title: 'To York', kind: 'migration', from: 'Leeds', to: 'York', people: [{ id: 'gus' }] }]), [['people', 0, 'age'], { title: 'To York', people: [{ id: 'gus' }] }], [['stops', 0, 'place'], { title: 'To York', people: [{ id: 'gus' }] }]],
   start: () => [[['d'], {}], [['p'], {}]],
   end: () => [[['d'], {}], [['reason'], {}]],

@@ -137,7 +137,7 @@ describe('update_person', () => {
     expect(review.set).toMatchObject({ summary: 'What the register says', via: 'mcp', counts: { waiting: 8 } });
     const line = review.items.find((i: any) => i.key === `life:${work.id}`);
     expect(line.after).toMatchObject({ title: 'Beekeeper', date: '1970', place: 'Leeds, England', end: '1999' });
-    expect(line.sourceLines).toEqual(goodSources);
+    expect(line.sourceLines).toMatchObject(goodSources);
   });
 
   it('asks the person themselves where the site would', async () => {
@@ -218,11 +218,11 @@ describe('update_person', () => {
     const w = await world();
     const cases: [Record<string, unknown>, string][] = [
       [{ sources: undefined }, 'source_required'],
-      [{ sources: [] }, 'invalid_source'],
+      [{ sources: [] }, 'source_required'],
       [{ sources: [{ title: 'Only a title' }] }, 'invalid_source'],
       [{ sources: [{ title: 'Both', url: 'https://example.org/a', citation: 'p. 3' }] }, 'not both'],
       [{ sources: [{ title: 'A link', url: 'ftp://example.org/x' }] }, 'invalid_source'],
-      [{ sources: [{ kind: 'self' }] }, 'unknown field "kind"'],
+      [{ sources: [{ kind: 'self' }] }, 'A source is one of'],
       [{ summary: 'x' }, '"summary" is required'],
       [{ personId: 'Gus Alder' }, 'gus'],
       [{ personId: 'hal' }, 'branch_closed'],
@@ -351,11 +351,11 @@ describe('add_person', () => {
     for (const on of [false, true]) {
       if (on) await w.switchOn();
       const { data } = await tool(w, w.helper, 'add_person', bea);
-      expect(data).toMatchObject({ added: false, sent: false, candidates: [{ id: 'bea', name: 'Bea Alder', url: url('bea'), born: 1975 }] });
-      expect(data.next).toContain('allowDuplicate');
+      expect(data).toMatchObject({ added: false, sent: false, candidates: [{ id: 'bea', name: 'Bea Alder', url: url('bea'), born: { d: '12 Mar 1975' } }] });
+      expect(data.next).toContain('notTheSameAs');
     }
     expect((await stored(w)).rows).toBe(0);
-    expect((await tool(w, w.member, 'add_person', { ...bea, allowDuplicate: true })).data).toMatchObject({ added: false, id: expect.any(String) });
+    expect((await tool(w, w.member, 'add_person', { ...bea, notTheSameAs: ['bea'] })).data).toMatchObject({ added: false, id: expect.any(String) });
   });
 
   it('needs a source, a relation to someone on record, and research scope', async () => {

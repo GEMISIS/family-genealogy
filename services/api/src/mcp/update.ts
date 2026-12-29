@@ -418,7 +418,7 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   notTooMany(files.length);
   const at = (index: number) => `changes[${places[index] ?? index}]`;
   // a record that says they have died tells it by the sources it shares with the changes, too
-  const how = { ...sending(ctx), ...(records.some((r) => recordSaysDied(r.fact)) && (await isLiving(deps.db, id)) ? { death: true } : {}) };
+  const how = { ...sending(ctx), ...(records.some((r) => recordSaysDied(r.fact)) && (await isLiving(deps.db, id)) ? { death: true, deathOn: records.filter((r) => recordSaysDied(r.fact)).flatMap((r) => r.sources) } : {}) };
   const body = { summary: args.summary, changes, sources: shared };
   let planned: SetResult | null = null;
   if (changes.length && (dry || faults.length || records.length || files.length)) {

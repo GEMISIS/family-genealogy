@@ -103,7 +103,7 @@ const FIELDS: Record<Exclude<keyof ProfileFields, 'summary' | 'living'>, Value[]
   born: [part('born', 'd', '4 May 1950'), part('born', 'p', 'York, England')],
   died: [part('died', 'd', '3 June 2015'), part('died', 'p', 'Leeds, England')],
   buried: [part('buried', 'p', 'Riverside, York'), part('buried', 'u', 'https://example.org/grave/2', { nothing: NO_URL })],
-  narrative: [field('narrative', '# A beekeeper of Leeds.\n\nGus kept bees and sold the honey.')],
+  narrative: [field('narrative', '# A beekeeper of Leeds.\n\nGus kept bees and sold the honey.[^1]')],
   evidence: [field('evidence', 'Named in two registers.')], wall: [field('wall', 'His school was burnt.')], changes: [field('changes', 'Read three times.')],
   status: [field('status', 'confirmed', { nothing: ['lead', 'unknown', 'rejected'] })],
   group: [field('group', 'fenn', { nothing: NO_URL })],

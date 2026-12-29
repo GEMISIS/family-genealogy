@@ -263,9 +263,9 @@ describe('the assistants\' tools', () => {
     expect(read.problem).toBeUndefined();
     expect(read.sources).toEqual([
       { n: 100001, cite: '[^100001]', title: DEED.title, says: DEED.citation, cited: 2 },
-      { n: 100002, cite: '[^100002]', title: LETTER.title, url: LETTER.url, cited: 1 },
+      { n: 100002, cite: '[^100002]', title: LETTER.title, url: LETTER.url, says: 'It says so.', cited: 1 },
       { n: 1, cite: '[^1]', title: 'Parish register of Leeds', url: 'https://example.org/register', says: 'Baptism of Gus Alder', cited: 1 },
-      { n: 100003, cite: '[^100003]', title: ALMANAC.title, url: ALMANAC.url, cited: 0 },
+      { n: 100003, cite: '[^100003]', title: ALMANAC.title, url: ALMANAC.url, says: 'It says so.', cited: 0 },
     ]);
     expect(read.generalSources).toEqual([100003]);
 

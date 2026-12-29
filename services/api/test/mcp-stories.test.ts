@@ -243,9 +243,9 @@ describe('a new version of a story', () => {
     const slug = await published(w);
     const { version } = await read(w, slug);
     const send = (extra: Record<string, unknown>) => tool(w, 'update_story', { slug, version, summary: 'A change', ...extra });
-    expect((await send({ edits: [{ old_text: 'by dusk.[^5]', new_text: 'by dusk.[^5]\n\nAnd more happened.' }] })).text).toContain('Add at least one source');
-    expect((await send({ edits: [{ old_text: 'by dusk.[^5]', new_text: 'by dusk.' }] })).text).toContain('Add at least one source');
-    expect((await send({ edits: [{ old_text: '- one hive\n- another', new_text: '- one hive' }] })).text).toContain('Add at least one source');
+    expect((await send({ edits: [{ old_text: 'by dusk.[^5]', new_text: 'by dusk.[^5]\n\nAnd more happened.' }] })).text).toContain('source_required');
+    expect((await send({ edits: [{ old_text: 'by dusk.[^5]', new_text: 'by dusk.' }] })).text).toContain('source_required');
+    expect((await send({ edits: [{ old_text: '- one hive\n- another', new_text: '- one hive' }] })).text).toContain('source_required');
     expect((await send({ edits: [{ old_text: 'came home by dusk', new_text: 'were home by dusk' }] })).isError).toBe(false);
     expect((await send({ edits: [{ old_text: '::person ned | He kept the ledger\n\n', new_text: '' }] })).isError).toBe(false);
     expect((await send({ title: 'Another name for it' })).isError).toBe(false);
@@ -447,7 +447,7 @@ describe('the import and a chapter changed on the site', () => {
   async function edited(): Promise<World> {
     const w = await world();
     const { version } = await read(w, 'the-alders');
-    const made = await ok(w, 'update_story', { slug: 'the-alders', version, summary: 'A better opening', markdown: 'The bees came first.', sources: goodSources });
+    const made = await ok(w, 'update_story', { slug: 'the-alders', version, summary: 'A better opening', markdown: 'The bees came first.[^1]', sources: [{ n: 1 }] });
     expect((await decide(w, made.id)).status).toBe(200);
     expect(await read(w, 'the-alders')).toMatchObject({ origin: 'research', editedOnSite: true });
     return w;
@@ -461,14 +461,14 @@ describe('the import and a chapter changed on the site', () => {
     expect((await row(w)).body_md_research).toBeNull();
 
     await reimport(w.t, changed);
-    expect(await row(w)).toEqual({ body_md: 'The bees came first.', body_md_research: 'The research has more to say.' });
+    expect(await row(w)).toEqual({ body_md: 'The bees came first.[^1]', body_md_research: 'The research has more to say.' });
     const { version } = await read(w, 'the-alders');
     const next = await ok(w, 'update_story', { slug: 'the-alders', version, summary: 'A title', title: 'The Alders again' });
     expect((await diffOf(w, next.id)).researchWaiting).toBe(true);
 
     // run again: nothing more; and when the research says what the site says, nothing is waiting
     expect((await importWorkspace(w.t.db, changed, { nowMs: w.t.now() })).siteKept.chapters).toBe(0);
-    await reimport(w.t, later('The bees came first.'));
+    await reimport(w.t, later('The bees came first.[^1]'));
     expect((await row(w)).body_md_research).toBeNull();
   });
 
@@ -524,7 +524,7 @@ describe('the import and a chapter changed on the site', () => {
 
     // one that was changed on the site stays when the research drops it
     const { version } = await read(w, 'the-alders');
-    const made = await ok(w, 'update_story', { slug: 'the-alders', version, summary: 'A better opening', markdown: 'The bees came first.', sources: goodSources });
+    const made = await ok(w, 'update_story', { slug: 'the-alders', version, summary: 'A better opening', markdown: 'The bees came first.[^1]', sources: [{ n: 1 }] });
     expect((await decide(w, made.id)).status).toBe(200);
     const report = await importWorkspace(w.t.db, onlyHive(), { nowMs: w.t.now() });
     expect(report.stories.removed).toBe(0);

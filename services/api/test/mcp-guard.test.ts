@@ -241,7 +241,7 @@ describe('the rest of a set is what was read of it', () => {
     // the site declines them with the rest, and so does an assistant
     expect(await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'decline' } })).toMatchObject({ declined: 2 });
 
-    const again = { op: 'connection-add', relation: 'child', kind: 'birth', other: { newPerson: { name: 'Sam Alder', born: '1880' } }, allowDuplicate: true, allowUnusual: true };
+    const again = { op: 'connection-add', relation: 'child', kind: 'birth', other: { newPerson: { name: 'Sam Alder', born: '1880' } }, notTheSameAs: ['sam'], allowUnusual: true };
     const other = (await tool(w, w.plain, 'update_person', send('abe', home('Marlow'), { changes: [home('Marlow'), again] }))).set;
     const pieces = await tool(w, w.helper, 'get_review_set', { ref: other });
     const namesake = pieces.items.find((i: any) => i.mayAlreadyBe);
@@ -389,7 +389,7 @@ describe('nothing is carried out by an invite or by the server\'s own fetching',
         (await w.bea.post('/api/suggestions', { kind: 'correction', personId: 'gus', summary: 'His work', sources: [source] })).body,
         (await w.bea.post('/api/stories', { title: 'The hives', markdown: 'They kept bees.', summary: 'Bees', sources: [source] })).body,
         (await w.bea.post('/api/people/bea/profile/changes', { op: { op: 'life-add', item: { type: 'event', kind: 'other', title: 'Learned to sail', date: '1999' } }, sources: [{ kind: 'link', ...source }] })).body,
-        await tool(w, w.member, 'propose_story', { title: 'The mill', markdown: 'It burned.', summary: 'A fire', sources: [source] }),
+        await tool(w, w.member, 'propose_story', { title: 'The mill', markdown: 'It burned.[^1]', summary: 'A fire', sources: [source] }),
         await tool(w, w.member, 'update_person', { personId: 'gus', summary: 'What it rests on', sources: [source], changes: [{ op: 'fields', fields: { evidence: 'Read.' } }] }),
         (await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve', patch: { op: 'addSource', source, personIds: ['gus'] } })).body,
       ].map((x) => JSON.stringify(x));

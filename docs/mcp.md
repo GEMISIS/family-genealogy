@@ -106,7 +106,7 @@ to be wrong, or the numbered source that does not say it. (People who type on th
 |---|---|
 | `update_person` | every change (`changes[n].sources`) and every record (`records[n].sources`); a new picture is its own evidence (its page and credit), and taking a picture off the site, choosing the profile picture and the member's own About state no fact |
 | `add_person`, `propose_journey`, `report_action`, `report_recheck` | the finding as a whole |
-| `propose_story`, `update_story`, and the life story of `update_person` | the text: a mark after each sentence that states a fact. An addition without any mark is refused; passages without one are named to the assistant and to the reviewer (a program cannot tell which sentences state a fact) |
+| `propose_story`, `update_story`, and the life story of `update_person` | the text: a mark after each sentence that states a fact. An addition without any mark is refused (`mark_required`); passages without one are named to the assistant and to the reviewer (a program cannot tell which sentences state a fact) |
 | `pitch_story`, `take_action`, `decide_review`, `link_account`, `set_account_disabled`, `create_invite`, `revoke_invite` | nothing: they state nothing about the family |
 
 A source is one of four things, and anything else is refused with what to send:

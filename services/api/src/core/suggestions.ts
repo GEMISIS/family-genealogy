@@ -509,7 +509,7 @@ function checkedDraft(raw: unknown, snap: Snapshot, pictures: readonly DraftPict
 /** Of what an assistant adds to a story: how the passages begin that mark no source. Refused when none of them marks any (core/cited.ts `uncitedIn`). */
 function marked(blocks: Parameters<typeof uncitedIn>[0]): string[] | undefined {
   const { added, bare } = uncitedIn(blocks);
-  if (added && bare.length === added) throw new SuggestionError(400, 'source_required', MARK_NEEDED);
+  if (added && bare.length === added) throw new SuggestionError(400, 'mark_required', MARK_NEEDED);
   return bare.length ? bare.slice(0, 10) : undefined;
 }
 
@@ -1112,7 +1112,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
       // (its addresses are asked for once all the rest of it can be taken)
-      if (cites) await deps.checks?.look(user, await tree.get(), input.sources);
+      if (cites) await deps.checks?.look(user, await tree.get(), input.sources.filter((x) => !x.n));
       const warnings = cites ? warningsOf(await tree.get(), input.sources, cited) : [];
       if (opts?.dryRun) return { ...input, id: '', personName, status: 'pending', created: new Date(now()).toISOString(), via: opts.via ?? 'web', by: { sub: user.sub, name: '', email: '' }, ...(warnings.length ? { warnings } : {}) };
       // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion

@@ -120,6 +120,7 @@ function itemView(item: ReviewItem, full: boolean, cut: { any: boolean }): Recor
       waitsFor: profile && item.state === 'waiting' && profile.needs !== 'admin' ? profile.needs : undefined,
       onlyTheirWord: profile?.unverified || undefined,
       reportsADeath: profile?.deathReport || undefined,
+      restsOn: profile?.cited,
       reason: profile?.reason,
       mayAlreadyBe: profile?.candidates?.map((c) => lean({ id: c.personId, name: c.name, born: c.born, died: c.died })),
       note: item.note,
@@ -154,7 +155,7 @@ const REVIEW: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. One entry of list_review_queue, piece by piece in the order of the page: its `id`, what it does (`what`), the page now (`before`) and as it would be (`after`), its sources, whether it is a `removal`, its state, whether you may decide it (`mayDecide`: only what your administrator sent themselves, on the site or through any of their assistants; `waitForAPerson` says what to tell them of the others), and who else has to agree (`waitsFor`). `onlyTheirWord` marks what rests on someone\'s word alone, and `mayAlreadyBe` lists people on record a new person may be. `reading` (of a set) stands for exactly these pieces: decide_review asks for it with `rest`. ' +
+      'For an administrator\'s assistant. One entry of list_review_queue, piece by piece in the order of the page: its `id`, what it does (`what`), the page now (`before`) and as it would be (`after`), its sources (`says` and `read`: what an assistant said of each; `check`: what this site saw at its address, `quote` "not-found" being a reason to look twice; `told`: only a family member\'s word), `restsOn` (the most those sources can carry, and what the record has already on another source), whether it is a `removal`, its state, whether you may decide it (`mayDecide`: only what your administrator sent themselves, on the site or through any of their assistants; `waitForAPerson` says what to tell them of the others), and who else has to agree (`waitsFor`). `onlyTheirWord` marks what rests on someone\'s word alone, and `mayAlreadyBe` lists people on record a new person may be. `reading` (of a set) stands for exactly these pieces: decide_review asks for it with `rest`. ' +
       `Check the sources and the person's page (get_person, get_person_records) before deciding with decide_review. Texts over ${TEXT_SHOWN} characters are shortened unless \`full\`. ${OTHERS_WORDS}`,
     inputSchema: object(
       { ref: { type: 'string', maxLength: 200, description: 'The `ref` of an entry of list_review_queue (a set\'s id, or for example "page:<person id>").' }, full: { type: 'boolean', description: 'true: nothing shortened.' } },

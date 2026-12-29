@@ -642,7 +642,7 @@ export const agentSources = [{ ...goodSources[0]!, says: 'It says so.', read: 'i
 /**
  * A tool's arguments written short, for the tests that are about something else: a new source without what it says and
  * how it was read is given both, and each change and record of update_person that names no source of its own gets those
- * of the call. (What is refused without them: test/mcp-sourced.test.ts, which sends its calls as they stand.)
+ * of the call, and a note saying why. (What is refused without them: test/mcp-sourced.test.ts, which sends its calls as they stand.)
  */
 export function asAssistant(name: string, args: Record<string, unknown>): Record<string, unknown> {
   type Rec = Record<string, unknown>;
@@ -651,7 +651,7 @@ export function asAssistant(name: string, args: Record<string, unknown>): Record
   const sources = full(args.sources) as Rec[];
   if (name !== 'update_person') return { ...args, sources };
   const own = sources.map((s) => (s.ref && s.title ? { ref: s.ref } : s));
-  const each = (list: unknown): unknown => (Array.isArray(list) ? list.map((p: Rec) => ({ ...p, sources: p.sources === undefined ? own : full(p.sources) })) : list);
+  const each = (list: unknown): unknown => (Array.isArray(list) ? list.map((p: Rec) => ({ ...(p.op ? { note: 'The register is nearer to it.' } : {}), ...p, ...(p.sources !== undefined ? { sources: full(p.sources) } : p.op === 'picture-add' ? {} : { sources: own }) })) : list);
   const shared = sources.filter((s) => s.ref);
   const { sources: _all, ...rest } = args;
   return { ...rest, ...(shared.length ? { sources: shared } : {}), ...(args.changes ? { changes: each(args.changes) } : {}), ...(args.records ? { records: each(args.records) } : {}) };

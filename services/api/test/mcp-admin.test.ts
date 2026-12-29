@@ -164,7 +164,7 @@ describe('the review queue', () => {
 
   it('never publishes a story: a draft waits for a person who has read it, while an idea for one may be accepted', async () => {
     const w = await world();
-    const draft = (await tool(w, w.plain, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
+    const draft = (await tool(w, w.plain, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.[^1]', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
     const idea = (await tool(w, w.plain, 'pitch_story', { pitch: 'A swarm left the hives and two families spent a week quarrelling over it.', why: 'Both families wanted the bees, and only one could keep them.' })).data;
     expect(draft.status).toBe('pending');
     expect(idea.status).toBe('pending');

@@ -164,7 +164,7 @@ describe('what names a story follows it', () => {
   it('a pitch: what it was written as, and the story it stands beside', async () => {
     const w = await world();
     const pitch = (await tool(w, 'pitch_story', { pitch: 'A swarm left the Rowan hives and nobody saw it go.', why: 'Both families wanted the bees back.', related_story: OLD })).data;
-    const draft = (await tool(w, 'propose_story', { title: 'The swarm', markdown: 'They left.', summary: 'The bees left', sources: goodSources, pitchId: pitch.id })).data;
+    const draft = (await tool(w, 'propose_story', { title: 'The swarm', markdown: 'They left.[^1]', summary: 'The bees left', sources: goodSources, pitchId: pitch.id })).data;
     expect((await decide(w, draft.id)).status).toBe(200);
     await save(w, 'the-swarm', { title: 'Gone by noon' });
     await save(w, OLD, { title: 'Second name' });

@@ -308,11 +308,11 @@ describe('texts', () => {
   it('an addition without any mark is refused; a passage without one is named', async () => {
     const w = await world();
     const story = (markdown: string) => ({ title: 'The mill', summary: 'It is sold', markdown, sources: [source({ ref: 'reg' })] });
-    expect((await w.tool('propose_story', story('They sold the mill.'))).refused).toMatchObject({ code: 'source_required' });
+    expect((await w.tool('propose_story', story('They sold the mill.'))).refused).toMatchObject({ code: 'mark_required' });
     const { data } = await w.tool('propose_story', story('They sold the mill.[^reg]\n\nIt burned in the spring.'));
     expect(data.warnings.map((x: any) => x.code)).toEqual(['uncited_passage']);
     expect(data.warnings[0].message).toContain('“It burned in the spring.…”');
-    expect((await w.tool('update_person', call([{ op: 'fields', fields: { narrative: 'He kept bees.' }, sources: [source()] }]))).refused).toMatchObject({ code: 'source_required' });
+    expect((await w.tool('update_person', call([{ op: 'fields', fields: { narrative: 'He kept bees.' }, sources: [source()] }]))).refused).toMatchObject({ code: 'mark_required' });
     expect((await w.tool('update_person', call([{ op: 'fields', fields: { narrative: 'He kept bees.[^2]' }, note: 'Shorter', sources: [{ n: 2 }] }]))).data).toMatchObject({ waiting: 1 });
     const bare = (a: string, b: string) => uncitedIn(documentDiff(a, b).blocks);
     expect(bare('One.[^1]\n\nTwo.', 'One, again.[^1]\n\nTwo.\n\n## Three')).toEqual({ added: 0, bare: [] });
