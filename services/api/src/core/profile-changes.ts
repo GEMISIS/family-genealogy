@@ -501,8 +501,8 @@ export const MAX_STORY_SOURCE_REFS = 20;
 export const OWN_CHANGES_PER_DAY = 100;
 /** Changes others sent that one member may agree to in a day, where that applies them. */
 export const ANSWERS_PER_DAY = 200;
-/** Changes a day one member may send about other people's pages. */
-export const OTHERS_CHANGES_PER_DAY = 20;
+/** Changes a day one member may make to other people's pages (as many as to their own, now that they apply at once: an afternoon of putting a branch right is ordinary use). */
+export const OTHERS_CHANGES_PER_DAY = 100;
 /** Changes one member may have waiting about one other person's page (those of a change set are not counted). */
 export const WAITING_PER_PERSON = 5;
 /** Changes one set may be sent with; sets one account may have with anything waiting, and may send in a day. */

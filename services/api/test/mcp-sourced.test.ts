@@ -4,6 +4,7 @@
  * address; how far a weak source carries; namesakes, contradictions, dry runs and calls sent twice; and what the
  * reviewer is shown. Calls are sent as they stand here (no `asAssistant`). The invented test family.
  */
+import { OTHERS_CHANGES_PER_DAY } from '../src/core/profile-changes';
 import { describe, expect, it } from 'vitest';
 import { WEAK_SITES, ceilingOf, heldTo, refines, statesSomething, uncitedIn } from '../src/core/cited';
 import type { ProfileOp } from '../src/core/profile-changes';
@@ -370,7 +371,8 @@ describe('dry runs and calls sent twice', () => {
     for (let i = 0; i < 10; i++) await w.tool('update_person', call([home(`Village ${i}`, [{ n: 1 }])]));
     expect((await w.tool('update_person', call([home('Tarrow', [{ n: 1 }])]))).refused).toMatchObject({ code: 'too_many_sets', message: expect.stringMatching(/The limit: 30 sets a day, 10 of them waiting at once\. There is room again when/) });
     let last;
-    for (let i = 0; i < 21; i++) last = await w.tool('add_person', { name: `Una Voss ${'abcdefghijklmnopqrstuvwxyz'[i]}`, relation: { personId: 'gus', relation: 'child' }, sources: [{ n: 1 }] });
+    const letters = 'abcdefghijklmnopqrstuvwxyz';
+    for (let i = 0; i <= OTHERS_CHANGES_PER_DAY; i++) last = await w.tool('add_person', { name: `Una Voss ${letters[Math.floor(i / 26)]}${letters[i % 26]}`, relation: { personId: 'gus', relation: 'child' }, sources: [{ n: 1 }] });
     expect(last!.refused?.code).toMatch(/^too_many/);
   });
 });

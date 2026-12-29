@@ -241,7 +241,7 @@ assistant sends counts as its member's own. An administrator's own changes to a 
 | What | A day | Beside that | Where |
 |---|---|---|---|
 | Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
-| Changes to other people's pages, at once or sent: family links, new people, names on pictures, stories, journeys and records included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
+| Changes to other people's pages, at once or sent: family links, new people, names on pictures, stories, journeys and records included | 100 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
 | Agreeing to changes others sent (turning one down is not counted) | 200 | | `ANSWERS_PER_DAY` |
 | Sets of changes | 30 | 10 waiting; 40 changes and 20 records each | `SETS_PER_DAY`, `MAX_SETS_WAITING` |
 | Files: uploads, and pictures and scans an assistant names by address | 30 | 15 MB each; 4 a call by address; 10 with one suggestion | `UPLOADS_PER_DAY` |
@@ -4146,7 +4146,7 @@ tools stay refused in closed branches). The same ops as on one's own page, excep
 (`400 invalid_change`: About is only ever the person's own) and `portrait` (`400 invalid_change`: the
 person or an administrator). A source is required for everything but `name-remove` and `life-remove`
 (which need a reason) — `400 source_required`; "I know this myself" is accepted and the change is marked
-`unverified`. Limits: 20 changes a day to other people's pages (`429 too_many_changes`), 5 waiting from one
+`unverified`. Limits: 100 changes a day to other people's pages (`429 too_many_changes`), 5 waiting from one
 member about one person (`429 too_many_pending`), the existing 50 waiting per member, and one waiting
 change per part of a page (`409 already_pending`).
 
