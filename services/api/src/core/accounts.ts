@@ -108,7 +108,7 @@ async function refuseUnverified(deps: AppDeps, sub: string, how: How): Promise<v
 // invites
 // ---------------------------------------------------------------------------------------------
 
-/** An invite as the admin pages see it. The code is left out: it is shown once, in the answer that creates it (never, for one the site emailed). */
+/** An invite as the admin pages and an administrator's assistant see it. The code is left out: the routes of the site add it for an administrator (routes/admin.ts, `linkOf`), and nothing gives it to an assistant. */
 export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Record<string, unknown> {
   if (invite.kind === 'group') {
     return {
@@ -166,7 +166,7 @@ export async function invites(deps: AppDeps): Promise<{ list: Invite[]; snap: Sn
 export async function inviteLink(deps: AppDeps, admin: By, id: unknown): Promise<Invite & { code: string }> {
   if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return refuse(404, 'not_found', 'There is no such invite.');
   const made = await deps.db.query("SELECT 1 FROM fh.change_log WHERE table_name = 'invite' AND row_id = $1 AND action = 'invite-created' AND (detail ->> 'via') = 'assistant'", [id]);
-  if (!made.length) return refuse(409, 'link_shown', 'The link of this invite was shown when it was made. If it is lost, revoke the invite and make another.');
+  if (!made.length) return refuse(409, 'link_shown', 'The link of this invite was shown when it was made, before links were kept. If it is lost, revoke the invite and make another: its link can be copied from the list for as long as it works.');
   const invite = (await renewCode(deps.db, id, deps.now())) ?? refuse(409, 'invite_used', 'That invite has been used, was revoked or has run out.');
   await audit(deps, admin, {}, { action: 'invite-link-made', target: id, reason: '' });
   deps.log('invite_link_made', { invite: id, by: admin.sub });

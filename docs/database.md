@@ -369,13 +369,16 @@ key-value store (`TOKENADMIN#<sub>`, and `TOKENCHANGES#<sub>` for the right to m
 `start_person_id` (the person the member chose to see the family from; null: their own) and
 `recent_starts` (`jsonb`: their earlier choices, newest first), both from migration 004.
 
-**`invite`** — key `code_hash` (SHA-256 of the code; the code itself is never stored). `id`,
+**`invite`** — key `code_hash` (SHA-256 of the code, by which it is looked up). `code` (migration 024): the code
+itself, for an invite whose link an administrator passes on by hand, so that the Invites page can give the link
+again while the invite can be used; null once revoked, for an invite the site emailed (that code is in the message
+only) and for one made before the column was there. `id`,
 `person_id` → person, `label`, `created_by`, `expires_at` (required), `used_at`, `used_by`,
 `revoked_at`, `revoked_by`, `email` and `sent_at` (migration 020: the address the site emailed it to, which
 alone can use it, and when last; null for a link sent by hand). An invite for one named person, used once.
 
-**`group_invite`** (migration 007) — an invite for a group of relatives: key `code_hash` (the hash
-only, as for `invite`), `id`, `label` (required: "Alder cousins"), `max_uses` (1 to 50), `uses`
+**`group_invite`** (migration 007) — an invite for a group of relatives: key `code_hash` and `code`
+(as for `invite`), `id`, `label` (required: "Alder cousins"), `max_uses` (1 to 50), `uses`
 (`CHECK uses <= max_uses`), `created_by`, `expires_at` (required, at most 30 days on), `revoked_at`,
 `revoked_by`. Its own table because `invite.person_id` is NOT NULL and dropping that rule is not an
 ALTER the earlier migrations use on DSQL; the registration route looks a code up in both tables.

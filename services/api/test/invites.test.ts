@@ -7,7 +7,7 @@
  * transaction that spends the invite.
  */
 import { describe, expect, it } from 'vitest';
-import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, findInvite, generateInviteCode, inviteHash, inviteStatus, inviteUsable, listInvites, normalizeInviteCode, revokeInvite } from '../src/core/invites';
+import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, findInvite, generateInviteCode, inviteHash, inviteStatus, inviteUsable, linkOf, listInvites, normalizeInviteCode, revokeInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
 import { Client, PASSWORD, inviteFor, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
 
@@ -16,7 +16,7 @@ const register = (t: TestApp, body: Record<string, unknown>, c = new Client(t.ap
 const accounts = async (t: TestApp) => t.db.query<{ id: string; person_id: string; email: string; status: string }>('SELECT id, person_id, email, status FROM fh.account ORDER BY email');
 
 describe('invite codes', () => {
-  it('have one normal form, and only their hash is stored', async () => {
+  it('have one normal form, and are looked up by their hash', async () => {
     expect(normalizeInviteCode(' abcd-efgh 2345 ')).toBe('ABCDEFGH2345');
     expect(generateInviteCode()).toMatch(/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{12}$/);
     const t = makeApp();
@@ -25,8 +25,8 @@ describe('invite codes', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].code_hash).toBe(inviteHash(invite.code));
     expect(rows[0].id).toBe(inviteHash(invite.code).slice(0, 16));
-    // the code itself is nowhere in the row
-    expect(JSON.stringify(rows[0])).not.toContain(invite.code);
+    // the code is kept beside it, so that an administrator can copy the link again (test/invite-link-again.test.ts)
+    expect(rows[0].code).toBe(invite.code);
     expect(await inviteUsable(t.db, invite.code.toLowerCase().replace(/(.{4})/g, '$1-'), t.now())).toBe(true);
   });
 
@@ -62,8 +62,8 @@ describe('invite codes', () => {
     expect(await findInvite(t.db, a.code, t.now())).toBeNull();
     expect(await findInvite(t.db, b.code, t.now())).toBeNull();
     await expect(revokeInvite(t.db, 'ffffffffffffffff', 'admin-1', t.now())).rejects.toMatchObject({ code: 'not_found' });
-    // no list ever carries a code
-    expect((await listInvites(t.db)).every((i) => i.code === undefined)).toBe(true);
+    // neither has a link to give any more
+    expect((await listInvites(t.db)).map((i) => linkOf(i, t.now()))).toEqual([null, null]);
   });
 });
 
@@ -80,7 +80,7 @@ describe('only administrators invite', () => {
     expect(await t.db.query('SELECT 1 FROM fh.invite WHERE person_id = $1', ['lee'])).toHaveLength(0);
   });
 
-  it('an admin makes one for a named person with an expiry of at most 30 days, sees its code once, and can revoke it', async () => {
+  it('an admin makes one for a named person with an expiry of at most 30 days, sees its code, and can revoke it', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
     for (const body of [{ personId: 'lee' }, { personId: 'lee', expiresDays: 0 }, { personId: 'lee', expiresDays: 31 }, { personId: 'lee', expiresDays: 365 }, { personId: 'lee', expiresDays: '7' }, { personId: 'lee', expiresDays: 7, maxUses: 5 }]) {
@@ -96,9 +96,10 @@ describe('only administrators invite', () => {
     expect(made.body.invite.code).toMatch(/^[A-Z2-9]{12}$/);
     const listed = (await admin.get('/api/admin/invites')).body.invites;
     expect(listed).toHaveLength(1);
-    expect(listed[0].code).toBeUndefined();
+    expect(listed[0].code).toBe(made.body.invite.code);
     expect((await admin.del(`/api/admin/invites/${made.body.invite.id}`)).status).toBe(200);
-    expect((await admin.get('/api/admin/invites')).body.invites[0].status).toBe('revoked');
+    expect((await admin.get('/api/admin/invites')).body.invites[0]).toMatchObject({ status: 'revoked' });
+    expect((await admin.get('/api/admin/invites')).body.invites[0].code).toBeUndefined();
     expect((await register(t, { inviteCode: made.body.invite.code, email: 'lee@family.test' })).body.error).toBe('invite_invalid');
   });
 });

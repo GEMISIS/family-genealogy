@@ -489,7 +489,7 @@ For an assistant that was given the rights:
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
 | `list_invites` | The invites and what became of each, and which were made through an assistant. Never their codes. |
-| `create_invite` | An invite for one named person, who is marked as living in the record, not a child and without an account; at most ten a day. The assistant is not given the link: the administrator opens the Invites page, chooses **Get the link** beside the invite, and sends it. You are emailed about each one, the Invites page says it was made through an assistant, and it keeps working when you switch the assistant's rights off: revoke it there if you do not want it. |
+| `create_invite` | An invite for one named person, who is marked as living in the record, not a child and without an account; at most ten a day. The assistant is not given the link: the administrator opens the Invites page, chooses **Copy link** beside the invite, and sends it. You are emailed about each one, the Invites page says it was made through an assistant, and it keeps working when you switch the assistant's rights off: revoke it there if you do not want it. |
 | `revoke_invite` | Withdraw an invite. |
 
 What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its

@@ -1389,7 +1389,7 @@ export interface Invite {
   maxUses?: number;
   uses?: number;
   joined?: InviteJoin[];
-  /** Only in the answer that creates the invite, or makes its link: the code is shown once. */
+  /** In the answer that creates the invite or makes its link, and in the list for one that can still be used (never one the site emailed, nor one from before codes were kept). */
   code?: string;
 }
 

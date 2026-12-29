@@ -19,7 +19,7 @@ import { ADMIN_NAMES_MAX, adminNames, adminPictures, adminSource, adminSources }
 import { FactAdminError, isFactType } from '../core/fact-admin';
 import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
-import { GROUP_MAX_USES } from '../core/invites';
+import { GROUP_MAX_USES, linkOf } from '../core/invites';
 import { canInviteByEmail, inviteByEmail, sendAgain } from '../core/invitations';
 import { sendResetAgain } from '../core/reset-codes';
 import { HELP_DAYS, makeHelpLink } from '../core/sign-in-help';
@@ -74,7 +74,9 @@ export const adminRoutes: Route[] = [
   adminOnly('GET', '/api/admin/invites', async ({ deps }) => {
     const { list, snap } = await invites(deps);
     // canEmail: the site can send an invitation itself (else its administrators pass links on by hand)
-    return json(200, { invites: list.map((i) => inviteView(i, snap, deps.now())), canEmail: await canInviteByEmail(deps) });
+    // an invite that can still be used comes with its code, so that the page can give the link again (`linkOf`: never an emailed one)
+    const now = deps.now();
+    return json(200, { invites: list.map((i) => { const code = linkOf(i, now); return code ? { ...inviteView(i, snap, now), code } : inviteView(i, snap, now); }), canEmail: await canInviteByEmail(deps) });
   }),
 
   // An invite is for one named person in the tree, works once, and expires: `expiresDays` is
@@ -115,7 +117,8 @@ export const adminRoutes: Route[] = [
     answering(async () => json(200, { invite: inviteView(await sendAgain(deps, user, params.id, { message: readJsonBody(req).message }), await deps.tree.get(), deps.now()) })),
   ),
 
-  // The link of an invite an assistant made: it was given to nobody. Each time a new one, and the one before stops working.
+  // The link of an invite an assistant made before codes were kept (migration 024): it was given to nobody. Each time a new one, and the one before stops working.
+  // (One made since is listed with its code, like any other: the page copies its link and does not ask here.)
   adminOnly('POST', '/api/admin/invites/:id/link', ({ params, user, deps }) =>
     answering(async () => {
       const invite = await inviteLink(deps, user, params.id);

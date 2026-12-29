@@ -50,9 +50,9 @@ export interface StoreAdmin {
   emailInvite(f: InvitationInput): Promise<Invite>;
   /** Emails it again: a new link, and the one before stops working. */
   sendInviteAgain(id: string, message: string): Promise<Invite>;
-  /** → the invite with its `code`: the only time the code is shown */
+  /** → the invite with its `code` (the list gives it again for as long as the invite can be used) */
   createInvite(f: InviteInput): Promise<Invite>;
-  /** The link of an invite an assistant made (each time a new one). */
+  /** The link of an invite an assistant made before codes were kept (each time a new one). */
   inviteLink(id: string): Promise<Invite>;
   revokeInvite(id: string): Promise<OkAnswer>;
   /** "Help wanted": proposed actions, and an action's status and wording */

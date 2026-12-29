@@ -275,8 +275,9 @@ and **Revoke** ends it, also after it was opened, until somebody has signed in w
 and at which address. If that is not who you meant, disable the account from there. A mistyped address: invite the
 same person again at the right one, and the first link stops working. One address is sent at most three a day.
 
-**By a link you send yourself.** Choose **Copy a link**, and create the invite. The link and its code are shown once: send one of
-them to that person and to nobody else. An invite works for one registration and then stops. What the person does: open the link, enter an email
+**By a link you send yourself.** Choose **Copy a link**, and create the invite. The link and its code are shown: send one of
+them to that person and to nobody else. Until the invite is used, revoked or runs out, **Copy link** beside it in the list gives the link again
+(for a group link too, while it has places left). An invite made before the site kept its links has no such button: its link is the one shown when it was made. An invite works for one registration and then stops. What the person does: open the link, enter an email
 address and their names; enter the registration code the site emails them, together with a password of their choosing (the code works
 for one day, and the page can send a new one); and then the second step of signing in: one more emailed code, or an
 authenticator app while `emailViaSes` is off.
@@ -856,6 +857,9 @@ why others were not.
 Migration 020 (the address of an emailed invitation: two empty columns) goes the other way round: **run the script first, then
 deploy**. The code before it does not mind the columns. Should the new code be there first, everything goes on as usual, but the Invites page
 offers no invitation by email until the script has been run.
+
+Migration 024 (the code of an invite, kept so that its link can be copied again) goes in **before** the code that reads it: the Invites page and
+making an invite name the new column, and answer with an error until it is there. The older code does not mind it.
 
 Migrations 022 and 023 (searches that found nothing: a table and its index) go in either order: before the deploy the older code does not mind them,
 and until they are in, the new code shows no searches and answers "The site is being updated" to whoever reports one. Everything else
