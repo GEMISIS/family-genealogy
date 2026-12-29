@@ -38,6 +38,8 @@ export interface ToolDefinition {
   adminOnly?: true;
   /** It can take away access or turn something down: the client is told (`destructiveHint`), so that it can ask first. */
   destructive?: true;
+  /** The topic of `get_help` (help.ts) that says how it is called, named when a call is refused; by the entry of the call at fault, where that differs. */
+  help?: string | ((fault: Fault) => string);
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>>;
 }
 
@@ -48,15 +50,26 @@ export interface ToolDefinition {
  */
 export type Sourced = { by: 'piece' | 'finding' | 'text' } | { by: 'none'; why: string };
 
+/** One thing wrong with a call: which argument or entry ("changes[2]"), and the code. */
+export interface Fault {
+  at?: string;
+  code: string;
+  /** The topic of `get_help` that says how it is written, when the entry alone does not tell. */
+  topic?: string;
+}
+
 /** A refusal or a mistake in the arguments, told to the model as a tool result with `isError`: in words, and as a code and the argument it is about. */
 export class ToolError extends Error {
   readonly code: string;
   readonly argument?: string;
-  constructor(message: string, told: { code?: string; argument?: string } = {}) {
+  /** Everything wrong with the call, where it is more than the one. */
+  readonly faults?: readonly Fault[];
+  constructor(message: string, told: { code?: string; argument?: string; faults?: readonly Fault[] } = {}) {
     super(message);
     this.name = 'ToolError';
     this.code = told.code ?? /^Refused \(([a-z_]+)\)/.exec(message)?.[1] ?? 'invalid_argument';
     if (told.argument) this.argument = told.argument;
+    if (told.faults) this.faults = told.faults;
   }
 }
 
@@ -177,15 +190,10 @@ export function sourceView(s: { n: number; title: string; says?: string; quote?:
   return out;
 }
 
-/** How the tools that give `rel` and `gen` say whose they are. */
-export const WHOSE_WORDS =
-  '`rel` is what someone is to the family member you act for, left out for anyone not connected to them. `gen` is their generation on that member\'s direct line only: parents 1, grandparents 2 and so on up, the member 0, children -1 and so on down; everyone else (brothers, sisters, uncles, aunts, cousins, husbands and wives) has none. ' +
-  'For an account with no person in the record both are counted from the children at the root of the tree instead.';
-
 export const object = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required, additionalProperties: false });
 
 /** An id has at most 80 characters; the address of a person's page, which the read tools take too, has the site's name before it. */
 export const PERSON_MAX = 200;
-export const PERSON_ID = (what: string): Record<string, unknown> => ({ type: 'string', description: `${what} Person ids look like "given-surname-1850"; find them with search_people.`, maxLength: PERSON_MAX });
+export const PERSON_ID = (what: string): Record<string, unknown> => ({ type: 'string', description: `${what} An id (search_people).`, maxLength: PERSON_MAX });
 /** Ids of people, in a list. */
 export const PEOPLE_IDS = (max: number, description: string): Record<string, unknown> => ({ type: 'array', maxItems: max, items: { type: 'string', maxLength: PERSON_MAX }, description });

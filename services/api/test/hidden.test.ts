@@ -146,7 +146,7 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
 };
 /** The same for the tools that only read. */
 const TOOL_READS: Record<string, ((people: string[]) => Record<string, unknown>[]) | null> = {
-  get_guidelines: () => [{}],
+  get_guidelines: () => [{}], get_help: () => [{}, { topic: 'update_person' }],
   search_people: () => [{ query: 'zan', limit: 50 }, { place: 'zan' }, { hasStory: true, limit: 50 }, { hasPictures: true, limit: 50 }, { travelled: true, limit: 50 }, { query: 'alder', limit: 50 }, { within: 'kit', limit: 50 }, { war: 'any' }], get_person: (p) => p.map((id) => ({ id, full: true })), get_person_records: (p) => p.map((id) => ({ id, sections: ['work', 'service', 'milestones', 'homes', 'events', 'journeys', 'names', 'disputed', 'ties', 'pictures', 'places', 'links', 'notes'] })),
   get_person_for_update: (p) => p.map((id) => ({ id, full: true })), get_ancestors: (p) => p.map((id) => ({ id })), get_descendants: (p) => p.map((id) => ({ id })), list_highlights: () => [{ limit: 40 }, ...HIGHLIGHT_KINDS.map((kind) => ({ kind, limit: 40 }))], find_relationship: (p) => p.slice(1).map((b) => ({ a: p[0], b })),
   list_branches: () => [{}, { branch: 'alder' }], search_sources: () => [{ query: 'zan' }, { query: 'census' }, { numbers: [1, 2, 5] }], list_open_questions: () => [{}, { branch: 'alder' }], birthplaces: () => [{ scope: 'all' }], get_research_scope: (p) => [{ id: p[0] }], list_open_branches: () => [{}], list_journeys: () => [{}], get_journey: () => [{ id: 'zan-voyage' }],

@@ -9,7 +9,9 @@ import type { StoryDraft } from '../src/core/blocks';
 import { blocksToStoryMd, onlyRewords, parseStoryMd, storyDiff, storyMdRefs, storyMdText, storyUnchanged, validateStoryMd } from '../src/core/story-md';
 import { isLifeSummary } from '../src/core/suggestions';
 import { importWorkspace } from '../src/db/importer';
-import { INSTRUCTIONS, STORY_GUIDE } from '../src/mcp/protocol';
+import { HELP } from '../src/mcp/help';
+import { INSTRUCTIONS } from '../src/mcp/protocol';
+import { STORY_GUIDE } from '../src/mcp/stories';
 import { TOOL_BY_NAME } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
 import { Client, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, goodSources, inviteFor, makeApp, reimport, signInAdmin, signUpRelative, asAssistant } from './fixtures';
@@ -90,11 +92,12 @@ async function published(w: World, over: Record<string, unknown> = {}): Promise<
 const PITCH = { pitch: 'A swarm left the Rowan hives and two families spent a week quarrelling over it.', why: 'Both families wanted the bees, and only one could keep them.', people: ['gus', 'ned'] };
 
 describe('the guide', () => {
-  it('is given to every assistant: in the instructions and in the tools that pitch and write', () => {
-    expect(INSTRUCTIONS).toContain(STORY_GUIDE);
-    for (const name of ['pitch_story', 'propose_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain(STORY_GUIDE);
-    // a new version points at the same rules instead of repeating them: every word here is read by every assistant in every conversation
-    expect(TOOL_BY_NAME.get('update_story')!.description).toContain('those of propose_story');
+  it('is the topic `stories`, whole, and every tool that pitches or writes sends an assistant there first', () => {
+    expect(HELP.stories!.text).toContain(STORY_GUIDE);
+    expect(STORY_GUIDE.split('\n')).toHaveLength(11);
+    // (read once, when a story is written, and not by every assistant in every conversation)
+    expect(INSTRUCTIONS).toContain('read the topic `stories` before you pitch or write one');
+    for (const name of ['pitch_story', 'propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain('Read get_help {"topic": "stories"} once before');
     for (const name of ['pitch_story', 'propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain('waits for an administrator');
     expect(TOOL_BY_NAME.get('get_story')!.description).not.toContain('one per branch');
     expect(TOOL_BY_NAME.has('suggest_change')).toBe(false);

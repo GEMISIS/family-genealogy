@@ -15,16 +15,16 @@ import { ToolError } from './shared';
 const YEAR = (description: string): Record<string, unknown> => ({ type: 'integer', minimum: 0, maximum: 2100, description });
 
 export const SEARCH_FILTER_SCHEMA: Record<string, unknown> = {
-  surname: { type: 'string', maxLength: 80, description: 'Only people with this surname, now or at birth (exact, ignoring case and accents).' },
-  place: { type: 'string', maxLength: 80, description: 'Only people whose birth, death, burial or home places hold these words, for example "ohio" or "county cork".' },
-  bornFrom: YEAR('Only people born in or after this year.'),
-  bornTo: YEAR('Only people born in or before this year.'),
-  diedFrom: YEAR('Only people who died in or after this year.'),
-  diedTo: YEAR('Only people who died in or before this year.'),
-  hasStory: { type: 'boolean', description: 'true: only people with a life story written on their page.' },
-  hasPictures: { type: 'boolean', description: 'true: only people with a picture on their page.' },
-  war: { type: 'string', maxLength: 40, description: 'Only people with military service on record: a war id from list_service (for example "civil-war"), or "any". Each result says how sure the identification is.' },
-  travelled: { type: 'boolean', description: 'true: only people who made a journey on record (see list_journeys).' },
+  surname: { type: 'string', maxLength: 80, description: 'Exact, now or at birth.' },
+  place: { type: 'string', maxLength: 80, description: 'Words of a birth, death, burial or home place ("county cork").' },
+  bornFrom: YEAR('Year.'),
+  bornTo: YEAR('Year.'),
+  diedFrom: YEAR('Year.'),
+  diedTo: YEAR('Year.'),
+  hasStory: { type: 'boolean', description: 'With a life story on their page.' },
+  hasPictures: { type: 'boolean', description: 'With a picture on their page.' },
+  war: { type: 'string', maxLength: 40, description: 'Who served: a war id of list_service ("civil-war"), or "any".' },
+  travelled: { type: 'boolean', description: 'With a journey on record.' },
 };
 
 export const SEARCH_FILTERS = Object.keys(SEARCH_FILTER_SCHEMA);

@@ -16,26 +16,26 @@ import { ToolError } from './shared';
 export const SOURCES = (what: string, opts: { max?: number; ref?: string; file?: string } = {}): Record<string, unknown> => ({
   type: 'array',
   maxItems: opts.max ?? 20,
-  description: `${what} Each is {n}; or {title, url | citation | file, says, read, quote?}; or {told}.`,
+  description: `${what} Each {n}, or {title, url | citation | file, says, read, quote?}, or {told}.`,
   items: {
     type: 'object',
     properties: {
-      n: { type: 'integer', minimum: 1, description: 'A source the record has, by its number (search_sources).' },
+      n: { type: 'integer', minimum: 1, description: 'One on record (search_sources).' },
       ...(opts.ref ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: opts.ref } } : {}),
-      title: { type: 'string', maxLength: 300, description: '"1850 US census, Tarrow County, household 212"' },
-      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'The page itself: it is opened and searched for the quotation.' },
-      citation: { type: 'string', maxLength: 2000, description: 'Without an address: who holds it, book and page, certificate number.' },
-      file: { type: 'string', maxLength: 300, description: opts.file ?? 'A file of the family member\'s: what it is and who keeps it.' },
-      says: { type: 'string', maxLength: 600, description: 'What it says of this fact, in your own words.' },
+      title: { type: 'string', maxLength: 300 },
+      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'The very page: it is opened.' },
+      citation: { type: 'string', maxLength: 2000, description: 'Instead of `url`: who holds it, and where in it.' },
+      file: { type: 'string', maxLength: 300, description: opts.file ?? 'What it is, who keeps it.' },
+      says: { type: 'string', maxLength: 600, description: 'Of this fact, in your words.' },
       quote: { type: 'string', maxLength: 3000, description: 'Word for word.' },
-      read: { type: 'string', enum: [...READ_AS], description: 'How you read it. "index": only an index entry or a list of results.' },
-      told: { type: 'string', maxLength: 600, description: 'Only what the family member told you from their own knowledge. Never made up: it is shown as their word.' },
-      tradition: { type: 'boolean', description: 'With `told`: handed down; needed for who died before the member was born.' },
+      read: { type: 'string', enum: [...READ_AS], description: 'How you read it.' },
+      told: { type: 'string', maxLength: 600, description: 'What the family member told you themselves. Never made up.' },
+      tradition: { type: 'boolean', description: 'With `told`: handed down.' },
     },
     additionalProperties: false,
   },
 });
-export const FILE_OF_SCANS = 'One of `scans` ("scans[0]"), or a file the family member gave you: what it is and who keeps it.';
+export const FILE_OF_SCANS = '"scans[0]", or what it is and who keeps it.';
 
 const refuse = (code: string, message: string): never => {
   throw new ProfileError(400, code, message);
@@ -108,5 +108,5 @@ export function refusal(e: unknown, nowMs: number, at?: string): never {
 /** Warnings as an answer gives them; nothing when there are none. */
 export const warnings = (list: readonly (Warning & { at?: string })[] | undefined): Record<string, unknown> => (list?.length ? { warnings: list } : {});
 
-export const DRY_RUN = { type: 'boolean', description: 'true: check everything and say what would happen; nothing is sent, no file fetched.' } as const;
+export const DRY_RUN = { type: 'boolean', description: 'true: check it all, send nothing.' } as const;
 export const DRY_SAID = 'Nothing was sent: this is what would happen. Send the same call without dry_run to do it.';
