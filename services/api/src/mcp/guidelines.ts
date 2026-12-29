@@ -41,7 +41,7 @@ export const guidelinesTool: ToolDefinition = {
   name: 'get_guidelines',
   title: 'How to send good findings',
   readOnly: true,
-  description: 'The house rules in short: what a good source is, how dates and places are written, living people, what gets declined, the steps, and today\'s limits. Read it once before you send anything.',
+  description: 'The house rules in short: what a good source is, how dates and places are written, living people, what gets declined, the steps, and the limits. Read it once before you send anything.',
   inputSchema: object({}),
   run: () => Promise.resolve({ ...GUIDELINES }),
 };

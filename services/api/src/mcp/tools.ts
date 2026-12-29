@@ -20,7 +20,7 @@
 import type { ActionView } from '../core/actions';
 import { AGENT_KINDS } from '../core/actions';
 import type { JourneyFilter } from '../core/journeys';
-import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from '../core/journeys';
+import { JOURNEY_KINDS, journeyDetail, listJourneys } from '../core/journeys';
 import { viewerOf } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import { searchSources } from '../core/snapshot';
@@ -35,13 +35,14 @@ import { ADMIN_TOOLS } from './admin';
 import { asCalled, note, resolvePerson } from './args';
 import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
 import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
-import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
+import { SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
 import type { Section } from './person';
 import { PUBLISHED, getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
-import { SCANS, SCANS_HELP, withScans } from './web-files';
+import { SCANS, withScans } from './web-files';
 import { DRY_RUN, DRY_SAID, FILE_OF_SCANS, SOURCES, refusal, sourcesOf, warnings } from './sources';
 import { guidelinesTool } from './guidelines';
-import { PEOPLE_IDS, PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
+import { helpTool } from './help';
+import { PEOPLE_IDS, PERSON_ID, ToolError, asSeenBy, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { UNDER_RESEARCHED_TOOL } from './thin';
 import { UPDATE_TOOLS, mySets } from './update';
@@ -161,9 +162,6 @@ function wallUrl(deps: AppDeps, id: string): string {
   return siteUrl(deps, `wall-${id}`);
 }
 
-const VERDICT_GUIDE =
-  'Verdicts: "open-good" (unsearched records that plausibly name them exist and can be reached), "open-offline" (it needs a record that is not online), "cold-silent" (the surviving records were read and do not name them), "cold-lost" (the records do not survive or do not reach back), "unplaced" (the person cannot be placed anywhere yet).';
-
 function actionUrl(deps: AppDeps, id: string): string {
   return siteUrl(deps, `help-${id}`);
 }
@@ -181,35 +179,31 @@ function actionBrief(ctx: ToolContext, a: ActionView): Record<string, unknown> {
   return out;
 }
 
-const ACTION_KIND_GUIDE =
-  'Kinds: "free-online-retry" (a free web page to read again: an assistant can do this itself); "sign-in-and-read" (a record behind a free or paid sign-in: an assistant can do it only when the family member is signed in to that site in a browser the assistant is driving, or pastes what the page says); ' +
-  '"order-online", "order-by-post", "subscription", "membership", "dna", "ask-family", "visit-in-person" and "phone-or-email" need the person: an assistant can explain the steps, draft the letter or the questions, and afterwards help write up what came back, but must not claim to have done them.';
-
 // ---------------------------------------------------------------------------------------------
 // the tools
 // ---------------------------------------------------------------------------------------------
 
+/** Said of every finding that an administrator decides. */
+const WAITS_FOR_ADMIN = 'THIS DOES NOT CHANGE THE RECORD: it waits until an administrator of the site has approved it. Say so.';
+
 const DEFINED: readonly ToolDefinition[] = [
   guidelinesTool,
+  helpTool,
 
   {
     name: 'search_people',
     title: 'Search people',
     readOnly: true,
     description:
-      'Find people in the family record by name or place, and by filters. Every word of `query` must match the person\'s name, another name they were known by (birth and married surnames both work) or a place they were born, died or lived; matching ignores case, accents and punctuation. ' +
-      'Filters (alone or together): `surname`, `place`, `bornFrom`/`bornTo`, `diedFrom`/`diedTo`, `hasStory`, `hasPictures`, `war` ("any" or a war id) and `travelled`. ' +
-      'Use `within` with a person id to search only that person\'s tree: their `ancestors`, `descendants` or `both` (the default). With `within` and nothing else you get that whole sub-tree. ' +
-      'Returns `{total, people, truncated}`: each person has id, name, url (their profile on the family site), years, status, rel, gen, birth and death, parents and spouses (ids). ' +
-      `${WHOSE_WORDS} ` +
-      'Results come nearest generation first as that member counts it: their direct line (they, then ancestors and descendants by distance), then everyone else, oldest first. Use `offset` for the next page. Follow with get_person for the full profile.',
+      'Find people in the family record by name or place, and by filters. Every word of `query` must match a name they had (birth and married surnames both work) or a place they were born, died or lived. `within` a person id searches only that person\'s tree, and alone gives all of it. ' +
+      'Those nearest in the direct line of the family member you act for come first. Follow with get_person for the full profile.',
     inputSchema: object({
-      query: { type: 'string', description: 'Name and/or place words, for example "mary rowan" or "rowan ohio". At most 8 words are used. Years go in bornFrom/bornTo, not here.', maxLength: QUERY_MAX_CHARS },
-      within: PERSON_ID('Restrict the search to the tree of this person.'),
-      relation: { type: 'string', enum: ['ancestors', 'descendants', 'both'], description: 'With `within`: which side of that person\'s tree. Default both.' },
+      query: { type: 'string', description: 'Name or place words ("rowan ohio"), at most 8. No years.', maxLength: QUERY_MAX_CHARS },
+      within: PERSON_ID('Only this person\'s tree.'),
+      relation: { type: 'string', enum: ['ancestors', 'descendants', 'both'], description: 'With `within`. Default both.' },
       ...SEARCH_FILTER_SCHEMA,
-      limit: { type: 'integer', minimum: 1, maximum: SEARCH_MAX, description: `How many people to return. Default ${SEARCH_DEFAULT}, at most ${SEARCH_MAX}.` },
-      offset: { type: 'integer', minimum: 0, description: 'Skip this many matches (for the next page). Default 0.' },
+      limit: { type: 'integer', minimum: 1, maximum: SEARCH_MAX, description: `Default ${SEARCH_DEFAULT}.` },
+      offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -243,11 +237,9 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get a person\'s profile',
     readOnly: true,
     description:
-      'Everything on one person\'s profile: `person` (names in parts, dates and places, timeline, research notes), `family` (parents, possible parents that are only leads, step-parents, spouses, children, brothers and sisters, each with id, name and url; a marriage that ended says how and when in `ended`), `gaps` (a plain list of what is missing, unsourced, disputed or due for another look, with the call that goes into each: start research here), `story` (the life story, one markdown document in the format of propose_story, `[^12]` marking source 12), `about` (their own words), journeys, service, chapters, pictures, every source the profile cites (`sources`, numbered; `cite` is the mark that cites one in the life story), whether research on them is open (`research`), and `moreOnRecord`: what get_person_records holds for them (work, milestones, names, records that disagree, ties, and more). ' +
-      `In \`person\`: ${WHOSE_WORDS} \`side\` is "p" (their father's side), "m" (their mother's), "b" (both: full brothers and sisters and their families), "r" (the member and their descendants) or "s" (through their husband or wife), and is left out when the member's parents do not say (counted from the root children, "r" means both sides). ` +
-      'Cite source numbers when you repeat facts. `status` tells you how firm the person\'s place in the tree is; never present a `lead` or `probable` link as proven. `unconfirmed` means that they (or the child who named them) added themselves when they joined and no administrator has looked yet. ' +
-      `A very long profile is shortened to about ${Math.round(PERSON_BUDGET / 1000)},000 characters and says what was cut; \`full: true\` returns all of it.`,
-    inputSchema: object({ id: PERSON_ID('The person to read.'), full: { type: 'boolean', description: 'true: nothing shortened, even for a very long profile.' } }, ['id']),
+      'One person\'s full profile: names, dates and places, timeline, life story, family, journeys, service, pictures and the numbered `sources`. `gaps` lists what is missing, unsourced or disputed: start research there. `moreOnRecord` counts what get_person_records holds. ' +
+      'Cite source numbers when you repeat facts, and never present a `lead` or `probable` link as proven. A very long profile is shortened, and says so, unless `full`.',
+    inputSchema: object({ id: PERSON_ID('Whom to read.'), full: { type: 'boolean', description: 'Nothing shortened.' } }, ['id']),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
@@ -260,10 +252,10 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get the records behind a person\'s page',
     readOnly: true,
     description:
-      'The structured records on one person\'s page, which get_person only counts: `work` (occupations), `service` (military records with their battles), `milestones` (offices, elections, court cases, land, censuses, schooling and so on), `homes`, `events` (marriages and their endings, entries they added themselves; with the section asked for by name, the timeline too), `journeys`, `names` (every name and spelling), `disputed` (records that disagree with what the family record keeps), `ties` (guardians, witnesses, executors and other links), `enslaved` (records of people they held in slavery, or of their own enslavement), `pictures`, `places` (places to see), `links` (the sources behind each family link) and `notes`. Returns the sources those cite. ' +
-      'Read this before you send anything with update_person, so you do not send what is already there. Ask for some `sections` to keep the answer short or to see more of a long list.',
+      'The structured records behind a person\'s page, which get_person only counts: work, military service, milestones (offices, court cases, land), homes, events, names, records that disagree, ties, records of the enslaved, pictures, places, and the sources of each family link. ' +
+      'Read this before you send anything with update_person, so you do not send what is already there.',
     inputSchema: object(
-      { id: PERSON_ID('Whose records.'), sections: { type: 'array', maxItems: SECTIONS.length, items: { type: 'string', enum: [...SECTIONS] }, description: 'Only these sections. Omit for everything on record.' } },
+      { id: PERSON_ID('Whose records.'), sections: { type: 'array', maxItems: SECTIONS.length, items: { type: 'string', enum: [...SECTIONS] }, description: 'Only these.' } },
       ['id'],
     ),
     async run(args, ctx) {
@@ -281,14 +273,12 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get ancestors',
     readOnly: true,
     description:
-      `The ancestors of a person, nearest generation first: parents (generation 1), grandparents (2) and so on, up to \`generations\` (default ${ANCESTOR_DEFAULT_GENERATIONS}, at most ${TREE_MAX_UP}). ` +
-      'Ancestors reached only through a possible, unproven parent are included and marked `possibleLine: true`: describe those as leads, not as established ancestors. ' +
-      `\`generation\` counts from the person asked about. ${WHOSE_WORDS} ` +
-      `At most ${KIN_MAX} people are returned; \`truncated: true\` means there are more (ask for fewer generations, or start from an ancestor further up).`,
+      'The ancestors of a person, nearest generation first: parents (`generation` 1), grandparents (2) and so on. ' +
+      `Those marked \`possibleLine: true\` are reached only through a possible, unproven parent: describe them as leads. At most ${KIN_MAX} people; \`truncated: true\` means there are more (ask for fewer generations, or start further up).`,
     inputSchema: object(
       {
         id: PERSON_ID('Whose ancestors.'),
-        generations: { type: 'integer', minimum: 1, maximum: TREE_MAX_UP, description: `How many generations up. Default ${ANCESTOR_DEFAULT_GENERATIONS}.` },
+        generations: { type: 'integer', minimum: 1, maximum: TREE_MAX_UP, description: `Default ${ANCESTOR_DEFAULT_GENERATIONS}.` },
       },
       ['id'],
     ),
@@ -310,13 +300,12 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get descendants',
     readOnly: true,
     description:
-      `The descendants of a person, nearest generation first: children (generation 1), grandchildren (2) and so on, down to \`generations\` (default ${DESCENDANT_DEFAULT_GENERATIONS}, at most ${TREE_MAX_DOWN}). Only proven parent links are followed. ` +
-      `\`generation\` counts from the person asked about. ${WHOSE_WORDS} ` +
-      `At most ${KIN_MAX} people are returned; \`truncated: true\` means there are more (ask for fewer generations, or start from a descendant).`,
+      'The descendants of a person, nearest generation first: children (`generation` 1), grandchildren (2) and so on. Only proven parent links are followed. ' +
+      `At most ${KIN_MAX} people; \`truncated: true\` means there are more (ask for fewer generations, or start from a descendant).`,
     inputSchema: object(
       {
         id: PERSON_ID('Whose descendants.'),
-        generations: { type: 'integer', minimum: 1, maximum: TREE_MAX_DOWN, description: `How many generations down. Default ${DESCENDANT_DEFAULT_GENERATIONS}.` },
+        generations: { type: 'integer', minimum: 1, maximum: TREE_MAX_DOWN, description: `Default ${DESCENDANT_DEFAULT_GENERATIONS}.` },
       },
       ['id'],
     ),
@@ -338,15 +327,13 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Find something interesting in the family',
     readOnly: true,
     description:
-      'Threads worth pulling, worked out from the record: emigrations, soldiers by war, the earliest known ancestor of each branch, offices, court cases and honours, long journeys, long lives, large families, written chapters, the best documented people, trails that can still be followed, places to visit, surnames and birthplaces. Start here for "show me something interesting about my family". ' +
-      'Returns `highlights`, each with its `kind`, one plain sentence (`why`), the people (with urls, and their `status` when not confirmed) and `next` (the tool and arguments that open it). Without `kind` you get a mix and the count of each kind; with `kind` you get that kind in full, ranked (use `offset` for more). `within` a person id keeps to that person and their ancestors, for "my" family. ' +
-      '"Direct ancestor" and nearest first mean those of the family member you act for (of the children at the root of the tree for an account with no person in the record). ' +
-      'Every sentence is computed from the record; do not add to it, and say so when it calls something a lead or probable.',
+      'Threads worth pulling, worked out from the record: emigrations, soldiers, earliest ancestors, offices and court cases, long lives, large families, chapters, trails still open, surnames, birthplaces. Start here for "show me something interesting about my family". ' +
+      'Each says `why` in one sentence, and `next` is the call that opens it. Without `kind` you get a mix. Do not add to the sentence, and say so when it calls something a lead or probable.',
     inputSchema: object({
-      kind: { type: 'string', enum: [...HIGHLIGHT_KINDS], description: 'Only highlights of this kind.' },
-      within: PERSON_ID('Only what concerns this person or their ancestors.'),
-      limit: { type: 'integer', minimum: 1, maximum: HIGHLIGHTS_MAX, description: `How many to return. Default ${HIGHLIGHTS_DEFAULT}, at most ${HIGHLIGHTS_MAX}.` },
-      offset: { type: 'integer', minimum: 0, description: 'With `kind`: skip this many. Default 0.' },
+      kind: { type: 'string', enum: [...HIGHLIGHT_KINDS], description: 'Only this kind.' },
+      within: PERSON_ID('Only this person and their ancestors.'),
+      limit: { type: 'integer', minimum: 1, maximum: HIGHLIGHTS_MAX, description: `Default ${HIGHLIGHTS_DEFAULT}.` },
+      offset: { type: 'integer', minimum: 0, description: 'With `kind`: skip this many.' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -363,8 +350,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Find how two people are related',
     readOnly: true,
     description:
-      'How two people in the record are related. `label` is what person `a` is to person `b` (for example "great-grandmother", "2nd cousin once removed", "wife of great-uncle", "step-great-grandmother"); `inverse` is what `b` is to `a`; `path` lists the people linking them, from a to b. ' +
-      'Blood relationships follow proven parent links only; relationships by marriage and step relationships are named as such. A link that holds only through a possible, unproven parent reads "possible …" (a lead, with no `path`), as it does in the lists. `label: null` means the record holds no link between them.',
+      'How two people in the record are related. `label` is what `a` is to `b`, `inverse` what `b` is to `a`, `path` the people linking them. "possible …" holds only through an unproven parent: a lead. `label: null` means the record holds no link between them.',
     inputSchema: object({ a: PERSON_ID('The first person.'), b: PERSON_ID('The second person.') }, ['a', 'b']),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -389,10 +375,8 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List the branches of the family',
     readOnly: true,
     description:
-      'An overview of the record: its title, when it was built, how many people, direct ancestors, generations and sources it holds, and the branches of the family it is organised into. Each branch has an id, a label (usually the surnames), which side it is on ("p" father\'s or "m" mother\'s, of the children at the root of the tree, not of the member you act for), a summary, how many people it has and how many open questions. ' +
-      `Without arguments the summaries are shortened to about ${SUMMARY_SHORT} characters (\`summaryShortened: true\`); pass \`branch\` (a branch id) to get one branch with its full summary. ` +
-      'A good first call. Follow with list_open_questions for a branch, get_story for its written chapter, or search_people.',
-    inputSchema: object({ branch: { type: 'string', description: 'A branch id from this tool\'s own list, to get that branch with its full summary. Omit for the overview.', maxLength: 80 } }),
+      'An overview of the record, and the branches of the family it is organised into: id, label, side, summary, how many people and open questions. A good first call. The summaries are shortened unless you ask for one `branch`.',
+    inputSchema: object({ branch: { type: 'string', description: 'A branch id.', maxLength: 80 } }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
       const m = snap.meta;
@@ -437,16 +421,14 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Search sources',
     readOnly: true,
     description:
-      'Search the numbered sources behind the record (census returns, parish registers, obituaries, headstones, probate, books and so on). Every word of `query` must occur in the source\'s title, what it says or its quotation. ' +
-      'Or give `numbers` to read those sources. Each source has its number `n` (the number profiles cite), title, what it says, a quotation when one was taken, its link, its kind, how it was checked (`opened` means read in full) and the people citing it (`citedBy`, up to 8, with urls; `citedCount` is the full number). ' +
-      `Returns at most ${SOURCES_MAX} sources per call; \`truncated: true\` means more matched (use \`offset\`).`,
+      'Search the numbered sources behind the record (census returns, parish registers, obituaries, headstones, probate, books), or read some by `numbers`. Every word of `query` must occur in the title, what it says or its quotation. `n` is the number to cite; `citedBy` names up to 8 of the people who cite it.',
     inputSchema: object(
       {
-        query: { type: 'string', description: 'Words to look for, for example "census 1850" or a surname.', maxLength: QUERY_MAX_CHARS },
-        numbers: { type: 'array', maxItems: SOURCES_MAX, items: { type: 'integer' }, description: 'Source numbers to read, for example the `src` of a journey or a service entry. Instead of `query`.' },
-        kind: { type: 'string', description: 'Only sources of this kind, for example census, church, obituary, headstone, probate, newspaper, vital, military, land, book.', maxLength: 40 },
-        limit: { type: 'integer', minimum: 1, maximum: SOURCES_MAX, description: `How many to return. Default ${SOURCES_DEFAULT}, at most ${SOURCES_MAX}.` },
-        offset: { type: 'integer', minimum: 0, description: 'Skip this many matches. Default 0.' },
+        query: { type: 'string', description: '"census 1850"', maxLength: QUERY_MAX_CHARS },
+        numbers: { type: 'array', maxItems: SOURCES_MAX, items: { type: 'integer' }, description: 'Source numbers to read, instead of `query`.' },
+        kind: { type: 'string', description: 'census, church, obituary, headstone, probate, newspaper, vital, military, land, book…', maxLength: 40 },
+        limit: { type: 'integer', minimum: 1, maximum: SOURCES_MAX, description: `Default ${SOURCES_DEFAULT}.` },
+        offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
       },
     ),
     async run(args, ctx) {
@@ -485,10 +467,9 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List open research questions',
     readOnly: true,
     description:
-      'What is still unknown. For a branch: the open questions and next records to look for (`open`), the claims that were examined and rejected, with the reason (`rejected`: do not send these again without new evidence), and the people whose line stops at a brick wall (`brickWalls`, each with the note saying what is known and what is missing). ' +
-      `Without arguments you get an overview of every branch: its first ${OVERVIEW_OPEN_MAX} open questions with the totals (\`openTotal\`, \`rejectedTotal\`, \`brickWallTotal\`) and the first ${OVERVIEW_WALLS_MAX} brick walls overall. Pass \`branch\` (a branch id from list_branches) for one branch in full: up to ${BRANCH_OPEN_MAX} open questions, ${BRANCH_REJECTED_MAX} rejected claims and ${WALLS_MAX} brick walls. \`truncated: true\` means something was left out. ` +
-      'Before researching any of these, call get_research_scope for the person: only the direct lines, opened branches and people not attached to the living family\'s tree accept findings.',
-    inputSchema: object({ branch: { type: 'string', description: 'A branch id from list_branches, for that branch in full. Omit for the overview of all branches.', maxLength: 80 } }),
+      'What is still unknown: open questions and records to look for, claims that were examined and `rejected` (do not send these again without new evidence), and the people whose line stops at a brick wall. An overview, or one `branch` in full. ' +
+      'Before researching any of these, call get_research_scope for the person.',
+    inputSchema: object({ branch: { type: 'string', description: 'A branch id (list_branches).', maxLength: 80 } }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
       const all = Array.isArray(snap.meta.branches) ? snap.meta.branches : [];
@@ -545,12 +526,11 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Count birthplaces',
     readOnly: true,
     description:
-      'Where the family came from: how many people were born in each modern country and region (US state, UK nation, German state and so on), and what those places were called politically at the time (`then`, with the years it covers, for example a colony, kingdom or empire), so modern borders are not read back into the past. ' +
-      '`scope: "direct"` (the default) counts only the direct ancestors of the family member you act for, through proven parents (those of the children at the root of the tree for an account with no person in the record); `"all"` counts everyone. `from` and `to` limit by birth year. `guess` counts the birthplaces that are hedged in the record ("probably…"); `unknown` is how many people in scope have no resolved birthplace.',
+      'Where the family came from: how many people were born in each modern country and region, and what those places were called at the time (`then`), so modern borders are not read back into the past. `guess` counts birthplaces that are hedged in the record, `unknown` the people without one.',
     inputSchema: object({
-      scope: { type: 'string', enum: ['direct', 'all'], description: 'direct = the member\'s direct ancestors only (default); all = everyone in the record.' },
-      from: { type: 'integer', minimum: 0, maximum: 9999, description: 'Only people born in or after this year.' },
-      to: { type: 'integer', minimum: 0, maximum: 9999, description: 'Only people born in or before this year.' },
+      scope: { type: 'string', enum: ['direct', 'all'], description: 'direct (default): only the direct ancestors of the member you act for.' },
+      from: { type: 'integer', minimum: 0, maximum: 9999, description: 'Born in or after.' },
+      to: { type: 'integer', minimum: 0, maximum: 9999, description: 'Born in or before.' },
     }),
     async run(args, ctx) {
       const scope = choice(args, 'scope', ['direct', 'all'] as const) ?? 'direct';
@@ -570,11 +550,11 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Check whether research on a person is open',
     readOnly: true,
     description:
-      'Whether changes to a person\'s page and other findings about them are accepted. Call this BEFORE researching someone; for several people send them all at once as `personIds` (up to 50) instead of one call each. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one) and on people not attached to the living family\'s tree (neither they nor anyone connected to them by family links, even possible ones, is living), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
-      'Returns `open` (true or false), `reason` ("direct-line", "consented", "unattached" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it); with `personIds`, `results` with the same for each. If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this. Follow with get_person (its `gaps` say what to look for).',
+      'Whether findings about a person are accepted. Call this BEFORE researching someone, for several people at once with `personIds`. Open are the direct lines, branches that one of their own members has opened, and people not attached to the living family\'s tree. ' +
+      'If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this.',
     inputSchema: object({
-      personId: PERSON_ID('The person you want to research or whose page you want to update. Give this or `personIds`.'),
-      personIds: PEOPLE_IDS(SCOPE_MAX, 'Several people at once.'),
+      personId: PERSON_ID('One person, or `personIds`.'),
+      personIds: PEOPLE_IDS(SCOPE_MAX, 'Several at once.'),
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -611,7 +591,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List where research is welcome',
     readOnly: true,
     description:
-      'Where findings are accepted right now. The direct ancestral lines are always open (`directLine: true`). `branches` lists the family members who have switched on research consent (and whose link to their entry in the tree an administrator has confirmed): for each, findings are accepted about that person, their ancestors, their descendants, and the husbands and wives of any of those. People not attached to the living family\'s tree are open too (`unattachedRule`). Everything else is closed until someone in that branch opens it. Use get_research_scope to check one particular person.',
+      'Where findings are accepted right now: the direct lines, the branches whose members have switched on research consent, and people not attached to the living family\'s tree, with the rule for each. Use get_research_scope to check one particular person.',
     inputSchema: object({}),
     async run(_args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -640,15 +620,14 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Journeys: who travelled from where to where',
     readOnly: true,
     description:
-      'The journeys on record: emigrations, moves within a country, voyages and military movements, each with where it started and ended, when, by what means (and the ship\'s name when known), and who travelled. ' +
-      'Filter by `personId`, `kind`, a range of years, or the modern country (ISO two letters) a journey started in or ended in. A journey nobody has dated is listed unless a range of years is asked for. Use get_journey for the stops, the documents and the pictures of one journey.',
+      'The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled. A journey nobody has dated is listed unless a range of years is asked for. get_journey has the stops and the sources.',
     inputSchema: object({
-      personId: PERSON_ID('Only the journeys this person made.'),
-      kind: { type: 'string', enum: [...JOURNEY_KINDS], description: 'Only journeys of this kind.' },
-      yearFrom: { type: 'integer', minimum: 100, maximum: 2100, description: 'Only journeys under way in or after this year.' },
-      yearTo: { type: 'integer', minimum: 100, maximum: 2100, description: 'Only journeys under way in or before this year.' },
-      fromCountry: { type: 'string', maxLength: 2, description: 'The two-letter code of the modern country it started in, for example "DE".' },
-      toCountry: { type: 'string', maxLength: 2, description: 'The two-letter code of the modern country it ended in, for example "US".' },
+      personId: PERSON_ID('Who travelled.'),
+      kind: { type: 'string', enum: [...JOURNEY_KINDS], description: 'Only this kind.' },
+      yearFrom: { type: 'integer', minimum: 100, maximum: 2100, description: 'Year.' },
+      yearTo: { type: 'integer', minimum: 100, maximum: 2100, description: 'Year.' },
+      fromCountry: { type: 'string', maxLength: 2, description: 'The two-letter code of the modern country ("DE").' },
+      toCountry: { type: 'string', maxLength: 2, description: 'The two-letter code of the modern country ("US").' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -691,8 +670,9 @@ const DEFINED: readonly ToolDefinition[] = [
     name: 'get_journey',
     title: 'One journey in full',
     readOnly: true,
-    description: 'One journey from list_journeys: the travellers with their role and age as the documents give them, the stops in order, the route, the summary and the evidence, the numbered sources it rests on, and the places to visit and chapters connected with it.',
-    inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'The journey id, from list_journeys.' } }, ['id']),
+    description:
+      'One journey from list_journeys: the travellers with their role and age, the stops in order, the route, the evidence, the numbered sources, and the places to visit and chapters connected with it.',
+    inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'From list_journeys.' } }, ['id']),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
       const j = typeof args.id === 'string' && isId(args.id) ? journeyDetail(snap, args.id) : null;
@@ -717,21 +697,15 @@ const DEFINED: readonly ToolDefinition[] = [
     sourced: { by: 'finding' },
     once: true,
     description:
-      'Send a journey (an emigration, a move, a voyage, a military movement) to the family site in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "journey"; an administrator checks it, may edit it, and adds it or declines it. Say so to the user in plain words. The one exception: a family member who lets this assistant make changes without review; then it applies at once as their own change, and the answer says so.\n' +
-      JOURNEY_FORMAT_HELP +
-      '\n' +
-      'The rules, which the server enforces:\n' +
-      '1. Sources are required: the passenger list, the manifest, the land-entry record, the census pair that brackets a move. One the record has already goes in `sources` by its number.\n' +
-      '2. Everyone in `journey.people` must be a person in the record and in research scope: on a direct ancestral line, in a branch a family member has opened, or not attached to the living family\'s tree. Call get_research_scope first when unsure. If the server answers branch_closed, stop and tell the user why.\n' +
-      '3. Places are towns or villages, never street addresses. Dates are given as the documents give them; leave out what is not known.\n' +
-      `${SCANS_HELP}\n` +
-      'To have it reviewed together with changes you sent with update_person, give that call\'s set id as `set_id`, within the hour and while something of the set still waits; otherwise send the journey on its own. Returns the suggestion id and its status ("pending").',
+      'Send a journey (an emigration, a move, a voyage, a military movement). Read get_help {"topic": "journeys"} once before your first call: the fields of `journey`. It needs a title, where it began or ended, and who travelled: people on record, all of them open for research. Sources are required, and places are towns, never street addresses. ' +
+      `${WAITS_FOR_ADMIN} Only when the family member lets you make changes without review does it apply at once: the answer says which.`,
+    help: 'journeys',
     inputSchema: object(
       {
-        journey: { type: 'object', additionalProperties: { maxLength: 3000 }, description: 'The journey (see the format above); none of its texts is longer than 3000 characters.' },
-        summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: who went from where to where, and when.' },
-        details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how sure the identification of the travellers is.' },
-        set_id: { type: 'string', maxLength: 80, description: 'A set this family member sent with update_person in the last hour, of which something still waits: the journey joins it.' },
+        journey: { type: 'object', additionalProperties: { maxLength: 3000 }, description: '{title, kind, from, to, depart, arrive, means, people: [{id, role}], …}' },
+        summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: who went where, and when.' },
+        details: { type: 'string', maxLength: 10000, description: 'The reasoning, and how sure it is.' },
+        set_id: { type: 'string', maxLength: 80, description: 'A set sent with update_person within the hour, still waiting, to join.' },
         scans: SCANS,
         sources: SOURCES('The evidence.', { file: FILE_OF_SCANS }),
         dry_run: DRY_RUN,
@@ -768,7 +742,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List my suggestions',
     readOnly: true,
     description:
-      `What this family member has sent, on the site or through an assistant, and what became of it. \`sets\`: changes sent together (update_person), newest first, each with its summary, the page it is about, how many pieces were applied, wait or were declined, and every piece with its outcome. The \`note\` of a declined piece is the reviewer's reason: do not send the same again without something new. \`suggestions\`: what was sent on its own, with its status: "pending" (waiting), "approved" or "rejected", and the note when there is one. At most ${MY_SUGGESTIONS_MAX} suggestions are returned; \`truncated: true\` means there are older ones (\`setsTotal\` counts the sets). Check here before sending something again.`,
+      'What this family member has sent, on the site or through an assistant, and what became of it: `sets` (update_person) piece by piece, and single `suggestions`. The `note` of a declined piece is the reviewer\'s reason: do not send the same again without something new. Check here before sending something again.',
     inputSchema: object({}),
     async run(_args, ctx) {
       const all = (await ctx.deps.suggestions.listMine(ctx.user)).filter((s) => !s.setId);
@@ -800,15 +774,13 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List military service',
     readOnly: true,
     description:
-      'Who in the family served, war by war (the "In uniform" page of the site). Each entry has the war, the side where the family stood on more than one (the Civil War: Union, Confederate, or both in turn), the person (id, name, url; or, for a relative without a profile, the name and the profile it is shown on), unit, rank, dates, engagements, fate, the record files still unread (`files`: good next steps), the sources (`src`, source numbers) and `grade`: how sure it is that the man in the military record is the man in this family ("confirmed", "probable" or "lead"). Never present a "lead" or a "probable" identification as proven. ' +
-      'A person\'s `rel` is what they are to the family member you act for, and left out when not connected to them (from the children at the root of the tree for an account with no person in the record); for a relative without a profile it is what the record says beside the person they are shown on. `side` here is the side of the war, not of the family. ' +
-      `Without arguments you get the wars with their counts and the first ${SERVICE_DEFAULT} entries; filter with \`war\` (a war id from the \`wars\` list), \`person\` (a person id) or \`grade\`. \`truncated: true\` means there are more (use \`offset\`). \`checked\` is the number of men of military age who were looked for and not found in any service record.`,
+      'Who in the family served, war by war: side, unit, rank, dates, engagements, and `files`, the records still unread (good next steps). `grade` is how sure it is that the man in the military record is the man in this family: never present a "lead" or a "probable" as proven. Without arguments: the wars with their ids and counts, and the first entries.',
     inputSchema: object({
-      war: { type: 'string', maxLength: 40, description: 'A war id from the `wars` list, for example "civil-war" or "world-war-2".' },
-      person: PERSON_ID('Only the entries shown on this person\'s profile.'),
-      grade: { type: 'string', enum: ['confirmed', 'probable', 'lead'], description: 'Only entries with this identification grade.' },
-      limit: { type: 'integer', minimum: 1, maximum: SERVICE_MAX, description: `How many entries to return. Default ${SERVICE_DEFAULT}, at most ${SERVICE_MAX}.` },
-      offset: { type: 'integer', minimum: 0, description: 'Skip this many entries. Default 0.' },
+      war: { type: 'string', maxLength: 40, description: 'A war id ("civil-war").' },
+      person: PERSON_ID('Only this person.'),
+      grade: { type: 'string', enum: ['confirmed', 'probable', 'lead'], description: 'Only this grade.' },
+      limit: { type: 'integer', minimum: 1, maximum: SERVICE_MAX, description: `Default ${SERVICE_DEFAULT}.` },
+      offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -855,16 +827,15 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List places to see',
     readOnly: true,
     description:
-      'Museums, monuments, battlefields, buildings and graves where this family\'s history can be seen in person (the "Places to see" page). Each place has a title, the institution, town, region and country, its `kind` (museum object, manuscript, monument, flag, battlefield, cemetery, building, marker), what it is (`what`), the catalogue or grave reference, a visiting note, a link, the people it concerns, and `relevance`: "names" (it names an ancestor), "unit" (their unit or community) or "context" (it only sets the scene: say so). `nearHome: true` marks places within a day\'s drive of the family\'s home (the regions flagged `nearHome` in `regions`). ' +
-      `Filter with \`region\` (a region id from \`regions\`, such as "US-PA"), \`kind\`, \`relevance\`, \`nearHome\` or \`person\`. With \`region\` you also get the family graves recorded there (\`graves\`: burial ground and who lies in it). At most ${VISIT_MAX} places per call; \`truncated: true\` means more (use \`offset\`).`,
+      'Museums, monuments, battlefields, buildings and graves where this family\'s history can be seen in person. `relevance` says how closely each touches it: "context" only sets the scene (say so). `regions` has the ids; with `region` you also get the family graves there.',
     inputSchema: object({
-      region: { type: 'string', maxLength: 40, description: 'A region id from the `regions` list, for example "US-WA" or "BM".' },
-      kind: { type: 'string', enum: ['museum object', 'manuscript', 'monument', 'flag', 'battlefield', 'cemetery', 'building', 'marker'], description: 'Only places of this kind.' },
-      relevance: { type: 'string', enum: ['names', 'unit', 'context'], description: 'names = names an ancestor; unit = their unit or community; context = context only.' },
-      nearHome: { type: 'boolean', description: 'Only places in the regions the record marks as within a day\'s drive of the family\'s home.' },
-      person: PERSON_ID('Only places that concern this person.'),
-      limit: { type: 'integer', minimum: 1, maximum: VISIT_MAX, description: `How many places to return. Default ${VISIT_DEFAULT}, at most ${VISIT_MAX}.` },
-      offset: { type: 'integer', minimum: 0, description: 'Skip this many places. Default 0.' },
+      region: { type: 'string', maxLength: 40, description: 'A region id ("US-WA").' },
+      kind: { type: 'string', enum: ['museum object', 'manuscript', 'monument', 'flag', 'battlefield', 'cemetery', 'building', 'marker'], description: 'Only this kind.' },
+      relevance: { type: 'string', enum: ['names', 'unit', 'context'], description: 'names: names an ancestor; unit: their unit or community.' },
+      nearHome: { type: 'boolean', description: 'Within a day\'s drive of the family\'s home.' },
+      person: PERSON_ID('Only this person.'),
+      limit: { type: 'integer', minimum: 1, maximum: VISIT_MAX, description: `Default ${VISIT_DEFAULT}.` },
+      offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -909,18 +880,17 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List the help-wanted actions',
     readOnly: true,
     description:
-      'The "Help wanted" list: the next steps the research needs that only a person, or a signed-in person\'s assistant, can take, ranked by what they would settle (`value`: decisive, high, medium, low) and then by cost. Each action has an id, a title, the question it would settle, the people it concerns (`settles`), cost, time, who can do it (`who`), its `status` ("open", "taken" by someone, "reported" = a report is waiting for an administrator, "done", "set aside") and `assistantCanDoIt`. ' +
-      ACTION_KIND_GUIDE +
-      ` Filter with \`kind\`, \`value\`, \`status\`, \`branch\` (a branch id from list_branches), \`person\` (a person id) or \`assistantCanDoIt: true\`. By default actions that are done or set aside are left out. At most ${ACTIONS_MAX} per call; \`truncated: true\` means more (use \`offset\`). Use get_action for the exact steps and what to bring back.`,
+      'The "Help wanted" list: next steps that need a person, or a signed-in person\'s assistant, ranked by what they would settle. `assistantCanDoIt` marks the kinds you can do: "free-online-retry", and "sign-in-and-read" when the family member is signed in to that site with you. ' +
+      'The others need the person: explain the steps and draft the letter, but you must not claim to have done them. Done and set aside are left out unless asked for by `status`. Then get_action.',
     inputSchema: object({
-      kind: { type: 'string', enum: [...ACTION_KINDS], description: 'Only actions of this kind (see the kinds above).' },
-      value: { type: 'string', enum: [...ACTION_VALUES], description: 'Only actions of this value: decisive (would settle an open question outright), high, medium or low.' },
-      status: { type: 'string', enum: [...ACTION_STATUSES], description: 'Only actions in this state. Without it, everything except "done" and "set aside".' },
-      branch: { type: 'string', maxLength: 80, description: 'A branch id from list_branches.' },
-      person: PERSON_ID('Only actions that would settle something about this person.'),
-      assistantCanDoIt: { type: 'boolean', description: 'true: only the kinds an assistant can carry out itself (free-online-retry, sign-in-and-read).' },
-      limit: { type: 'integer', minimum: 1, maximum: ACTIONS_MAX, description: `How many to return. Default ${ACTIONS_DEFAULT}, at most ${ACTIONS_MAX}.` },
-      offset: { type: 'integer', minimum: 0, description: 'Skip this many. Default 0.' },
+      kind: { type: 'string', enum: [...ACTION_KINDS], description: 'Only this kind.' },
+      value: { type: 'string', enum: [...ACTION_VALUES], description: 'decisive: would settle a question outright.' },
+      status: { type: 'string', enum: [...ACTION_STATUSES], description: 'Only this state.' },
+      branch: { type: 'string', maxLength: 80, description: 'A branch id (list_branches).' },
+      person: PERSON_ID('Whom it concerns.'),
+      assistantCanDoIt: { type: 'boolean', description: 'Only the kinds you can do.' },
+      limit: { type: 'integer', minimum: 1, maximum: ACTIONS_MAX, description: `Default ${ACTIONS_DEFAULT}.` },
+      offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -953,10 +923,8 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get one help-wanted action',
     readOnly: true,
     description:
-      'One action in full: the question it would settle and what follows if it comes back as hoped (`unlocks`), why it matters (`valueWhy`), the exact numbered `steps`, what to record or scan (`bringBack`: a report answers these in order), where (`where`: institution, link, address, phone), cost and time, who can do it, the resource it uses (a subscription, archive or test, with its cost as checked on `costChecked` and the free ways in), when and how the instructions were checked, its state (status, who has taken it), the notes people have left and the reports made so far. ' +
-      '`scope` says, for each person it concerns, whether research on them is open: a report is a suggestion anchored on one of them, so if that person\'s branch is closed the report will be refused. ' +
-      ACTION_KIND_GUIDE,
-    inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'An action id from list_actions; they begin "act-".' } }, ['id']),
+      'One action in full: the question it would settle, the numbered `steps`, what to bring back (`bringBack`: a report answers these in order), where, the cost, who has taken it, the notes and the reports so far. `scope` says for each person it concerns whether a report would be accepted.',
+    inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'From list_actions ("act-…").' } }, ['id']),
     async run(args, ctx) {
       const id = text(args, 'id');
       const detail = id ? await ctx.deps.actions.get(ctx.user, id) : null;
@@ -993,8 +961,8 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: false,
     sourced: { by: 'none', why: 'It says who does a task, and nothing about the family.' },
     description:
-      'Marks an action as taken by the signed-in family member, so that two people do not order the same certificate. Do this only when the family member has said they will do it, or when it is a kind you can carry out yourself and are about to (`assistantCanDoIt` in list_actions). It changes nothing in the family record. One person holds an action at a time; if someone else has it you are told who. Pass `release: true` to hand it back.',
-    inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'An action id from list_actions.' }, release: { type: 'boolean', description: 'true to hand the action back instead of taking it.' } }, ['id']),
+      'Marks an action as taken by the signed-in family member, so that two people do not order the same certificate. Do this only when they have said they will do it, or when you are about to carry it out yourself (`assistantCanDoIt`). `release: true` hands it back. Nothing in the record changes.',
+    inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'From list_actions.' }, release: { type: 'boolean', description: 'Hand it back.' } }, ['id']),
     async run(args, ctx) {
       const id = text(args, 'id') ?? '';
       try {
@@ -1013,27 +981,22 @@ const DEFINED: readonly ToolDefinition[] = [
     sourced: { by: 'finding' },
     once: true,
     description:
-      'Send what came back from an action, in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD: the report is a suggestion that waits in the queue until an administrator of the site has reviewed and approved it. Say that plainly when you submit. ' +
-      'The rules, which the server enforces as for every finding:\n' +
-      '1. Sources are required (for a certificate that came by post, a `citation`: the office, the certificate number and the date). Quote the words that matter.\n' +
-      '2. `answers` answer the action\'s `bringBack` items in order (see get_action); leave an item out by sending an empty string. Record names, dates and places exactly as written in the document, and say what could not be read. `details` is for anything else.\n' +
-      '3. Research scope: the report is anchored on `personId`, which must be one of the people the action concerns (default: the first). If that person\'s branch is closed the report is refused; get_action shows `scope`.\n' +
-      '4. Report only what was actually done and seen. Do not report an action of a kind you cannot carry out (ordering, visiting, telephoning, a DNA test, asking a relative) unless the family member did it and gave you the result.\n' +
-      `${SCANS_HELP} \`attachments\` are upload ids of files the family member has attached on the site themselves (the report form shows each file's reference). ` +
-      'Returns the suggestion id with status "pending".',
+      'Send what came back from an action. Read get_help {"topic": "actions"} once before your first call. `answers` follow the `bringBack` items in order, in the document\'s own words. Sources are required (a certificate: the office, its number and the date). Report only what was actually done and seen. ' +
+      `${WAITS_FOR_ADMIN}`,
+    help: 'actions',
     inputSchema: object(
       {
-        id: { type: 'string', maxLength: 80, description: 'The action id.' },
-        personId: PERSON_ID('Which of the people the action concerns this report is about. Default: the first.'),
+        id: { type: 'string', maxLength: 80, description: 'The action.' },
+        personId: PERSON_ID('Which of the people it concerns. Default: the first.'),
         answers: {
           type: 'array',
           maxItems: 20,
-          description: 'One answer per `bringBack` item of the action, in the same order. An empty string skips an item.',
+          description: 'One for each `bringBack` item, in order; "" skips one.',
           items: { type: 'string', maxLength: 3000 },
         },
-        details: { type: 'string', maxLength: 6000, description: 'Anything else: how it was done, what was not found, how sure the reading is.' },
-        sources: SOURCES('The evidence for what is reported.', { file: `${FILE_OF_SCANS} Or one of \`attachments\`, by its id.` }),
-        attachments: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 80 }, description: 'Upload ids of files the family member attached on the site.' },
+        details: { type: 'string', maxLength: 6000, description: 'Anything else: what was not found, how sure the reading is.' },
+        sources: SOURCES('The evidence for what is reported.', { file: `${FILE_OF_SCANS} Or an id of \`attachments\`.` }),
+        attachments: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 80 }, description: 'Upload ids of files attached on the site.' },
         scans: SCANS,
         dry_run: DRY_RUN,
       },
@@ -1070,18 +1033,16 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List where the trail stops',
     readOnly: true,
     description:
-      'The ends of line: every person at the top of a line, whose parents are not known, each with a file of what is known, what records exist, exactly what has been searched and with what result, a verdict and a short re-check list (the "Where the trail stops" page). This tool lists them briefly: id, name, url, years, relationship (`rel`: what they are to the family member you act for, left out when not connected to them; from the children at the root of the tree for an account with no person in the record), branch, the place and its modern region, the `verdict`, when the file was last checked (`lastChecked`; `stale: true` means more than six months ago), how many searches are logged and how many of those found nothing, and how many re-check items there are. ' +
-      VERDICT_GUIDE +
-      ` Filter with \`verdict\`, \`branch\` (a branch id from list_branches), \`openOnly\`, \`stale\` or \`query\` (words in the name or place). \`counts\` describe every wall, whatever the filter. At most ${WALL_LIST_MAX} per call; \`truncated: true\` means more (use \`offset\`). ` +
-      'A good use of an assistant: take the walls that are stale, run their re-check items again (get_wall gives them) and report each result with report_recheck. "Still nothing" is a useful and expected answer: it is how the family knows a cold trail was looked at again.',
+      'The ends of line: everybody whose parents are not known, each with a `verdict`, when it was last checked, and how much has been searched. ' +
+      'Good work for an assistant: take the walls that are `stale`, run their re-check items (get_wall) and send each result with report_recheck. "Still nothing" is a useful and expected answer.',
     inputSchema: object({
-      verdict: { type: 'string', enum: [...WALL_VERDICTS], description: 'Only walls with this verdict.' },
-      branch: { type: 'string', maxLength: 80, description: 'A branch id from list_branches.' },
-      openOnly: { type: 'boolean', description: 'true: only the two "open" verdicts.' },
-      stale: { type: 'boolean', description: 'true: only walls not checked for more than six months.' },
-      query: { type: 'string', maxLength: QUERY_MAX_CHARS, description: 'Words to match in the person\'s name or the place.' },
-      limit: { type: 'integer', minimum: 1, maximum: WALL_LIST_MAX, description: `How many to return. Default ${WALL_LIST_DEFAULT}, at most ${WALL_LIST_MAX}.` },
-      offset: { type: 'integer', minimum: 0, description: 'Skip this many. Default 0.' },
+      verdict: { type: 'string', enum: [...WALL_VERDICTS], description: 'Only this verdict.' },
+      branch: { type: 'string', maxLength: 80, description: 'A branch id (list_branches).' },
+      openOnly: { type: 'boolean', description: 'Only the two "open" verdicts.' },
+      stale: { type: 'boolean', description: 'Not checked for six months.' },
+      query: { type: 'string', maxLength: QUERY_MAX_CHARS, description: 'Words of the name or the place.' },
+      limit: { type: 'integer', minimum: 1, maximum: WALL_LIST_MAX, description: `Default ${WALL_LIST_DEFAULT}.` },
+      offset: { type: 'integer', minimum: 0, description: 'Skip this many.' },
     }),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
@@ -1121,10 +1082,8 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get one end-of-line file',
     readOnly: true,
     description:
-      'The whole file for one person at the top of a line: what they are to the family member you act for (`rel`, left out when not connected to them; from the children at the root of the tree for an account with no person in the record), what is known and how (`known`); where and when they lived, with the jurisdictions then and now (`where`; `placed: false` means they cannot be placed yet); the records that exist for that place and time, who holds them and how they can be reached (`records`: free online, sign-in, subscription, film or archive only, lost, unknown); the search log (`searched`: date, where, how, link, and the result, where "nothing" means the search was made and found nothing, which is information and must not be repeated as if untried); what has not been searched yet (`notYetSearched`); `candidates` (possible parents: every one is only a lead, never state them as parents); the `verdict` and why; and the re-check list (`recheck`, numbered: the exact searches worth repeating when new material goes online, with what would count as news). Also the children through whom the family descends, the help-wanted actions that name the same person, whether research on this person is open (`scope`), and the re-check reports already made. ' +
-      VERDICT_GUIDE +
-      ' Read this before researching the person, so you do not repeat a logged search without saying so; then run the `recheck` items and send each result with report_recheck.',
-    inputSchema: object({ id: PERSON_ID('The person whose line stops (a wall\'s id is the person\'s id).') }, ['id']),
+      'The whole file for one end of line: what is known, the records that exist and how they can be reached, every search made and its result (`searched`), what is `notYetSearched`, possible parents (`candidates`: every one is only a lead), the `verdict`, and the numbered `recheck` list. Read it before researching the person, so you do not repeat a logged search without saying so.',
+    inputSchema: object({ id: PERSON_ID('Whose line stops.') }, ['id']),
     async run(args, ctx) {
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
@@ -1166,22 +1125,16 @@ const DEFINED: readonly ToolDefinition[] = [
     sourced: { by: 'finding' },
     once: true,
     description:
-      'Send the result of looking again at an end of line, in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD: it is a suggestion that waits until an administrator of the site has reviewed and approved it, and research then logs it in the person\'s file. Say that plainly when you submit. ' +
-      'Re-running a wall\'s `recheck` items and reporting "still nothing" is useful and expected: a dated note that a database was searched again and is still silent is exactly what these files are for, and it stops the next person repeating the search. Report every item you ran, one call each, whatever the result.\n' +
-      '1. `item` is the number of the re-check item you ran (from get_wall); leave it out for a search that is not on the list, and describe it in `result`.\n' +
-      '2. `outcome` is one of: "nothing" (searched, nothing new), "found" (something that bears on the person), "partial", "blocked" (the site refused), "sign-in" (it needs an account you do not have: do not try to get past a login or a human check), "not online". `result` says exactly what you searched (the terms, the pages) and what it showed.\n' +
-      '3. Sources are required. For "nothing", the source is the database or page you searched, `read` is "index", and `says` is what you searched for and that it was not there.\n' +
-      '4. Research scope: the report is anchored on that person; if their branch is closed it is refused (get_wall shows `scope`).\n' +
-      'If you found something, give the wording exactly as the record has it and do not present a candidate parent as proven: a parent known only by surname and place is a lead. ' +
-      `${SCANS_HELP} ` +
-      'Returns the suggestion id with status "pending".',
+      'Send the result of looking again at an end of line, one call for each `recheck` item, whatever came of it: "still nothing" is useful and expected. Read get_help {"topic": "walls"} once before your first call. Sources are required; for "nothing" it is the database you searched. ' +
+      `Do not try to get past a login or a human check: report "sign-in" or "blocked". ${WAITS_FOR_ADMIN}`,
+    help: 'walls',
     inputSchema: object(
       {
-        id: PERSON_ID('The person whose line stops.'),
-        item: { type: 'integer', minimum: 1, maximum: 50, description: 'Which re-check item was run (its number in get_wall). Omit for a search that is not on the list.' },
-        outcome: { type: 'string', enum: [...SEARCH_RESULTS], description: 'What came of it. Default "nothing".' },
-        result: { type: 'string', minLength: 3, maxLength: 3000, description: 'What was searched and what it showed, including "nothing found".' },
-        details: { type: 'string', maxLength: 6000, description: 'Anything else: how sure the reading is, what to try next.' },
+        id: PERSON_ID('Whose line stops.'),
+        item: { type: 'integer', minimum: 1, maximum: 50, description: 'The item\'s number in get_wall; none for another search.' },
+        outcome: { type: 'string', enum: [...SEARCH_RESULTS], description: 'Default "nothing".' },
+        result: { type: 'string', minLength: 3, maxLength: 3000, description: 'Exactly what was searched, and what it showed.' },
+        details: { type: 'string', maxLength: 6000, description: 'Anything else: what to try next.' },
         sources: SOURCES('What was searched or read.', { file: FILE_OF_SCANS }),
         scans: SCANS,
         dry_run: DRY_RUN,
