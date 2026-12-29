@@ -26,6 +26,7 @@ import { composeNarrative } from '../core/narrative';
 import type { JourneyContext } from '../core/journeys';
 import { JourneyError, validateJourney } from '../core/journeys';
 import { JOURNEY_VISIT_SPEC, loadJourneyRecords, planJourney } from './journey-writer';
+import { placeWritten } from '../core/washington';
 import type { ActionsData, Media, Meta, Person, RawData, Source, SourceCopies, Story, VisitEntry, WallsData } from '../core/types';
 import { PLACE_TO_VISIT_COLUMNS, PLACE_TO_VISIT_PERSON_SPEC, PLACE_TO_VISIT_SPEC, regionGroupParts, sourceAccess, visitPlaceNames, visitRows } from './notebooks';
 import type { StructuredReport } from './structured';
@@ -39,7 +40,7 @@ import type { SiteMarks } from './site-fields';
 import { ALTERNATE_FIELD, fieldValue, marksOf, sameValue, setFieldValue } from './site-fields';
 import { loadPeopleFull } from './tree-store';
 import type { MediaPersonRow, PlaceResolver, SourceFileRow } from './records';
-import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, canonical, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
+import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, canonical, copyRows, hashOf, mediaRows, normalisePlace, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
 import { numberedMedia } from './removed-files';
 import { RETIRED_BY, editedOnSite, placeStories } from './story-moves';
 import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storedMarkdown, storyLinkRows } from './story-writer';
@@ -180,12 +181,13 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   // --- the names of the places the database already holds ---------------------------------------------
   // A name read before the place-name rule was tidied (a space left before a comma, the last full stop
   // of initials lost) is put right, as the rule now reads it; the row's id (from the normalised name)
-  // does not change, and nothing else of it does.
+  // does not change, and nothing else of it does. (One whose id would change too, a state written in full,
+  // is left as it is: scripts/say-washington.ts moves such a row with everything that points at it.)
   let placesTidied = 0;
   for (const row of await db.query<Row>(`SELECT ${PLACE_SPEC.columns.join(', ')} FROM fh.place`)) {
     const name = typeof row.name === 'string' ? row.name : '';
     const tidy = tidyPlaceName(name);
-    if (!name || tidy === name) continue;
+    if (!name || tidy === name || normalisePlace(tidy) !== row.normalised_name) continue;
     plan.update(PLACE_SPEC, { ...row, name: tidy });
     placesTidied++;
   }
@@ -238,6 +240,12 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     const cited = (n: unknown): n is number => typeof n === 'number' && (sourceNumbers.has(n) || haveSources.has(sourceIdOf(n)));
     // (partners removed for good are removed from both sides)
     const out: Person = { ...p, parents: (p.parents ?? []).filter(known), spouses: (p.spouses ?? []).filter((s) => s && known(s.id) && !hides(removed.fields, p.id, 'spouses') && !hides(removed.fields, s.id, 'spouses')), src: (p.src ?? []).filter(cited) };
+    // places as the site writes them
+    for (const k of ['born', 'died', 'buried'] as const) {
+      const at = p[k] as { p?: string; cc?: string; rg?: string } | undefined;
+      if (at && typeof at.p === 'string') Object.assign(out, { [k]: { ...at, p: placeWritten(at.p, at.cc, at.rg) } });
+    }
+    if (typeof p.lived === 'string') out.lived = placeWritten(p.lived);
     if (p.leadParents) out.leadParents = p.leadParents.filter(known);
     if (p.adoptive) out.adoptive = p.adoptive.filter(known);
     // (a step-parent by a marriage, or to a parent, that was removed for good is none)

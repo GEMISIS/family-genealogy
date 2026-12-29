@@ -1,7 +1,8 @@
 /* The places the record already uses, as the place field offers them (placefield.ts): the towns it suggests and
    the countries it puts first. The API works them out here for `GET /api/places/known`
    (services/api/src/core/lookup.ts), and the store for the read-only build. Pure: no page, so it runs under Node. */
-import { countryNameOf, parsePlace, usStateName } from './place-text.ts';
+import { placeWritten } from '../../services/api/src/core/washington.ts';
+import { countryNameOf, parsePlace } from './place-text.ts';
 import type { PlaceParts } from './place-text.ts';
 
 export interface KnownPlace { name: string; p: PlaceParts }
@@ -16,17 +17,17 @@ export const foldSearch = (s: string): string => s.normalize('NFD').replace(/[\u
 
 /** A place name as the pages print it: the parts a comma separates, without the empty ones, so a name that
     was put together around a part that is not there ("Polyana , Russia", ", Ohio", "Ohio,") reads as its
-    parts alone. The whole name bare "Washington" is said by its codes ("Washington State", "Washington,
-    D.C."), as a region is; with no codes it stays as the record wrote it. */
+    parts alone, with the state of Washington and the capital as the site writes them ("Washington",
+    "Washington, D.C."). */
 export function placeSaid(name: string, cc?: string, rg?: string): string {
   /* the capital's "D.C." keeps its last stop (the build's place names lose a final full stop) */
   const said = name.split(',').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).map((s, i, all) => (s === 'D.C' && i > 0 && /Washington$/.test(all[i - 1]) ? 'D.C.' : s)).join(', ');
-  return said === 'Washington' && cc === 'US' && (rg === 'WA' || rg === 'DC') ? usStateName(rg) : said;
+  return placeWritten(said, cc, rg);
 }
 
 /** The town of a place as written ("Bremerhaven" of "Bremerhaven, Germany"); a place that is only a country
-    stays whole. "Washington" is never left standing bare: it keeps the part that says which one
-    ("Washington, D.C.", "Washington, Pennsylvania"). */
+    stays whole. A town called "Washington" keeps the part that says which one ("Washington, D.C.",
+    "Washington, Pennsylvania"): alone it would be the state. */
 export function townOf(name: string, cc?: string, rg?: string): string {
   const parts = placeSaid(name, cc, rg).split(', ');
   return /(^|\s)Washington$/.test(parts[0]) && parts.length > 1 ? parts[0] + ', ' + parts[1] : parts[0];
@@ -37,7 +38,8 @@ export function townOf(name: string, cc?: string, rg?: string): string {
 export function knownPlaces(births: readonly { bp?: string; bc?: string; br?: string }[], others: Iterable<{ name: string; cc: string; rg: string }>): { known: KnownPlace[]; count: Record<string, number> } {
   const seen: Record<string, KnownPlace> = Object.create(null) as Record<string, KnownPlace>, count: Record<string, number> = {};
   births.forEach((p) => { if (p.bc) count[p.bc] = (count[p.bc] || 0) + 1; });
-  const add = (name: string, cc: string, rg: string): void => {
+  const add = (written: string, cc: string, rg: string): void => {
+    const name = placeWritten(written, cc, rg);
     if (!name || seen[name]) return;
     if (cc) count[cc] = (count[cc] || 0) + 1;
     const p = parsePlace(name, cc ? { cc, rg } : null);

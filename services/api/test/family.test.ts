@@ -24,7 +24,7 @@ const journeys = { sources: [], journeys: [go('ned-moves', '1946', ['ned', 'val'
 async function world(): Promise<{ t: TestApp; admin: Client; c: Client }> {
   const t = makeApp({ raw: { ...fixtureRaw(), service: fixtureService(), journeys } as RawData, extras: true });
   await t.db.execute(
-    "INSERT INTO fh.event (id, person_id, kind, year, place_id, place_text, origin, position) VALUES ('ned:h1', 'ned', 'residence', 1950, NULL, 'Millbrook, Ohio', 'self', 60), ('gus:h1', 'gus', 'residence', 1970, NULL, 'Spokane, Washington State', 'self', 61), ('bea:h1', 'bea', 'residence', 1999, NULL, 'Halifax, Nova Scotia', 'self', 63)",
+    "INSERT INTO fh.event (id, person_id, kind, year, place_id, place_text, origin, position) VALUES ('ned:h1', 'ned', 'residence', 1950, NULL, 'Millbrook, Ohio', 'self', 60), ('gus:h1', 'gus', 'residence', 1970, NULL, 'Spokane, Washington', 'self', 61), ('bea:h1', 'bea', 'residence', 1999, NULL, 'Halifax, Nova Scotia', 'self', 63)",
   );
   const admin = await signInAdmin(t);
   return { t, admin, c: await signUpRelative(t, await inviteFor(t, 'bea'), 'rel@family.test') };

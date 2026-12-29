@@ -35,6 +35,7 @@ import type { PersonBrief, Snapshot } from './snapshot';
 import { briefById } from './snapshot';
 import { looksLikeStreetAddress } from './story';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+import { placeWritten } from './washington';
 
 export interface PictureWords {
   caption?: string | null;
@@ -130,12 +131,13 @@ function town(v: unknown, what: string): PictureWords['place'] {
   const obj = isPlainObject(v) ? v : null;
   const name = asText(obj ? obj.name : v, { min: 1, max: 120, noAngles: true }) ?? invalid(`${what} must be a town as plain text (at most 120 characters).`);
   if (looksLikeStreetAddress(name)) return refuse(400, 'street_address', 'Give the town or village, not a street address. Street addresses are not kept.');
-  if (!obj) return name;
+  if (!obj) return placeWritten(name);
   const out: { name: string; cc?: string; rg?: string } = { name };
   if (typeof obj.cc === 'string' && /^[A-Z]{2}$/.test(obj.cc)) {
     out.cc = obj.cc;
     if (typeof obj.rg === 'string' && /^[A-Za-z0-9-]{1,12}$/.test(obj.rg)) out.rg = obj.rg;
   }
+  out.name = placeWritten(name, out.cc, out.rg);
   return out;
 }
 
@@ -201,6 +203,7 @@ export function readLifeOp(raw: Record<string, unknown>, why: (v: unknown) => st
     if (op === 'battle-remove') return { op, id, battleId, reason: why(raw.reason) };
     const battle = fieldsOf(raw.battle, 'battle', BATTLE_KEYS) as BattleWords;
     if (battle.place && looksLikeStreetAddress(battle.place)) return refuse(400, 'street_address', 'Give the town or village, not a street address. Street addresses are not kept.');
+    if (battle.place) battle.place = placeWritten(battle.place);
     if (battle.name === null) return invalid('A battle keeps a name.');
     if ('kind' in battle && !(BATTLE_KINDS as readonly unknown[]).includes(battle.kind)) return invalid(`battle.kind must be one of ${BATTLE_KINDS.join(', ')}.`);
     return isPlainObject(raw.was) ? { op, id, battleId, battle, was: raw.was } : invalid('was must be the entry as the page showed it.');

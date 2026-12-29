@@ -15,6 +15,7 @@ import { placesConcerning } from '../../../../web/src/visit-rank.ts';
 import { ELSEWHERE, EVERY_KIND, NEAR, inPageOrder, isShown } from '../../../../web/src/visit-list.ts';
 import type { Section, Shown } from '../../../../web/src/visit-list.ts';
 import { listJourneys } from './journeys';
+import { searchedAs } from './washington';
 import type { JourneyBrief } from './journeys';
 import type { Viewer } from './relative';
 import { otherNames } from './snapshot';
@@ -167,7 +168,7 @@ export interface JourneyPage {
 const haystacks = new WeakMap<Snapshot, Map<string, string>>();
 
 /* the words asked for, each to be found somewhere (a picker: "halden 1923") */
-const wordsOf = (q: string): string[] => foldSearch(q).split(/\s+/).filter(Boolean);
+const wordsOf = (q: string): string[] => foldSearch(searchedAs(q)).split(/\s+/).filter(Boolean);
 /* a journey's years as its line says them (web/src/journey.ts `journeyWhen`): searched with its words by a picker */
 const yearsOf = (j: JourneyBrief): string => {
   const a = j.depart.year ?? j.arrive.year, b = j.arrive.year;
@@ -185,13 +186,13 @@ export function journeyPage(snap: Snapshot, journeys: readonly JourneyBrief[], a
     const i = snap.index.pos.get(id);
     return i === undefined ? undefined : snap.index.light[i].name;
   };
-  const q = foldSearch(ask.q.trim()), words = ask.words ? wordsOf(ask.q) : [];
+  const q = foldSearch(ask.q.trim()), state = searchedAs(q), words = ask.words ? wordsOf(ask.q) : [];
   const found = journeys.filter((j) => {
     if (!everyone && !theirs(j)) return false;
     if (!q) return true;
     let text = hay.get(j.id);
     if (text === undefined) hay.set(j.id, (text = journeyHaystack(j, nameOf)));
-    if (!ask.words) return text.includes(q);
+    if (!ask.words) return text.includes(q) || text.includes(state);
     const whole = `${text} | ${yearsOf(j)}`;
     return words.every((w) => whole.includes(w));
   });

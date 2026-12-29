@@ -13,6 +13,7 @@
 import type { Snapshot } from './snapshot';
 import type { Overlay, PatchOp, Person, Source } from './types';
 import { asHttpUrl, asText, isPlainObject, neutralizeAngles } from './validate';
+import { placeWritten } from './washington';
 import { LONG_SOURCE, longSource } from './web-files';
 
 export const MAX_PATCH_OPS = 20;
@@ -131,6 +132,7 @@ function event(v: unknown, what: string, clears = false, placed = false): { d?: 
   else if (clears && 'd' in o) out.d = null;
   if (o.p != null && o.p !== '') out.p = plain(o.p, 200, `${what} place`);
   else if (clears && 'p' in o) out.p = null;
+  if (out.p) out.p = placeWritten(out.p, out.cc, out.rg);
   return out;
 }
 
@@ -163,9 +165,10 @@ function cleanField(key: string, v: unknown, self: string | null, ctx: PatchCont
       return v;
     case 'years':
     case 'rel':
-    case 'lived':
     case 'relVia':
       return plain(v, 200, key);
+    case 'lived':
+      return placeWritten(plain(v, 200, key));
     case 'gen':
       if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 80) bad('gen must be a whole number from 0 to 80.');
       return v;
@@ -185,7 +188,7 @@ function cleanField(key: string, v: unknown, self: string | null, ctx: PatchCont
       const o = v as Record<string, unknown>;
       for (const k of Object.keys(o)) if (k !== 'p' && k !== 'u') bad('buried has an unknown field.');
       const out: { p?: string | null; u?: string | null } = {};
-      if (o.p != null && o.p !== '') out.p = plain(o.p, 200, 'buried place');
+      if (o.p != null && o.p !== '') out.p = placeWritten(plain(o.p, 200, 'buried place'));
       else if (self !== null && 'p' in o) out.p = null;
       if (o.u != null && o.u !== '') {
         const u = asHttpUrl(o.u);

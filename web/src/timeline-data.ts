@@ -164,7 +164,7 @@ export interface FamOptions {
   direct(id: string): boolean;
   journeys: readonly JourneyLite[];
   leads: boolean;
-  /** the place of a birth or a death as the page says it (no bare "Washington") */
+  /** the place of a birth or a death as the page says it */
   placeSaid?(name: string, cc?: string, rg?: string): string;
 }
 /** Every dated event of the family, earliest first (in one year: births, marriages, moves, journeys, deaths). */

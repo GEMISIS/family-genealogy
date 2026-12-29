@@ -1,7 +1,8 @@
 /* What a picture is and which ones a list holds, in what order: the Photos page, a person's pictures, and the
    two searches for a picture (the story's picture sheet, story-pictures.ts, and the admin pages, admin-record.ts).
    photos.ts uses it for the pages and the API for `GET /api/pictures` (services/api/src/core/pictures.ts), so the
-   two cannot disagree. Pure: no page and no imports. */
+   two cannot disagree. Pure: no page. */
+import { searchedAs } from '../../services/api/src/core/washington.ts';
 
 /** What is read of a picture here: a line of the gallery has all of it. */
 export interface Pictured {
@@ -68,7 +69,7 @@ export function storyText(m: Pictured, nameOf: NameOf): string { return foldWord
 /** What the admin pages' search reads: the id, the caption and the people (by id where the record has no name). */
 export function adminText(m: Pictured, nameOf: NameOf): string { return (m.id + ' ' + (m.caption || '') + ' ' + (m.people || []).map((x) => nameOf(x) ?? x).join(' ')).toLowerCase(); }
 /** True when every word typed is somewhere in the text (both folded alike by the caller). */
-export function holdsWords(text: string, typed: string): boolean { return typed.split(/\s+/).filter(Boolean).every((w) => text.indexOf(w) >= 0); }
+export function holdsWords(text: string, typed: string): boolean { return searchedAs(typed).split(/\s+/).filter(Boolean).every((w) => text.indexOf(w) >= 0); }
 /** Those that name more of `first` come first, the rest as given. */
 export function nearFirst<M extends Pictured>(list: readonly M[], first: ReadonlySet<string>): M[] {
   const near = (m: M): number => (m.people || []).filter((id) => first.has(id)).length;

@@ -9,6 +9,7 @@
  * the file said.
  */
 import type { ServiceEntry, VisitEntry, War } from '../core/types';
+import { placeWritten } from '../core/washington';
 import { parseDate, placeName, sourceIdOf, yearIn } from './records';
 import type { TableSpec } from './sync';
 import type { Row } from './types';
@@ -241,13 +242,14 @@ export function regionGroupParts(rg: unknown): { country: string | null; region:
 export function visitRows(e: VisitEntry, position: number, placeId: string | null): { place: Row; people: string[] } {
   const people: string[] = [];
   for (const p of Array.isArray(e.people) ? e.people : []) if (p && typeof p.id === 'string' && !people.includes(p.id)) people.push(p.id);
+  const place = (v: unknown): string | null => { const t = text(v); return t === null ? null : placeWritten(t); };
   return {
     place: {
       id: e.id,
       title: e.title,
       institution: text(e.institution),
-      town: text(e.town),
-      region: text(e.region),
+      town: place(e.town),
+      region: place(e.region),
       country: text(e.country),
       region_group: text(e.rg),
       place_id: placeId,

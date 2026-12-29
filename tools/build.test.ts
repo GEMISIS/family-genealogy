@@ -44,7 +44,9 @@ const PLACE_NAMES: [string, string][] = [
   ['Ward 3 (east side), Carrow, Ohio', 'Ward 3, Carrow, Ohio'],
   ['Carrow , Ohio.', 'Carrow, Ohio'],
   ['Washington, D.C. (assumed)', 'Washington, D.C.'],
-  ['Tarrow, Washington State, U.S.A', 'Tarrow, Washington State, U.S.A.'],
+  ['Tarrow, Washington State, U.S.A', 'Tarrow, Washington, U.S.A.'],
+  ['Spokane, Washington State (1900 census)', 'Spokane, Washington'],
+  ['Washington State Cemetery, Harwell', 'Washington State Cemetery, Harwell'],
 ];
 
 /* a battle site of the seed that has coordinates, and one that has none: places the database holds before any import */

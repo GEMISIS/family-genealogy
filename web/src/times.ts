@@ -895,7 +895,7 @@ v.times = function (seq) {
     clearTimeout(scrubTimer);
     scrubTimer = window.setTimeout(() => { scrubbing = false; if (alive()) homesShow(); }, 1100);
   }
-  /* "Harwell, Ohio"; "Somewhere in Ohio", "Somewhere in Hesse, Germany", "Somewhere in Norway" (the state is never a bare "Washington") */
+  /* "Harwell, Ohio"; "Somewhere in Ohio", "Somewhere in Hesse, Germany", "Somewhere in Norway" */
   function livedWhere(p: LivedMark): string { const country = countryName(p.cc, names), region = p.rg ? regionName(p.cc, p.rg, names) : ''; return region ? (p.cc === 'US' ? region : region + ', ' + country) : country; }
   function livedName(p: LivedMark): string {
     if (!p.exact) return 'Somewhere in ' + livedWhere(p);

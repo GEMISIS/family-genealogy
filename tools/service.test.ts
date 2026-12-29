@@ -86,7 +86,7 @@ test('places to see: regions, near home, images and graves', () => {
   const seen = { places_to_see: ['Indiana', 'Michigan', 'Ohio', 'Washington State', 'Alabama'].map(region => ({ title: 'x', region, country: 'USA', relates_to: [] })) };
   const near = SV.buildVisit(seen, { people: {}, places: PL, home: ['OH', 'MI', 'IN'] });
   assert.deepEqual(near.regions.map(r => [r.id, r.near || 0]), [['US-OH', 1], ['US-MI', 1], ['US-IN', 1], ['US-AL', 0], ['US-WA', 0]]);
-  assert.equal(near.regions[4].label, 'Washington State');
+  assert.equal(near.regions[4].label, 'Washington');
   /* no home given: nowhere is near, and the states run by name */
   const far = SV.buildVisit(seen, { people: {}, places: PL });
   assert.deepEqual(far.regions.map(r => [r.id, r.near || 0]), [['US-AL', 0], ['US-IN', 0], ['US-MI', 0], ['US-OH', 0], ['US-WA', 0]]);
@@ -101,9 +101,10 @@ test('places to see: regions, near home, images and graves', () => {
   assert.equal(v.graves[0].rg, 'US-PA'); assert.deepEqual(v.graves[0].people.map(p => p.id).sort(), ['abe', 'ike']);
   assert.equal(v.graves[0].place, 'Cedar Ridge Cemetery, Alderton, Centre Co., Pennsylvania');
   assert.ok(lines.some(l => /person gone is no longer in the record/.test(l)));
-  assert.equal(SV.stateLabel('WA', PL.REGION_NAME.US), 'Washington State');
+  assert.equal(SV.stateLabel('WA', PL.REGION_NAME.US), 'Washington');
   assert.equal(SV.stateLabel('DC', PL.REGION_NAME.US), 'Washington, D.C.');
   assert.equal(SV.usState('Washington County, Maryland', PL.REGION_NAME.US), 'MD');
+  for (const [region, code] of [['Washington', 'WA'], ['Spokane County, Washington', 'WA'], ['Washington State', 'WA'], ['Washington, D.C.', 'DC'], ['Washington DC', 'DC'], ['Washington County', '']]) assert.equal(SV.usState(region, PL.REGION_NAME.US), code, region);
   assert.equal(SV.mediaIdFor('_supplements', 'photos/nora-quill__headstone-millbrook.jpg'), 'supplements--nora-quill-headstone-millbrook');
 });
 

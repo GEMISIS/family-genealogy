@@ -36,6 +36,8 @@
     "scripts/publish-data.ts",
     "scripts/sync-archive.ts",
     "scripts/lib/removed*.ts",
+    "scripts/say-washington.ts",
+    "scripts/lib/say-washington-db*.ts",
     "node_modules"
   ]
 }

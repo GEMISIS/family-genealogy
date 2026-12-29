@@ -832,6 +832,12 @@ with a new invite; let a connected assistant that has been idle for over an hour
 answers "Something went wrong", look for `"event":"error"` in the api function's log: `NotAuthorizedException` there
 means that Cognito refused the secret hash.
 
+**A record that says "Washington State".** The site writes the state "Washington" ([spec.md](spec.md), "Washington"). Text stored before
+is put right once, after the deploy and in this order: `npx tsx scripts/say-washington.ts` counts what would change in the database, and with
+`--apply` changes it. A family with a research workspace then runs `npx tsx scripts/say-washington-files.ts <folder>` (and again with
+`--apply`), `npm run rebuild -- <folder>` and the import. The database goes first: an import of the changed files before it would record
+the two spellings as a difference between the research and the site.
+
 **Assistants with administrator rights.** From the deploy that gives the app client a secret on, the rights are given to each assistant by itself,
 and by nothing else. An administrator switches on **May act as an administrator** once for each assistant that is to have
 them, on the Account page under *AI assistant* (or beside a personal token, under *Advanced*). Until then they are

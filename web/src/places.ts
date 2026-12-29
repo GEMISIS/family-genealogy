@@ -28,8 +28,8 @@ const US: Array<[code: string, name: string]> = [['AK', 'Alaska'], ['ME', 'Maine
   ['AZ', 'Arizona'], ['NM', 'New Mexico'], ['KS', 'Kansas'], ['AR', 'Arkansas'], ['TN', 'Tennessee'], ['NC', 'North Carolina'], ['SC', 'South Carolina'], ['DC', 'District of Columbia'],
   ['OK', 'Oklahoma'], ['LA', 'Louisiana'], ['MS', 'Mississippi'], ['AL', 'Alabama'], ['GA', 'Georgia'],
   ['HI', 'Hawaii'], ['TX', 'Texas'], ['FL', 'Florida']];
-/* a state by its outline's name in the geometry ("Washington"), and its name as the site writes it: the state is
-   never a bare "Washington", which could be the city */
+/* a state by its outline's name in the geometry ("District of Columbia"), and its name as the site writes it
+   ("Washington, D.C.") */
 const US_NAME: Record<string, string> = {}, US_CODE: Record<string, string> = {};
 US.forEach((s) => { US_NAME[s[0]] = usStateName(s[0]) || s[1]; US_CODE[s[1]] = s[0]; });
 const REGION_NAME: Record<string, Record<string, string>> = { GB: { ENG: 'England', SCT: 'Scotland', WLS: 'Wales', NIR: 'Northern Ireland' } };

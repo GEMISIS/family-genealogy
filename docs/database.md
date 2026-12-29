@@ -102,7 +102,7 @@ record, db/facts.ts), `position`, `contributed_by`, `contribution_id`, `review` 
 `hidden_at`/`hidden_by`. Index (`person_id`, `year`).
 
 **`place`** — each town, parish or burial ground once. Key `id` (from the normalised name),
-`normalised_name` unique. `name`, `kind`, `country`, `region`, `latitude`, `longitude`, `names_then`,
+`normalised_name` unique ("Spokane, Washington State" is "spokane washington", as "Spokane, Washington" is). `name`, `kind`, `country`, `region`, `latitude`, `longitude`, `names_then`,
 `parent_place_id`. Coordinates are never invented: they stay empty until someone records them.
 
 **`source`** — key `id` (`s<number>`), `number` unique (what the site cites it by). `title`, `kind`,

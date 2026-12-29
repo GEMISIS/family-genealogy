@@ -17,6 +17,7 @@ import type { PersonBrief, Snapshot } from './snapshot';
 import { briefById } from './snapshot';
 import type { Media, Source, VisitEntry } from './types';
 import { asText, isId, isPlainObject } from './validate';
+import { placeWritten } from './washington';
 
 export const JOURNEY_KINDS = ['emigration', 'migration', 'relocation', 'voyage', 'military', 'return', 'other'] as const;
 export const JOURNEY_MEANS = ['ship', 'wagon', 'rail', 'road', 'air', 'foot', 'river', 'unknown'] as const;
@@ -146,7 +147,8 @@ export function validateJourney(input: unknown, ctx: JourneyContext, opts: { len
   };
   const place = (v: unknown, what: string): string => {
     const raw = isPlainObject(v) ? (v.place ?? v.name) : v;
-    const text = plain(raw, 240, what);
+    const at = isPlainObject(v) ? v : {};
+    const text = placeWritten(plain(raw, 240, what), typeof at.cc === 'string' ? at.cc : null, typeof at.rg === 'string' ? at.rg : null);
     if (!text) return '';
     if (unknownText(text, what)) return '';
     if (streetAddress(text)) return bad(`${what}: give the town or village, not a street address. Street addresses are not kept.`);

@@ -248,15 +248,17 @@ test('births lists every birth as a nameless event, merging identical ones', () 
 });
 
 // "Washington" traps: the city, the state, and counties named for the man
-test('bare Washington is never guessed', () => {
-  assert.strictEqual(resolvePlace('Washington', 1950), null);
-  assert.strictEqual(resolvePlace('of Washington', 1967), null);
-  assert.strictEqual(resolvePlace('Washington (probably)', 1900), null);
+test('bare Washington is the state', () => {
+  assert.deepEqual(resolvePlace('Washington', 1950), { cc: 'US', rg: 'WA', then: 'Washington', q: 'region' });
+  assert.strictEqual(resolvePlace('Washington', 1870)?.then, 'Washington Territory');
+  assert.strictEqual(resolvePlace('Washington (probably)', 1900)?.q, 'guess');
 });
 test('Washington the city, the state and the counties stay apart', () => {
   assert.strictEqual(resolvePlace('Washington, D.C.', 1893)?.rg, 'DC');
   assert.strictEqual(resolvePlace('Washington, District of Columbia', 1893)?.rg, 'DC');
   assert.strictEqual(resolvePlace('Washington City', 1850)?.rg, 'DC');
+  assert.strictEqual(resolvePlace('Washington (D.C.)', 1950)?.rg, 'DC');
+  assert.strictEqual(resolvePlace('State of Washington', 1950)?.rg, 'WA');
   assert.strictEqual(resolvePlace('Spokane, Washington', 1943)?.rg, 'WA');
   assert.strictEqual(resolvePlace('Washington State', 1990)?.rg, 'WA');
   assert.strictEqual(resolvePlace('Sharpsburg, Washington Co., Maryland', 1871)?.rg, 'MD');

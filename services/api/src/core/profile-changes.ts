@@ -80,6 +80,7 @@ import type { SuggestionService, SuggestionSource } from './suggestions';
 import { MAX_SET_ROWS, WITHDRAWN_NOTE, storyContext } from './suggestions';
 import type { Person, SessionUser, Source } from './types';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+import { placeWritten } from './washington';
 import { LONG_SOURCE, longSource } from './web-files';
 
 // ---------------------------------------------------------------------------------------------
@@ -534,10 +535,11 @@ function placeIn(v: unknown, what: string): LifeItemIn['place'] | undefined {
         out.rg = v.rg;
       }
     }
+    out.name = placeWritten(name, out.cc, out.rg);
     return out;
   }
   const t = asText(v, { min: 1, max: 160, noAngles: true });
-  return t === null ? invalid(`${what} must be a town as plain text (at most 160 characters).`) : t;
+  return t === null ? invalid(`${what} must be a town as plain text (at most 160 characters).`) : placeWritten(t);
 }
 const placeText = (p: LifeItemIn['place']): string => (p === undefined ? '' : typeof p === 'string' ? p : p.name);
 
@@ -622,6 +624,7 @@ function datePlaceIn(v: unknown, what: 'born' | 'died' | 'buried' = 'born'): Dat
     }
   }
   if (!parts.some((x) => x in out)) invalid(`${what}: give ${parts.join(' and/or ')}.`);
+  if (out.p) out.p = placeWritten(out.p, out.cc, out.rg);
   return out;
 }
 

@@ -672,15 +672,11 @@ export function births(people: PlacePerson[]): Births {
   return { v: 1, then, rows: [...rows.values()].sort((a, b) => a[0] - b[0] || (a[1] + a[2] < b[1] + b[2] ? -1 : a[1] + a[2] > b[1] + b[2] ? 1 : a[3] - b[3] || a[4] - b[4])), names };
 }
 
-/* "Washington" on its own is ambiguous, and in this family it usually means the city (many relatives
-   lived in and around Washington, D.C.), not the state. Never guess: a bare "Washington" stays
-   unresolved and lands in the places report for a person to settle; "Washington City" is the
-   old name of the federal city. A state only counts when the text says so (a town in it,
-   "Washington State", "Washington Territory", or the "Wash." abbreviation after a town). */
+/* "Washington" on its own is the state, as the site writes it (services/api/src/core/washington.ts). The capital
+   says so: "Washington, D.C.", "Washington (D.C.)", or "Washington City", the old name of the federal city. */
 function resolvePlaceCareful(g: Tables, placeString: unknown, year?: number | null): Resolved | null {
-  const bare = String(placeString || '').replace(/\([^)]*\)/g, ' ').replace(/\b(probably|prob|perhaps|possibly|near|of|usa|united states|u s a?)\b/gi, ' ').replace(/[^a-z]+/gi, ' ').trim().toLowerCase();
-  if (bare === 'washington') return null;
-  if (bare === 'washington city') return resolvePlaceRaw(g, 'Washington, D.C.', year);
+  const text = String(placeString || ''), bare = text.replace(/\([^)]*\)/g, ' ').replace(/\b(probably|prob|perhaps|possibly|near|of|usa|united states|u s a?)\b/gi, ' ').replace(/[^a-z]+/gi, ' ').trim().toLowerCase();
+  if (bare === 'washington city' || (bare === 'washington' && /\bd\.?\s?c\b|\bdistrict of columbia\b/i.test(text))) return resolvePlaceRaw(g, 'Washington, D.C.', year);
   return resolvePlaceRaw(g, placeString, year);
 }
 

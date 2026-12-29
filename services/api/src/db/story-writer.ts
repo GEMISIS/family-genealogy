@@ -71,7 +71,7 @@ export function storyLinkRows(slug: string, listed: readonly string[], refs: Sto
   }
   const mapPlaces: StoryLinks['mapPlaces'] = new Map();
   for (const p of refs.places) {
-    const name = placeName(p.name);
+    const name = placeName(p.name, p.cc, p.rg);
     const id = placeIdOf(name);
     if (!id || targets.has(id)) continue;
     targets.add(id);

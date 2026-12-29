@@ -1476,7 +1476,7 @@ All three are built by `tools/build.ts` with `tools/service.ts` (pure functions,
   rule of `tools/photos.ts`); `near_home: 1` for the US states the family config lists as near home
   (`home.states`). Entries are ordered by region, then relevance.
 - **Regions** run near home first (the config's `home.states`, in that order), then the United States by state, then
-  other countries. "Washington" is never shown bare: the labels are "Washington State" and "Washington, D.C.".
+  other countries. The state of Washington is labelled "Washington" and the capital "Washington, D.C.".
 - **Graves** are the burial places already on people (`buried.p`), one line per burial ground, for everyone a
   `cemetery` entry that names them does not already cover. A burial place is sorted into a region by what its
   wording allows: the text names a state or country (`tools/places.ts`, tried with and without bracketed notes and
@@ -3331,6 +3331,14 @@ administrator's create or edit, and the `before`/`after` of the change log.
   trailing remarks, with no space left before a comma ("Town (1900), State" is "Town, State") and initials
   at the end keeping their full stop ("Washington, D.C."); each import puts right a stored name read
   before this rule (`db/records.ts` `placeName`, `tidyPlaceName`; the build's copy in tools/build.ts).
+- **Washington.** The state is written "Washington", with a town ("Spokane, Washington") and alone; the capital is
+  always "Washington, D.C.". A part of a place that is exactly "Washington State", in any case, is understood
+  wherever text comes in (the place field, research files, an assistant's arguments) and written "Washington"; the
+  two spellings are one place row with one id. A place that is only "Washington" and is given with the codes of the
+  capital (`US`, `DC`) is written "Washington, D.C.". A longer name ("Washington State Cemetery") and "Washington
+  Territory" stay as they are. A search for "washington state" finds the state's places. The rule is one module for
+  the pages, the API and the build: `services/api/src/core/washington.ts`. Text stored before the rule is put
+  right once by `scripts/say-washington.ts` (the database) and `scripts/say-washington-files.ts` (a research workspace).
 - `depart`, `arrive`, `stops[].date`: the dates as written; the year is read from them. `""` when not known.
 - `means`: `ship`, `wagon`, `rail`, `road`, `air`, `foot`, `river`, `unknown` (`unknown` is a value of
   this list, the one given when nothing else is said). `vessel`: the ship's or train's name. `route`: the

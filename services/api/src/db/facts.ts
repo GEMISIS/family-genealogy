@@ -17,6 +17,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { fold } from '../core/tree';
+import { placeWritten } from '../core/washington';
 import { PLACE_SPEC } from './people-writer';
 import type { PlaceResolver } from './records';
 import { hashOf, normalisePlace, parseDate, placeIdOf, placeName, sourceIdOf } from './records';
@@ -484,17 +485,18 @@ export function readFact(type: FactType, input: unknown, ctx: FactContext, opts:
         if (!t) bad(`${col.f} must be a place as plain text (a town at most, never a street address).`);
         // what people send is held to towns; the research's own places are kept as it wrote them
         if (!lenient && (/^\s*\d+[a-z]?[\s,]+\S/i.test(t as string) || /\b\d+\s+(\S+\s+){0,3}(street|st\.?|road|rd\.?|avenue|ave\.?|lane|ln\.?|drive|dr\.?)\b/i.test(t as string))) bad(`${col.f}: give the town or village, not a street address.`);
-        const name = placeName(t);
-        const id = placeIdOf(name);
-        row[col.c] = id;
-        if (col.text) row[col.text] = t;
         // the country, region and coordinates may stand in the place object or beside it
         const beside = obj ?? raw;
         const cc = [beside.cc, beside.country].find((x): x is string => typeof x === 'string' && /^[A-Z]{2}$/.test(x));
         const rg = [beside.rg, beside.region].find((x): x is string => typeof x === 'string' && /^[A-Za-z0-9-]{1,12}$/.test(x));
         const lat = num(beside.lat) ?? num(beside.latitude);
         const lon = num(beside.lon) ?? num(beside.longitude);
-        if (id) places.set(id, { name, text: t as string, year: null, ...(cc ? { cc, ...(rg ? { rg } : {}) } : {}), ...(lat !== null && lon !== null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : {}) });
+        const said = placeWritten(t as string, cc, rg);
+        const name = placeName(said);
+        const id = placeIdOf(name);
+        row[col.c] = id;
+        if (col.text) row[col.text] = said;
+        if (id) places.set(id, { name, text: said, year: null, ...(cc ? { cc, ...(rg ? { rg } : {}) } : {}), ...(lat !== null && lon !== null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : {}) });
         break;
       }
       case 'org': {

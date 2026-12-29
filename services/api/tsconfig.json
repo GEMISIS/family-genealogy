@@ -35,7 +35,9 @@
     "../../scripts/strip-attachment-metadata.ts",
     "../../scripts/publish-data.ts",
     "../../scripts/sync-archive.ts",
-    "../../scripts/lib/removed*.ts"
+    "../../scripts/lib/removed*.ts",
+    "../../scripts/say-washington.ts",
+    "../../scripts/lib/say-washington-db*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -2,19 +2,21 @@
    the town of the place control (placefield.ts), and the one name they make in the record's own way of
    writing places (the research's places, and the build's reading of them in tools/places.ts):
 
-     United States     "Town, State"             "Millbrook, Ohio", "Spokane, Washington State"
+     United States     "Town, State"             "Millbrook, Ohio", "Spokane, Washington"
                        "Town, County, State"     "Wyoming Valley, Luzerne County, Pennsylvania"
                        the capital               "Washington, D.C." ("Georgetown, Washington, D.C.")
      Canada            "Town, Province"          "Quebec City, Quebec"
      United Kingdom    "Town, [County,] England" (Scotland, Wales, Northern Ireland; "United Kingdom" when the part is not given)
      anywhere else     "Town, [Region,] Country" "Bremerhaven, Germany", "Yanggu County, Gangwon, South Korea"
 
-   "Washington" is never written bare: the state is "Washington State", the capital "Washington, D.C.".
+   The state is "Washington" and the capital "Washington, D.C."; "Washington State" is read as the state
+   (services/api/src/core/washington.ts).
 
    "It was called something else then" keeps a name as it was at the time ("Province of Massachusetts Bay", a
    parish, a village that is gone) exactly as typed, with the modern country and region beside it for the map.
    A stored name is read back into the parts only when the parts write it again letter for letter; anything
    else opens as written, so saving it again changes nothing. No DOM here: place-text.test.ts runs under Node. */
+import { placeWritten } from '../../services/api/src/core/washington.ts';
 
 /* ---------- the tables ---------- */
 
@@ -25,9 +27,8 @@ export const US_STATES: readonly (readonly [code: string, name: string])[] = [['
   ['NH', 'New Hampshire'], ['NJ', 'New Jersey'], ['NM', 'New Mexico'], ['NY', 'New York'], ['NC', 'North Carolina'], ['ND', 'North Dakota'], ['OH', 'Ohio'], ['OK', 'Oklahoma'], ['OR', 'Oregon'], ['PA', 'Pennsylvania'],
   ['RI', 'Rhode Island'], ['SC', 'South Carolina'], ['SD', 'South Dakota'], ['TN', 'Tennessee'], ['TX', 'Texas'], ['UT', 'Utah'], ['VT', 'Vermont'], ['VA', 'Virginia'], ['WA', 'Washington'], ['WV', 'West Virginia'],
   ['WI', 'Wisconsin'], ['WY', 'Wyoming']];
-/** A state as the site writes it: never a bare "Washington", which could be the city. */
+/** A state as the site writes it: "Washington" is the state, and the capital says "D.C.". */
 export function usStateName(code: string): string {
-  if (code === 'WA') return 'Washington State';
   if (code === 'DC') return 'Washington, D.C.';
   const s = US_STATES.find((x) => x[0] === code);
   return s ? s[1] : '';
@@ -88,7 +89,7 @@ export function regionTable(cc: string): readonly (readonly [string, string])[] 
 export function regionWord(cc: string): string { return cc === 'US' ? 'State' : cc === 'CA' ? 'Province or territory' : cc === 'GB' ? 'Part of the UK' : 'State, province or region'; }
 /** The places of these countries are written with a county when the record knows one. */
 export function hasCounty(cc: string): boolean { return cc === 'US' || cc === 'GB' || cc === 'IE'; }
-/** A region's name as the place writes it ("Washington State", "Quebec", "England"); '' when unknown. */
+/** A region's name as the place writes it ("Washington", "Quebec", "England"); '' when unknown. */
 export function regionName(cc: string, rg: string): string {
   if (!rg) return '';
   if (cc === 'US') return usStateName(rg);
@@ -98,7 +99,7 @@ export function regionName(cc: string, rg: string): string {
 }
 /** The code the map uses for a region typed in a box ('' when it is not one the map knows). */
 export function regionCodeOf(cc: string, words: string): string {
-  const t = regionTable(cc), w = words.trim().toLowerCase();
+  const t = regionTable(cc), w = placeWritten(words).trim().toLowerCase();
   if (!w) return '';
   if (t) { const r = t.find((x) => x[1].toLowerCase() === w); return r ? r[0] : ''; }
   return (REGION_WORDS[cc] || {})[w] || '';
@@ -124,7 +125,7 @@ const tidy = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 /** The name the record writes for a place ('' when nothing is given: a country alone is not a place). */
 export function composePlace(p: PlaceParts): string {
-  if (p.older) return tidy(p.then);
+  if (p.older) return placeWritten(tidy(p.then), p.cc, p.rg);
   const town = tidy(p.town), county = hasCounty(p.cc) ? tidy(p.county) : '';
   if (p.cc === 'US' && p.rg === 'DC') {
     const t = town && town.toLowerCase() !== 'washington' ? town : '';
@@ -173,10 +174,10 @@ function readings(parts: string[]): PlaceParts[] {
 }
 /** The country and region a name ends in, for the map beside a name kept as written ({cc:'', rg:''} when it names none). */
 export function codesIn(name: string): { cc: string; rg: string } {
-  const parts = name.split(',').map(tidy).filter(Boolean), last = parts[parts.length - 1] || '';
+  const parts = placeWritten(name).split(',').map(tidy).filter(Boolean), last = parts[parts.length - 1] || '';
   if (parts.length >= 2 && parts[parts.length - 2] === 'Washington' && /^D\.?C\.?$/.test(last)) return { cc: 'US', rg: 'DC' };
-  const st = US_STATES.find((s) => s[0] !== 'WA' && s[0] !== 'DC' && s[1] === last);
-  if (st || last === 'Washington State') return { cc: 'US', rg: st ? st[0] : 'WA' };
+  const st = US_STATES.find((s) => s[0] !== 'DC' && s[1] === last);
+  if (st) return { cc: 'US', rg: st[0] };
   const ca = CA_PROVINCES.find((x) => x[1] === last); if (ca) return { cc: 'CA', rg: ca[0] };
   const gb = GB_PARTS.find((x) => x[1] === last); if (gb) return { cc: 'GB', rg: gb[0] };
   const c = COUNTRIES.find((x) => x[1] === last); if (c) return { cc: c[0], rg: parts.length >= 2 ? regionCodeOf(c[0], parts[parts.length - 2]) : '' };
@@ -185,14 +186,14 @@ export function codesIn(name: string): { cc: string; rg: string } {
 /** A stored name back into the control: the parts when they write it again exactly; else kept as written
     (`older`), with the country and region it names, or those `hint` gives, for the map. */
 export function parsePlace(name: string, hint?: { cc?: string; rg?: string } | null): PlaceParts {
-  const t = String(name || '');
+  const t = placeWritten(String(name || ''), hint && hint.cc, hint && hint.rg);
   if (!t.trim()) return blankPlace(hint && hint.cc ? hint.cc : '');
   const parts = t.split(',').map((x) => x.trim());
   if (!parts.some((x) => !x) && parts.join(', ') === t) {
     for (const p of readings(parts)) {
       if (composePlace(p) !== t) continue;
       /* the record's own codes, when it gave them, win over a reading that names another region */
-      if (hint && hint.cc && hint.cc !== p.cc) continue;
+      if (hint && hint.cc && (hint.cc !== p.cc || (hint.rg && p.rg && hint.rg !== p.rg))) continue;
       return p;
     }
   }
@@ -208,8 +209,6 @@ export function looksLikeStreetAddress(place: string): boolean {
 }
 /** Said at every place, and when the API refuses one as a street address. */
 export const STREET = 'Town or city only. Please do not enter street addresses.';
-/** A name that ends in a bare "Washington": the record always says which one. */
-export function bareWashington(name: string): boolean { return /(^|,)\s*washington\s*\.?\s*$/i.test(name); }
 
 export type PlacePart = 'town' | 'county' | 'region' | 'country' | 'then';
 export interface PlaceProblem { part: PlacePart; msg: string }
@@ -227,13 +226,12 @@ const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 export function placeProblem(p: PlaceParts, r: PlaceRules = {}): PlaceProblem | null {
   const what = r.what || 'the place', maxLen = r.maxLen ?? 120, name = composePlace(p);
   /* a stored name, opened and sent back unchanged, is not judged again */
-  if (name && r.original !== undefined && name === tidy(r.original)) return null;
+  if (name && r.original !== undefined && name === placeWritten(tidy(r.original), p.cc, p.rg)) return null;
   if (p.older) {
     if (!name) return r.required ? { part: 'then', msg: 'Write ' + what + ' as it was called then, or untick “It was called something else then”.' } : null;
     if (name.length > maxLen) return { part: 'then', msg: cap(what) + ' can be at most ' + maxLen + ' characters (it has ' + name.length + ').' };
     if (/[<>]/.test(name)) return { part: 'then', msg: cap(what) + ' must be plain text: leave out < and >.' };
     if (looksLikeStreetAddress(name)) return { part: 'then', msg: STREET };
-    if (bareWashington(name)) return { part: 'then', msg: 'Say which Washington: write “Washington State” or “Washington, D.C.”.' };
     return null;
   }
   if (!name) return r.required ? { part: 'town', msg: 'Say where: the town or city.' } : null;
