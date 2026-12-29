@@ -159,7 +159,7 @@ describe('adding themselves', () => {
     expect((await view(c, 'bea')).rel).toBe('Mother');
     expect((await view(c, 'gus')).rel).toBe('Grandfather');
     const [line] = await selfMade(admin);
-    expect(line).toMatchObject({ sub, personId: 'rowan-linden', join: { relation: 'parent', sex: 'F', placed: true, relative: { personId: 'bea', name: 'Bea Alder' }, parent: null, siblingOf: null }, namesakes: [], added: { approved: 0 } });
+    expect(line).toMatchObject({ sub, personId: 'rowan-linden', join: { relation: 'parent', sex: 'F', placed: true, relative: { personId: 'bea', name: 'Bea Alder' }, parent: null, siblingOf: null }, namesakes: [], added: { onPage: 0, waiting: 0 } });
     // no id of anybody is told to the member in what is kept of their request
     expect(JSON.stringify((await c.get('/api/setup')).body)).not.toMatch(/personId|"bea"/);
   });
@@ -454,7 +454,7 @@ describe('an administrator says', () => {
     ok(await admin.post('/api/admin/people', { person: { name: 'Sam Linden', living: 1, parents: ['rowan-linden'] } }));
     ok(await admin.post('/api/media/m-gus/tags', { personId: 'rowan-linden' }));
     const said = ok(await link(admin, sub, say('rowan-linden').other)).body;
-    expect(said).toEqual({ ok: true, personId: 'uma', linkStatus: 'confirmed', left: { personId: 'rowan-linden', approved: 0, changes: 0, gone: { parent: { name: 'Ned Voss', stays: false } } } });
+    expect(said).toEqual({ ok: true, personId: 'uma', linkStatus: 'confirmed', left: { personId: 'rowan-linden', onPage: 0, changes: 0, gone: { parent: { name: 'Ned Voss', stays: false } } } });
     expect(await count(t, "fh.person WHERE id IN ('rowan-linden', 'ned-voss')")).toBe(0);
     // their own entry on the right page now, shown at once as it was (core/waiting.ts `settleOn`)
     expect(await one(t, 'SELECT person_id, review FROM fh.event WHERE id = $1', [home.id])).toEqual({ person_id: 'uma', review: 'approved' });

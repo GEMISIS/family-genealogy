@@ -229,3 +229,26 @@ describe("a member's own story", () => {
     expect((await t.db.query<{ person_id: string }>('SELECT person_id FROM fh.event WHERE id = $1', [made.id]))[0].person_id).toBe('bea');
   });
 });
+
+it('My story says an administrator approved something only when one did', async () => {
+  for (const mode of ['at-once', 'approve-first'] as const) {
+    const t = makeApp({ memberChanges: mode });
+    const admin = await signInAdmin(t);
+    const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
+    const told = async () => (await bea.get('/api/me/story')).body.contribution;
+    await bea.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill' });
+    if (mode === 'at-once') {
+      // theirs by hand, shown at once: decided by themselves, which is nobody's approval
+      expect(await told()).toBeNull();
+      continue;
+    }
+    expect(await told()).toMatchObject({ status: 'pending' });
+    const [item] = (await admin.get('/api/admin/contributions')).body.contributions;
+    await admin.post(`/api/admin/contributions/${item.id}/decision`, { decision: 'approve', events: item.events.map((e: { id: string }) => e.id), pictures: [] });
+    expect(await told()).toMatchObject({ status: 'approved' });
+    // something they decide themselves afterwards (as while the site showed members' changes at once) is not covered by it
+    const { sub } = (await bea.get('/api/me')).body.user;
+    await t.db.execute("INSERT INTO fh.contribution (id, account_id, person_id, status, decided_at, decided_by, created_at, updated_at) SELECT 'kown', $1, 'bea', 'approved', created_at + interval '1 second', $1, created_at + interval '1 second', created_at FROM fh.contribution WHERE account_id = $1 LIMIT 1", [sub]);
+    expect(await told()).toBeNull();
+  }
+});

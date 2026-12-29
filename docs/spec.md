@@ -2302,8 +2302,8 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   have added (`POST /api/admin/users/{sub}/link`, "Accounts" below):
   - *"Yes, that is them"*: the link is `confirmed`. What they added stays, and from then on they change any page.
   - *"They are someone else"*, in the tree or added to it as a new person: the link moves, and everything they added that no
-    administrator has approved (what was turned down included) moves with it in the same transaction, and is there as what somebody who waited
-    added is once they are linked ("While somebody waits"): shown at once, or waiting under `approve-first`. What was approved stays on the
+    administrator has approved moves with it in the same transaction, and is there as what somebody who waited added is once they are linked
+    ("While somebody waits"): shown at once, or waiting under `approve-first`; what was turned down moves too, turned down still. What was approved stays on the
     first person's page, as do changes to that page they had asked for; the answer counts both (`left`). Put on somebody already in the
     tree they are asked "Is this you?" once; added as a new person they are not, and the record stays open to them.
   - *"Not them"*: the link goes, with the sessions and tokens that could read the record. In the same transaction what nobody approved is
@@ -2396,12 +2396,16 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   - `approve-first`: all of it waits there (`review = 'pending'`), as one contribution in the queue, announced by a notice.
 
   A link that is confirmed on the person the account is on already (Accounts, "set" to the same person) moves nothing to the family's view:
-  what waited or was turned down there goes on waiting.
+  what waited there goes on waiting.
+
+  **An administrator's "no" goes with the entry.** A declined contribution moves with the account, to a provisional person and to whoever
+  it is linked to next, as it is: `declined`, with its note, its entries `pending`. Nobody but its member and the administrators sees them;
+  the member has them in My story, marked, and may correct one and send it again. A hidden entry stays hidden.
   An entry sent at that very moment answers `409 decided_meanwhile`, a request `409 already_linked`; no request is left waiting on a linked account. *"Not them"* declines the claim and in the same transaction sends a request of the other
   kind with what they had typed (`details.notThem: {name, note}`), so nothing is lost and the member is asked how they
   are related; the administrator then adds them as a new person (settled at once), links them to somebody else ("Is this you?";
   a No gives them back what no administrator has approved), or declines for good: the entries stay the account's alone.
-  *Given back*, an entry waits again, also one the page showed at once (the record's version then moves); its lines in the change log
+  *Given back*, an entry waits again, also one the page showed at once (the record's version then moves; a declined one stays declined); its lines in the change log
   stay without what they said, and a place that only it named, and that was made for it, is gone.
   *Removed*, the account takes the provisional person, its entries and every stored file with it.
   Tests: `test/waiting-setup.test.ts`, `test/waiting-review.test.ts`, `test/hidden.test.ts`; the pages: `web/src/setup-waiting.test.ts`.
@@ -2766,7 +2770,9 @@ section is the detail. `docs/database.md` describes every table and query.
 ### Routes: a member's own story (signed in, identity settled or a request about it waiting; always about the member's own person)
 
 - `GET /api/me/story` → `{personId, events: [StoryEvent], pictures: [StoryPicture], contribution: {id, status,
-  note}|null, mode}`. `StoryEvent`: `{id, kind, date, year, endYear, place, text, review: "pending"|"approved"}`.
+  note}|null, mode}`. `contribution`: what an administrator has said, or is asked, of something that is still in the story: the newest
+  contribution about that person that the member did not decide themselves and that has an entry left, an approved one only while nothing has
+  been shown at once since. Else null: what shows at once is nobody's approval. `StoryEvent`: `{id, kind, date, year, endYear, place, text, review: "pending"|"approved"}`.
   Entries are those about the person the account is linked to now, and pictures those sent from here (one added
   on a page or with a story is not). `waiting: true` on an entry: a change asked for waits, as below.
   `StoryPicture`: `{id, url, avatarUrl, width, height, caption, takenDate, takenYear, place, people: [ids],
@@ -2787,7 +2793,10 @@ section is the detail. `docs/database.md` describes every table and query.
   approved, on that page (`409 change_on_page`).
 - Changing an entry. One the family does not see yet (waiting or declined) is **sent again**: the changed one takes
   its place under a **new id**, so that an administrator who has the earlier one on screen cannot approve words
-  they have not read; deleting it deletes it for good, a picture's files too. One the family sees is part of the
+  they have not read; deleting it deletes it for good, a picture's files too. By hand under `at-once` what is sent again shows at once, with two
+  exceptions. A **declined** one has to say something different (an event's fields; a picture's caption, date, place or people): sent as it
+  was, or only chosen as the portrait or cut again, it answers `409 declined`. A picture that names somebody else with an account (for a
+  member nobody has confirmed, anybody else) goes on waiting. One the family sees is part of the
   page, and is changed and removed by the page's own editor and its rules ("Edit profile"): what rests on the
   member's own word at once; what rests on a document, and every removal of a picture, once an administrator
   agrees. Who is in a picture goes by the tag rules (each person added or taken off is a tag request). The square
@@ -2843,9 +2852,9 @@ section is the detail. `docs/database.md` describes every table and query.
   `{add: {person: {name, …}, parents?: [ids], allowDuplicate?: true}, personId}` (a member who linked themselves to `personId` is somebody the record
   does not have: made and linked, settled; `409 namesake_exists {candidates}` as for a request). `personId` (with `set`: `from`) is who the page showed, and
   `unconfirmed: true` that the link was the member's own: `409 link_changed` when it is not so any more. →
-  `{ok, personId, linkStatus, left?: {personId, approved, changes, gone?: {parent?: {name, stays}}}}` (`left`: what stays on the page of the person a member had chosen and is not; `gone`: they had added that person themselves, who is out of the record, and `stays` whether the parent they named is still in it). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
+  `{ok, personId, linkStatus, left?: {personId, onPage, changes, gone?: {parent?: {name, stays}}}}` (`left`: what stays on the page of the person a member had chosen and is not; `gone`: they had added that person themselves, who is out of the record, and `stays` whether the parent they named is still in it). `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
-- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, approved}, details, candidates, join?, namesakes?}],
+- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since, birthYear, parents, added: {homes, events, pictures, onPage, waiting}, details, candidates, join?, namesakes?}],
   requests: [{id, sub, email, details, created, candidates}], total, more}`: the oldest 50 requests, `total` how many
   wait, `more` what to send as `?after=` for the next 50 (null at the end). `join`, of somebody who added themselves: `{relation, sex, placed, relative: {personId, name}, parent: {personId, name, made} | null, siblingOf}`
   (a `personId` is null when they are not in the record, or not any more), and `namesakes` others of that very name. `candidates` are the entries already in the

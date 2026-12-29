@@ -24,6 +24,7 @@ const remove = (admin: Client, sub: string) => admin.post('/api/admin/remove', {
 const cousin = async (t: TestApp) => signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
 const seen = async (c: Client, id: string) => JSON.stringify([(await c.get(`/api/people/${id}/life`)).body, (await c.get(`/api/people/${id}`)).body]);
 
+const story = async (c: Client) => (await c.get('/api/me/story')).body;
 /** Somebody who joined with a group link and asked to be added. */
 async function waiting(mode: 'approve-first' | 'at-once' = 'approve-first') {
   const t = makeApp({ memberChanges: mode });
@@ -107,8 +108,17 @@ describe('what is taken back from a person', () => {
     expect(rest).toEqual([]);
     expect(item).toMatchObject({ personId: 'uma', by: { sub }, events: [], pictures: [{ id: both, profile: true }] });
     expect((await admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type === 'contribution')).toEqual([expect.objectContaining({ refId: item.id })]);
-    await approve(admin, item);
-    expect((await lee.get(`/api/story/pictures/${both}/file`)).status).toBe(302);
+    // changing something else about it does not let it out: it waits under its new id, for as long as it names them
+    t.advance(1000);
+    ok(await c.post('/api/setup/identity', { confirm: true }));
+    const renamed = ok(await c.patch(`/api/me/story/pictures/${both}`, { caption: 'At the pier' })).body.picture;
+    expect(renamed).toMatchObject({ review: 'pending', people: ['uma', 'lee'] });
+    expect(await seen(lee, 'lee')).not.toContain('At the pier');
+    expect((await lee.get(`/api/story/pictures/${renamed.id}/file`)).status).toBe(403);
+    // the name taken off, it is a picture of their own
+    const alone2 = ok(await c.patch(`/api/me/story/pictures/${renamed.id}`, { people: [] })).body.picture;
+    expect(alone2).toMatchObject({ review: 'approved', people: ['uma'] });
+    expect((await lee.get(`/api/story/pictures/${alone2.id}/file`)).status).toBe(302);
   });
 
   it('anybody else in a picture waits where no administrator has said that the link is right', async () => {
@@ -123,7 +133,7 @@ describe('what is taken back from a person', () => {
     expect(await one(t, 'SELECT review FROM fh.media WHERE id = $1', [picture])).toEqual({ review: 'pending' });
   });
 
-  it('confirmed on the person it is on already, what was turned down there is not shown', async () => {
+  it('confirmed on the person it is on already, what waits there goes on waiting', async () => {
     const { t, admin, c, sub } = await settledBea('at-once');
     const lee = await cousin(t);
     await t.db.execute("UPDATE fh.account SET link_state = 'self-confirmed' WHERE id = $1", [sub]);
@@ -131,7 +141,7 @@ describe('what is taken back from a person', () => {
     const event = ok(await c.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill' })).body.event;
     // (as an administrator left it while members' changes waited)
     await t.db.execute("UPDATE fh.event SET review = 'pending' WHERE id = $1", [event.id]);
-    await t.db.execute("UPDATE fh.contribution SET status = 'declined', decided_by = 'fixture-admin' WHERE account_id = $1", [sub]);
+    await t.db.execute("UPDATE fh.contribution SET status = 'pending', decided_by = NULL, decided_at = NULL WHERE account_id = $1", [sub]);
     ok(await admin.post(`/api/admin/users/${sub}/link`, { set: 'bea' }));
     expect(await one(t, 'SELECT person_id, review FROM fh.event WHERE id = $1', [event.id])).toEqual({ person_id: 'bea', review: 'pending' });
     expect(await seen(lee, 'bea')).not.toContain('Began at the mill');
@@ -402,4 +412,90 @@ it('nothing is taken back where nothing waits', async () => {
   const t = makeApp();
   await t.db.tx((q) => takeBack(q, 'nobody', 'bea', new Date(t.now()).toISOString()));
   expect(await count(t, "fh.person WHERE id LIKE 'waiting%'")).toBe(0);
+});
+
+describe('what an administrator has said no to', () => {
+  /** An entry and a portrait of Bea's that an administrator turned down, with a note. */
+  async function turnedDown(mode: 'approve-first' | 'at-once') {
+    const world = await settledBea(mode);
+    const { t, admin, c, sub } = world;
+    const event = ok(await c.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill', date: '1995' })).body.event.id as string;
+    const picture = ok(await c.post('/api/me/story/pictures', { uploadId: await uploadFile(t, c), profile: true, caption: 'At the shore' })).body.picture.id as string;
+    if (mode === 'approve-first') {
+      for (const item of await contributions(admin)) ok(await admin.post(`/api/admin/contributions/${item.id}/decision`, { decision: 'decline', note: 'Not so.' }));
+    } else {
+      // (as it was left while members' changes waited)
+      for (const table of ['event', 'media']) await t.db.execute(`UPDATE fh.${table} SET review = 'pending' WHERE contributed_by = $1`, [sub]);
+      await t.db.execute("UPDATE fh.contribution SET status = 'declined', note = 'Not so.', decided_by = 'fixture-admin' WHERE account_id = $1", [sub]);
+      t.app.deps.tree.invalidate();
+    }
+    return { ...world, event, picture };
+  }
+  const unseen = async (lee: Client, id: string, picture: string) => {
+    expect(await seen(lee, id)).not.toMatch(/Began at the mill|At the shore/);
+    expect((await lee.get(`/api/story/pictures/${picture}/file`)).status).toBeGreaterThanOrEqual(403);
+  };
+
+  it.each(['approve-first', 'at-once'] as const)('stays said wherever it goes with the account, and its member still has it with the note (%s)', async (mode) => {
+    const { t, admin, c, sub, relinked, notMe, event, picture } = await turnedDown(mode);
+    const lee = await cousin(t);
+    const kept = async (personId: string) => {
+      for (const [table, id] of [['event', event], ['media', picture]]) {
+        expect(await one(t, `SELECT e.review, c.status, c.note, c.decided_by IS NOT NULL AS decided, c.person_id FROM fh.${table} e JOIN fh.contribution c ON c.id = e.contribution_id WHERE e.id = $1`, [id]), table).toEqual({ review: 'pending', status: 'declined', note: 'Not so.', decided: true, person_id: personId });
+      }
+    };
+    await relinked();
+    await notMe();
+    await kept(placeOfAccount(sub));
+    expect(await story(c)).toMatchObject({ events: [{ id: event, status: 'declined' }], pictures: [{ id: picture, status: 'declined' }], contribution: { status: 'declined', note: 'Not so.' } });
+    ok(await admin.post(`/api/admin/identity/requests/${(await queue(admin))[0].id}/decision`, { decision: 'approve', existingPersonId: 'uma' }));
+    await kept('uma');
+    await unseen(lee, 'uma', picture);
+    expect((await lee.get('/api/people/uma')).body.person.photo).toBeFalsy();
+    expect(await contributions(admin)).toEqual([]);
+    // (the line that says it came along is theirs, and not among what members changed on the site)
+    const [came] = await t.db.query<{ marked: boolean | null }>("SELECT (detail ->> 'member') = 'true' AS marked FROM fh.change_log WHERE action = 'create' AND row_id = $1 ORDER BY id DESC LIMIT 1", [event]);
+    expect(came).toEqual({ marked: null });
+    ok(await c.post('/api/setup/identity', { confirm: true }));
+    expect(await story(c)).toMatchObject({ events: [{ id: event, status: 'declined' }], contribution: { status: 'declined', note: 'Not so.' } });
+
+    if (mode === 'at-once') {
+      // sent as it was, or only chosen as the portrait, it is not let through
+      for (const r of [await c.patch(`/api/me/story/events/${event}`, { text: 'Began at the mill', date: '1995' }), await c.patch(`/api/me/story/pictures/${picture}`, { profile: true }), await c.patch(`/api/me/story/pictures/${picture}`, { caption: 'At the shore' })]) expect(r).toMatchObject({ status: 409, body: { error: 'declined' } });
+      await kept('uma');
+      await unseen(lee, 'uma', picture);
+      // a corrected one is their own entry by hand, and shows; the note about what is still declined stays
+      t.advance(1000);
+      expect(ok(await c.patch(`/api/me/story/events/${event}`, { text: 'Began at the bakery' })).body.event).toMatchObject({ review: 'approved' });
+      expect(await seen(lee, 'uma')).toContain('Began at the bakery');
+      expect(await story(c)).toMatchObject({ contribution: { status: 'declined', note: 'Not so.' } });
+      ok(await c.del(`/api/me/story/pictures/${picture}`));
+      // nothing declined is left: there is nothing to say of it
+      expect((await story(c)).contribution).toBeNull();
+    } else {
+      // sent again, it is for an administrator to look at
+      expect(ok(await c.patch(`/api/me/story/events/${event}`, { text: 'Began at the mill', date: '1995' })).body.event).toMatchObject({ review: 'pending', status: 'pending' });
+      expect(await seen(lee, 'uma')).not.toContain('Began at the mill');
+    }
+  });
+
+  it('what was hidden stays hidden too', async () => {
+    const { t, admin, c, sub, relinked, notMe } = await settledBea('at-once');
+    const lee = await cousin(t);
+    const event = ok(await c.post('/api/me/story/events', { kind: 'work', text: 'Began at the mill' })).body.event.id as string;
+    const picture = ok(await c.post('/api/me/story/pictures', { uploadId: await uploadFile(t, c), profile: true, caption: 'At the shore' })).body.picture.id as string;
+    for (const [kind, id] of [['event', event], ['media', picture]]) ok(await admin.post('/api/admin/hide', { kind, id, reason: 'Asked for it' }));
+    await relinked();
+    await notMe();
+    expect(await story(c)).toMatchObject({ events: [], pictures: [] });
+    ok(await admin.post(`/api/admin/identity/requests/${(await queue(admin))[0].id}/decision`, { decision: 'approve', existingPersonId: 'uma' }));
+    for (const table of ['event', 'media']) expect(await count(t, `fh.${table} WHERE contributed_by = $1 AND hidden_at IS NOT NULL`, [sub]), table).toBe(1);
+    await unseen(lee, 'uma', picture);
+    expect((await lee.get('/api/people/uma')).body.person.photo).toBeFalsy();
+    ok(await c.post('/api/setup/identity', { confirm: true }));
+    expect(await story(c)).toMatchObject({ events: [], pictures: [] });
+    // not among what members changed on the site: nobody sees it there
+    const lines = await t.db.query<{ marked: boolean | null }>("SELECT (detail ->> 'member') = 'true' AS marked FROM fh.change_log WHERE action = 'create' AND row_id IN ($1, $2) AND id > (SELECT max(id) FROM fh.change_log WHERE action = 'hidden')", [event, picture]);
+    expect(lines).toEqual([{ marked: null }, { marked: null }]);
+  });
 });

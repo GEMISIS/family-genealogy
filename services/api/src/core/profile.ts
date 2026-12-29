@@ -362,7 +362,7 @@ export function createProfileService(deps: { db: Db; now: () => number; ends: Li
               await writeAudit(q, now(), { sub: by }, { action: 'link-removed', kind: 'account', target: sub, reason: '', detail: { moved: true } });
             }
             await answerRequests(q, sub, personId, by, at);
-            // (confirmed on the person it is on already, nothing moves: what waited or was turned down there goes on waiting)
+            // (confirmed on the person it is on already, nothing moves: what waited there goes on waiting)
             await settleOn(q, sub, personId, now(), deps.memberChanges !== 'approve-first' && was !== personId);
             if (join) await (was === personId ? confirmJoin(q, join, at) : undoJoin(q, join, by, now(), personId));
           }

@@ -12,7 +12,7 @@ type Answer = unknown[] | Json | { status: number; body: Json };
 interface App {
   st: Json & { user: Json; meta: Json };
   A: Record<string, unknown>;
-  v: { setup(n: number): void; adminIdentity(n: number): void; adminUsers(n: number): void; adminContributions(n: number): void };
+  v: { myStory(n: number): boolean; setup(n: number): void; adminIdentity(n: number): void; adminUsers(n: number): void; adminContributions(n: number): void };
 }
 
 /* what was asked of the server, and what it answers: by method and address, without the query */
@@ -168,14 +168,16 @@ async function identity(requests: Json[], selfConfirmed: Json[] = []): Promise<v
 }
 const DECIDE = '/api/admin/identity/requests/r2/decision';
 
-const SELF = { sub: 'u1', email: 'rowan@family.test', name: 'Rowan Linden', personId: 'bea', personName: 'Bea Alder', since: '2026-12-01T10:00:00Z', birthYear: 1975, parents: ['Gus Alder'], added: { homes: 3, events: 0, pictures: 1, approved: 1 }, details: { name: 'Rowan Linden', birthSurname: '', born: '1976', parents: '' }, candidates: [] };
+const SELF = { sub: 'u1', email: 'rowan@family.test', name: 'Rowan Linden', personId: 'bea', personName: 'Bea Alder', since: '2026-12-01T10:00:00Z', birthYear: 1975, parents: ['Gus Alder'], added: { homes: 3, events: 0, pictures: 1, onPage: 1, waiting: 2 }, details: { name: 'Rowan Linden', birthSurname: '', born: '1976', parents: '' }, candidates: [] };
 const LINK = '/api/admin/users/u1/link';
 
 test('who linked themselves: who they say they are, how much they added, and yes in one tap', async () => {
   await identity([], [SELF]);
   assert.match(at(), /Rowan Linden \(rowan@family\.test\) says they are Bea Alder/);
   assert.match(at(), /born 1975 · parents Gus Alder/);
-  assert.match(at(), /Has added 3 homes, 1 picture; 1 of them is approved already/);
+  assert.match(at(), /Has added 3 homes, 1 picture\. 1 on the page, 2 waiting under Contributions, 1 declined or hidden\./);
+  assert.match(at(), /What they add about themselves shows to the family straight away\. Until you say yes, they can change no other page/);
+  assert.doesNotMatch(at(), /waits for you before the family sees it/);
   assert.equal(page.el('idn-held').hidden, true);
   server['POST ' + LINK] = { ok: true, personId: 'bea', linkStatus: 'confirmed' };
   await press('Yes, that is them');
@@ -183,14 +185,44 @@ test('who linked themselves: who they say they are, how much they added, and yes
   assert.match(at(), /Rowan Linden is Bea Alder\./);
 });
 
+test('yes, that is them: it says where what they added is, by what becomes of members’ changes', async () => {
+  const says = async (added: Json, approveFirst?: true): Promise<string> => {
+    st.meta = { ...st.meta, approveFirst };
+    await identity([], [{ ...SELF, added: { homes: 2, events: 0, pictures: 0, ...added } }]);
+    server['POST ' + LINK] = { ok: true, personId: 'bea', linkStatus: 'confirmed' };
+    await press('Yes, that is them');
+    return page.text(page.el('idn-flash'));
+  };
+  assert.equal(await says({ onPage: 2, waiting: 0 }), 'Rowan Linden is Bea Alder. What they have added is on the page already, and the change log lists it under “What members changed”.');
+  assert.equal(await says({ onPage: 1, waiting: 1 }), 'Rowan Linden is Bea Alder. What is on the page of it was there already, and the change log lists it under “What members changed”. What still waits is under Contributions.');
+  assert.equal(await says({ onPage: 0, waiting: 0 }), 'Rowan Linden is Bea Alder.');
+  assert.equal(await says({ onPage: 0, waiting: 2 }, true), 'Rowan Linden is Bea Alder. What they have added is under Contributions, for you to look at.');
+  assert.match(at(), /What they add there waits for you before the family sees it/);
+  delete st.meta.approveFirst;
+});
+
+test('My story says an administrator approved something only when the server says one did', async () => {
+  const told = async (contribution: Json | null): Promise<string> => {
+    st.user = { ...st.user, settled: true, personId: 'bea', linkStatus: 'confirmed', unlinked: undefined };
+    server['GET /api/me/story'] = { personId: 'bea', events: [], pictures: [], contribution, mode: 'publish-then-review' };
+    server['GET /api/places/known'] = { countries: [], places: [] };
+    page.el('main').innerHTML = '';
+    v.myStory(1); await settle();
+    return page.text(page.el('st-top'));
+  };
+  assert.equal(await told(null), 'What you add shows to the family straight away, your pictures too. It is kept in the change log.');
+  assert.match(await told({ id: 'k1', status: 'approved', note: '' }), /An administrator has approved what you added/);
+  assert.match(await told({ id: 'k2', status: 'declined', note: 'Not so.' }), /An administrator declined something you added\..*correct it with “Change and send again”.*The administrator’s note: Not so\./s);
+});
+
 test('"Not them" asks once, says what happens, and what stays on the page', async () => {
   await identity([], [SELF]);
-  server['POST ' + LINK] = { ok: true, personId: null, linkStatus: 'none', left: { personId: 'bea', approved: 1, changes: 2 } };
+  server['POST ' + LINK] = { ok: true, personId: null, linkStatus: 'none', left: { personId: 'bea', onPage: 1, changes: 2 } };
   await press('Not them');
   assert.match(page.text(page.el('dlg')), /The family record closes to them.*They keep everything/s);
   page.el('dlg-ok').click(); await settle();
   assert.deepEqual(posts(LINK), [{ unlink: true, personId: 'bea', unconfirmed: true }]);
-  assert.match(at(), /1 entry of theirs stays that an administrator had approved: remove it there if wrong\. And 2 changes they asked for there still wait/);
+  assert.match(at(), /1 entry of theirs stays: remove it there if wrong\. And 2 changes they asked for there still wait/);
 });
 
 test('"They are someone else": added as a new person in one tap, or put on somebody in the tree', async () => {
@@ -198,7 +230,7 @@ test('"They are someone else": added as a new person in one tap, or put on someb
   await press('They are someone else');
   assert.match(at(), /Who is Rowan Linden, if not Bea Alder\?/);
   assert.throws(() => page.button('Decline'));
-  server['POST ' + LINK] = { ok: true, personId: 'rowan-linden', linkStatus: 'confirmed', left: { personId: 'bea', approved: 0, changes: 0 } };
+  server['POST ' + LINK] = { ok: true, personId: 'rowan-linden', linkStatus: 'confirmed', left: { personId: 'bea', onPage: 0, changes: 0 } };
   await press('Add as a new person');
   assert.deepEqual(posts(LINK), [{ add: { person: { name: 'Rowan Linden', sex: 'U', status: 'confirmed', born: { d: '1976' } } }, personId: 'bea' }]);
   assert.match(at(), /Rowan Linden was added to the tree.*The family record is open to them/);
@@ -293,5 +325,5 @@ test('removing an account says what stays', async () => {
   v.adminUsers(1); await settle();
   await press('Manage');
   await press('Remove the account');
-  assert.match(at(), /that an administrator approved stay on the page they are on, and those still waiting stay under Contributions/);
+  assert.match(at(), /that are on a page stay there, and those still waiting stay under Contributions/);
 });

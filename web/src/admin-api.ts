@@ -95,8 +95,8 @@ export interface SelfConfirmedLink {
   since: string | null;
   birthYear: number | null;
   parents: string[];
-  /** How much of their own they have added there; `approved`: how much of it an administrator has let in already. */
-  added: { homes: number; events: number; pictures: number; approved: number };
+  /** How much of their own they have added there; `onPage`: how much of it is on the page, `waiting`: how much waits for an administrator. The rest was declined, or is hidden. */
+  added: { homes: number; events: number; pictures: number; onPage: number; waiting: number };
   /** Should they be somebody else: the name on their account, and what they had searched with. */
   details: IdentityRequestDetails;
   /** Who else they may be, closest first. */
@@ -116,10 +116,10 @@ export interface SelfConfirmedLink {
   namesakes?: IdentityCandidate[];
 }
 
-/** What stays on the page of the person a member was not: entries of theirs that were approved, and changes to it they had asked for. */
+/** What stays on the page of the person a member was not: entries of theirs that are on it, and changes to it they had asked for. */
 export interface LeftBehind {
   personId: string;
-  approved: number;
+  onPage: number;
   changes: number;
   /** They had added that person themselves, who is out of the tree now, and the parent they had named, unless others hang on that one. */
   gone?: { parent?: { name: string; stays: boolean } };
