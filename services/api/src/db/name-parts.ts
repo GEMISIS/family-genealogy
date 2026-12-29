@@ -220,6 +220,28 @@ export interface NamePartsIn {
   birthSurname?: string | null;
 }
 
+/** Plans one `person-names` entry of the change log back: the parts and their marks as they were. False when there is nothing to put back. */
+export async function planNamesUndo(q: Queryable, plan: Plan, entry: Row, changeId: string): Promise<boolean> {
+  const rowId = String(entry.row_id);
+  const was = (typeof entry.before === 'object' && entry.before !== null ? entry.before : {}) as Row;
+  const cols = [...COLUMNS, 'birth_surname'].filter((c) => c in was);
+  const current = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [rowId]))[0];
+  if (!current || !cols.length) return false;
+  const marks = Object.fromEntries(Object.entries(marksOf(current.site_fields)).filter(([k]) => !isPartMark(k)));
+  const partsWere = typeof was.part_marks === 'object' && was.part_marks !== null ? (was.part_marks as SiteMarks) : null;
+  if (partsWere) Object.assign(marks, partsWere);
+  // the log holds first and middle names as the page read them; where no mark says they were set, the columns hold a copy of what the name says
+  const back: Row = { ...current, ...Object.fromEntries(cols.map((c) => [c, was[c] ?? null])), site_fields: marks };
+  if (partsWere) {
+    const { given_names, middle_names, birth_middle_names } = storedColumns(back);
+    Object.assign(back, { given_names, middle_names, birth_middle_names });
+  }
+  plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => back[c] ?? null), Object.keys(marks).length ? marks : null], 1);
+  const { site_fields: _marks, display_name: _name, ...shown } = current;
+  plan.log({ table: 'person-names', rowId, action: 'undo', before: shown, after: was, undoes: changeId });
+  return true;
+}
+
 const partMarks = (marks: SiteMarks): SiteMarks => Object.fromEntries(Object.entries(marks).filter(([k]) => isPartMark(k)));
 
 /**

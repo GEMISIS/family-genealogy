@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createProfileService, insertAccount } from '../src/core/profile';
+import { confirmJoin, joinOf, undoJoin } from '../src/core/joined';
+import { undoOwnDetails } from '../src/core/own-details';
 import {
   buildCookie,
   clearSessionCookies,
@@ -123,7 +125,7 @@ describe('session → user', () => {
     const user = auth.seedUser({ email: 'rel@family.test', password: 'Correct-Horse-9', givenName: 'Rel', familyName: 'Ative' });
     // an identity is nothing without its account row: every account belongs to a person in the tree
     await insertAccount(db, { id: user.sub, personId: 'lee', email: user.email, status: 'active', settled: true }, new Date(now()).toISOString());
-    const profiles = createProfileService({ db, now });
+    const profiles = createProfileService({ db, now, ends: { undoOwnDetails, joinOf, confirmJoin, undoJoin } });
     const sessions = createSessionService({ verifier: auth.verifier(), profiles });
     const tokens = auth.tokensFor('rel@family.test');
     return { sessions, profiles, tokens, user, auth, advance: (ms: number) => (clock += ms) };

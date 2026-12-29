@@ -259,8 +259,10 @@ Keep the phone. If you are the only administrator and lose it, the way back is b
    let in as that person at once. **Anyone who has the link and names a living relative without an account is in as them until you look, so give
    it only to people you would let in, with no more places and days than it needs.** You look afterwards, under **Admin** → **Identity**: yes, that
    is them; they are someone else (in the tree, or added to it); or not them, which closes the record to them. What they add waits under
-   **Contributions** until you have looked at it, and follows them if you correct who they are. Somebody who is not in the tree yet has to wait for you
-   to add them, on the same page. They fill in their name, their picture and their life meanwhile, and all of it is kept.
+   **Contributions** until you have looked at it, and follows them if you correct who they are. **Somebody who has the link and is not in the tree can add themselves to it**, as the child, partner,
+   grandchild, niece or nephew of a relative who is there, and is let in the same way. The family sees them in the tree at once, with a note that nobody has confirmed it,
+   until you look: yes, and the note goes; or no, and they are taken off the tree again. Somebody who can name no relative writes to you instead, and waits until you add
+   them, on the same page. They fill in their name, their picture and their life meanwhile, and all of it is kept.
 
 Home's tree draws everyone you enter. If you load research files one day ([deploy.md](deploy.md#if-you-keep-research-files)),
 it draws only people the research has confirmed from then on.

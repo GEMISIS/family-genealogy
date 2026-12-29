@@ -20,6 +20,9 @@ import { isDuplicate, updateRow } from '../db/types';
 import type { ConsentLink } from './tree';
 import type { LinkStatus } from './types';
 import { writeAudit } from './audit';
+import type { Join } from './join';
+import type { confirmJoin as ConfirmJoin, joinOf as JoinOf, undoJoin as UndoJoin } from './joined';
+import type { undoOwnDetails as UndoOwnDetails } from './own-details';
 import { answerRequests, refute, settleOn, takeBack } from './waiting';
 
 export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
@@ -248,12 +251,13 @@ export interface ProfileService {
   /**
    * Points the account at a person (an admin's decision), with whatever it added while it waited, or on a person it had
    * linked itself to and no administrator approved; an unlinked account becomes active. `settled`: the person was made for
-   * this member, who is not asked "Is this you?". Throws AccountError `person_taken` / `not_found` / `link_changed`.
+   * this member, who is not asked "Is this you?". A person they had added themselves is taken out of the record. Throws AccountError `person_taken` / `not_found` / `link_changed`.
    */
   relink(sub: string, personId: string, by: string, opts?: { was?: LinkSeen; settled?: boolean }): Promise<Profile>;
   /**
    * Takes the account's person away: it is unlinked, and it sees no family data. Research consent goes off. From a link its
-   * member made and an administrator takes away they keep what they added and answered, and wait (core/waiting.ts `refute`).
+   * member made and an administrator takes away they keep what they added and answered, and wait (core/waiting.ts `refute`);
+   * a person they had added themselves is taken out of the record (core/joined.ts `undoJoin`).
    */
   unlink(sub: string, by: string, opts?: { was?: LinkSeen }): Promise<Profile>;
   /** Every account, newest first (admin pages). */
@@ -268,7 +272,19 @@ export interface ProfileService {
   setConsentLink(sub: string, before: string | null, after: { personId: string; since: string } | null): Promise<void>;
 }
 
-export function createProfileService(deps: { db: Db; now: () => number }): ProfileService {
+/**
+ * What ends with a link that its member had made themselves, handed in by whoever builds the service (deps.ts): core/own-details.ts
+ * `undoOwnDetails`, and core/joined.ts `joinOf`, `confirmJoin`, `undoJoin`. They are not imported here: those modules read and
+ * write pages, and this one is read by what the database layer loads first, so importing them would be a loop.
+ */
+export interface LinkEnds {
+  undoOwnDetails: typeof UndoOwnDetails;
+  joinOf: typeof JoinOf;
+  confirmJoin: typeof ConfirmJoin;
+  undoJoin: typeof UndoJoin;
+}
+export function createProfileService(deps: { db: Db; now: () => number; ends: LinkEnds }): ProfileService {
+  const { undoOwnDetails, joinOf, confirmJoin, undoJoin } = deps.ends;
   const { db, now } = deps;
   const cache = new Map<string, { at: number; profile: Profile }>();
   const seenAt = new Map<string, number>();
@@ -286,14 +302,16 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
 
   /**
    * First in the transaction that takes a link away. Where its member has never said that it is right, or no administrator
-   * has (they said it themselves), what they had added goes with them. `selfMade`: the person of a link of the second kind.
+   * has (they said it themselves), what they had added goes with them. `selfMade`: the person of a link of the second kind;
+   * `join`: that person is one they added themselves, who goes too unless it is `to` (core/joined.ts).
    */
-  const letGo = async (q: Queryable, sub: string, at: string, seen?: LinkSeen): Promise<{ was: string | null; selfMade: string | null }> => {
+  const letGo = async (q: Queryable, sub: string, at: string, to: string | null, seen?: LinkSeen): Promise<{ was: string | null; selfMade: string | null; join: Join | null }> => {
     const row = (await q.query<{ person_id: string | null; link_state: string | null; identity_settled_at: unknown }>('SELECT person_id, link_state, identity_settled_at FROM fh.account WHERE id = $1', [sub]))[0];
     const was = row?.person_id ?? null, selfMade = row?.link_state === 'self-confirmed' ? was : null;
     if (seen && (was !== seen.personId || (seen.unconfirmed && !selfMade))) throw new AccountError('link_changed', 'That account has been decided about since the page was loaded. Reload and look again.');
-    if (was && (selfMade || row.identity_settled_at === null)) await takeBack(q, sub, was, at);
-    return { was, selfMade };
+    const join = selfMade ? await joinOf(q, sub, selfMade) : null;
+    if (was && (selfMade || row.identity_settled_at === null)) await takeBack(q, sub, was, at, join !== null && was !== to);
+    return { was, selfMade, join };
   };
 
   return {
@@ -327,17 +345,20 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
           // The member is asked "Is this you?" about the new person at their next visit, and consent to
           // research (which was about the branch of the person they were) starts switched off again. What an account
           // that was nobody's, or only its member's word, said and did in its setup was about its member, and stays.
-          const { was, selfMade } = await letGo(q, sub, at, opts?.was);
+          const { was, selfMade, join } = await letGo(q, sub, at, personId, opts?.was);
           const keeps = "(person_id IS NULL OR link_state = 'self-confirmed')";
           const linked = await q.execute(`UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = $5, setup_state = CASE WHEN ${keeps} THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND ${keeps}), research_consent_at = CASE WHEN research_consent AND NOT ${keeps} THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1`, [sub, personId, at, by, opts?.settled ? at : null]);
           if (linked) {
             if (was && was !== personId) {
               // (that an administrator took a person away from this account is what core/setup.ts `claimRule` reads)
               if (selfMade) await refute(q, sub, was, by, now(), false);
+              // (what they had said of themselves on that page goes, before the page itself may)
+              if (selfMade) await undoOwnDetails(q, sub, by, now());
               await writeAudit(q, now(), { sub: by }, { action: 'link-removed', kind: 'account', target: sub, reason: '', detail: { moved: true } });
             }
             await answerRequests(q, sub, personId, by, at);
             await settleOn(q, sub, personId, now());
+            if (join) await (was === personId ? confirmJoin(q, join, at) : undoJoin(q, join, by, now(), personId));
           }
           return linked;
         });
@@ -355,10 +376,12 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
     async unlink(sub, by, opts) {
       const at = new Date(now()).toISOString();
       const done = await db.tx(async (q) => {
-        const { selfMade } = await letGo(q, sub, at, opts?.was);
+        const { selfMade, join } = await letGo(q, sub, at, null, opts?.was);
         const refuted = selfMade !== null && by !== sub;
         const n = await q.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = CASE WHEN $4 THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND $4), research_consent_at = CASE WHEN research_consent AND NOT $4 THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by, refuted]);
         if (refuted) await refute(q, sub, selfMade, by, now(), true);
+        if (selfMade !== null) await undoOwnDetails(q, sub, by, now());
+        if (join) await undoJoin(q, join, by, now());
         return n;
       });
       cache.delete(sub);

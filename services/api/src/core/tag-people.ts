@@ -130,10 +130,10 @@ function slug(name: string): string {
 }
 
 /** A readable id that nobody has (the same form an administrator's new person gets). */
-async function newPersonId(q: Queryable, snap: Snapshot, name: string): Promise<string> {
+export async function newPersonId(q: Queryable, snap: Snapshot, name: string, taken?: string): Promise<string> {
   const base = slug(name) || 'person';
   let id = base;
-  while (snap.index.pos.has(id) || (await q.query('SELECT 1 FROM fh.person WHERE id = $1', [id])).length) id = `${base}-${randomBytes(2).toString('hex')}`;
+  while (id === taken || snap.index.pos.has(id) || (await q.query('SELECT 1 FROM fh.person WHERE id = $1', [id])).length) id = `${base}-${randomBytes(2).toString('hex')}`;
   return id;
 }
 
@@ -198,17 +198,19 @@ export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p:
   if (p.relative?.relation === 'parent') plan.statement("UPDATE fh.parent_link SET grade = $3 WHERE child_id = $1 AND parent_id = $2 AND grade = 'confirmed'", [p.relative.relativeId, id, NEW_PERSON_STATUS], 1, { keeps: true });
   // parts given as parts are kept as given (the record's writer read them from the name)
   const set = Object.fromEntries(ALL_NAME_PARTS.flatMap((k) => (p[k] ? [[k, p[k] as string]] : [])));
-  if (Object.keys(set).length || p.birthSurname) {
-    const next = nextParts({ name: p.name, birthSurname: p.birthSurname ?? null, marks: {}, set, keepMarks: true, by: opts.by ?? null, at: opts.at ?? null });
-    const columns = Object.values(PART_COLUMNS);
-    plan.statement(
-      `UPDATE fh.person SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, birth_surname = $${columns.length + 2}, site_fields = $${columns.length + 3} WHERE id = $1`,
-      [id, ...columns.map((c) => next.columns[c]), p.birthSurname ?? null, Object.keys(next.marks).length ? next.marks : null],
-      1,
-      { keeps: true },
-    );
-  }
+  if (Object.keys(set).length || p.birthSurname) planGivenParts(plan, id, { name: p.name, birthSurname: p.birthSurname, set }, opts);
   return { personId: id, attached };
+}
+/** The parts of a new person's name, and the surname they were born with, as somebody gave them. */
+export function planGivenParts(plan: Plan, id: string, p: { name: string; birthSurname?: string; set?: Record<string, string> }, opts: { by?: string | null; at?: string | null }): void {
+  const next = nextParts({ name: p.name, birthSurname: p.birthSurname ?? null, marks: {}, set: p.set ?? {}, keepMarks: true, by: opts.by ?? null, at: opts.at ?? null });
+  const columns = Object.values(PART_COLUMNS);
+  plan.statement(
+    `UPDATE fh.person SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, birth_surname = $${columns.length + 2}, site_fields = $${columns.length + 3} WHERE id = $1`,
+    [id, ...columns.map((c) => next.columns[c]), p.birthSurname ?? null, Object.keys(next.marks).length ? next.marks : null],
+    1,
+    { keeps: true },
+  );
 }
 
 /**

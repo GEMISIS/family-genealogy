@@ -8,7 +8,8 @@
  * relative, and switching it off closes it again at once.
  */
 import type { ProfilePatch } from '../core/profile';
-import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
+import { identitySettled, linkStatusOf, openBranchOf, setupShown } from '../core/profile';
+import { carryNames } from '../core/own-details';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
 import { AccessError, recordAdminRight, recordConnection, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
@@ -103,6 +104,8 @@ export async function saveAccount(
   if (Object.keys(names).length) await deps.auth.updateUser(user.sub, names);
   // one row holds it: the branch is open exactly while this account has consent switched on
   const profile = await deps.profiles.patch(user.sub, attrs);
+  // their name is their page's as well (core/own-details.ts)
+  if (Object.keys(names).length && personId !== null && identitySettled(profile)) await carryNames(deps, user.sub, personId, { givenName: profile.givenName, familyName: profile.familyName, birthSurname: profile.birthSurname });
   deps.research.invalidate();
   if (consent !== wasOn) deps.log('research_consent', { on: consent, link: linkStatusOf(profile), open: openBranchOf(profile) !== null });
 

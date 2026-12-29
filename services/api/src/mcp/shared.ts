@@ -115,12 +115,19 @@ export function asSeenBy(me: Viewer | null, id: string, stored: { rel?: string; 
   return lean({ rel, gen: typeof gen === 'number' ? gen : undefined, side: side ?? undefined });
 }
 
+/** What an assistant is told of somebody nobody has confirmed yet (core/joined.ts). */
+export const UNCONFIRMED: Record<NonNullable<LightPerson['unconfirmed']>, string> = {
+  self: 'They added themselves to the tree when they joined. No administrator has confirmed who they are, or how they are related.',
+  named: 'Named as a parent by somebody who added themselves to the tree when they joined. No administrator has confirmed it.',
+};
+
 /** A person as a line in a list: the light record's own fields, with the profile URL. */
 export function brief(ctx: ToolContext, snap: Snapshot, p: LightPerson): Record<string, unknown> {
   const out: Record<string, unknown> = { id: p.id, name: p.name, url: profileUrl(ctx.deps, p.id) };
   if (p.years) out.years = p.years;
   if (p.sex) out.sex = p.sex;
   if (p.status) out.status = p.status;
+  if (p.unconfirmed) out.unconfirmed = UNCONFIRMED[p.unconfirmed];
   const { rel, gen } = asSeenBy(viewerOf(snap, ctx.user.personId), p.id, p);
   if (rel) out.rel = rel;
   if (gen !== undefined) out.gen = gen;

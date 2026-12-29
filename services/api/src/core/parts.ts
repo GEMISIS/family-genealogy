@@ -8,7 +8,7 @@
  * the record is: raise this when the fields of a part, or the size of one, change, so that a browser
  * holding the old shape is not told 304.
  */
-export const SHAPE = 1;
+export const SHAPE = 2;
 
 /** How many entries a part holds: people, pictures, and pictures with their marks. Each keeps a part under about 1 MB of JSON. */
 export const PART_SIZES = { index: 1000, media: 1000, tags: 500 };

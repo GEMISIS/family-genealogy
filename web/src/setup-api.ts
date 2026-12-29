@@ -43,7 +43,9 @@ export interface SetupRequestDetails {
   spouse: string;
   relation: string;
   /** They had said they were somebody in the tree, and an administrator says they are not: who that was, and the administrator's note. */
-  notThem?: { name: string; note: string };
+  notThem?: { name: string; note: string;
+    /** They had added themselves to the tree, as this to that relative, and the entry was taken off it again. */
+    added?: { relation: string; relative: string } };
   /** Of a claim nobody turned down: the person they had chosen has an account by now (`taken`), or is not in the record (`gone`). */
   fell?: 'taken' | 'gone';
 }
@@ -94,6 +96,8 @@ export interface SetupIdentity {
   approvalFirst?: boolean;
   /** With `find`: no search, only the note to the administrators (one of them took the link away, or declined a request). */
   askOnly?: boolean;
+  /** With `find` and `waiting`: they may add themselves to the tree through a relative who is in it (setup-join.ts). */
+  mayJoin?: true;
   /** With `find`, for an administrator: they add themselves to the tree instead of asking the administrators. `first`:
       there is nobody in the record yet, so there is nothing to search either. */
   addSelf?: 'first' | 'missing';
@@ -135,6 +139,52 @@ export interface SetupAddSelf {
   born?: string;
   sex?: string;
   /** somebody of the same name is on record, and it is not them */
+  allowDuplicate?: true;
+}
+
+/* ---------- adding oneself through a relative (services/api/src/core/joining.ts) ---------- */
+/** What the relative is to them. */
+export type SetupRelation = 'parent' | 'spouse' | 'grandparent' | 'uncle-aunt';
+/** `POST /api/setup/relative/search`: `name` needs a first name and a surname. */
+export interface SetupRelativeSearch {
+  relation: SetupRelation;
+  name: string;
+  born?: string;
+  parentName?: string;
+}
+export interface SetupRelativeCard extends SetupPersonCard {
+  deathYear: number | null;
+  /** they have died, whether or not the year is on record */
+  died: boolean;
+}
+/** `ref` is good for `chooseRelative` alone, and once: "This is me" does not take it. */
+export interface SetupRelativeFound extends SetupRelativeCard {
+  ref: string;
+}
+export interface SetupRelativeResult {
+  /** At most three; `more`: there are others of that name. */
+  candidates: SetupRelativeFound[];
+  more: boolean;
+  attemptsLeft: number;
+}
+/** `POST /api/setup/relative/choose`: who may be the parent in between (none for a parent or a partner), and, with an uncle or aunt,
+    whose brother or sister a parent who is not listed may be. */
+export interface SetupRelativeChosen {
+  choice: string;
+  relation: SetupRelation;
+  relative: SetupRelativeCard;
+  parents: { ref: string; name: string; birthYear: number | null; deathYear: number | null; of: string }[];
+  sides: { ref: string; name: string }[];
+}
+export type SetupParentInBetween = { ref: string } | { name: string; sex?: string; living?: true; side?: string };
+/** `POST /api/setup/relative/join`: `409 namesake_exists {candidates}` while somebody of that name is in the tree. */
+export interface SetupJoin {
+  choice: string;
+  name: string;
+  born?: string;
+  birthSurname?: string;
+  sex?: string;
+  parent?: SetupParentInBetween;
   allowDuplicate?: true;
 }
 
@@ -193,6 +243,9 @@ export const setupApi = {
   search: (body: SetupSearch): Promise<SetupSearchResult> => api<SetupSearchResult>('POST', '/api/setup/identity/search', body),
   claim: (ref: string): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/claim', { ref }),
   request: (body: SetupPersonRequest): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/request', body),
+  findRelative: (body: SetupRelativeSearch): Promise<SetupRelativeResult> => api<SetupRelativeResult>('POST', '/api/setup/relative/search', body),
+  chooseRelative: (ref: string): Promise<SetupRelativeChosen> => api<SetupRelativeChosen>('POST', '/api/setup/relative/choose', { ref }),
+  join: (body: SetupJoin): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/relative/join', body),
   addSelf: (body: SetupAddSelf): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/add', body),
   /** Moves past one of the later steps. */
   step: (step: SetupLaterStep, action: 'done' | 'skip'): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/step', { step, action }),

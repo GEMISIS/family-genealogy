@@ -103,6 +103,9 @@ test('confirmedAncestors: proven links to confirmed parents only; the line stops
     mgf: { parents: [], sex: 'M', status: 'confirmed' }, mgm: { parents: [], sex: 'F', status: 'confirmed' },
   };
   assert.deepEqual(confirmedAncestors('me', (id) => people[id]), [{ id: 'dad', ahn: 2 }, { id: 'gf', ahn: 4 }]);
+  /* somebody who added themselves named her: she is drawn while she waits for an administrator, in any record; a lead is not */
+  const named: Record<string, LinePerson> = { ...people, mum: { ...people.mum, unconfirmed: 'named' }, ggf: { ...people.ggf, unconfirmed: 'named' } };
+  assert.deepEqual(confirmedAncestors('me', (id) => named[id]).map((a) => a.id), ['dad', 'mum', 'gf', 'mgf', 'mgm']);
   /* the mother's number is 2n + 1 whatever order the parents are listed in; someone met twice keeps the smaller number */
   const twice: Record<string, LinePerson> = {
     me: { parents: ['b', 'a'] }, a: { parents: ['x'], sex: 'M', status: 'confirmed' }, b: { parents: ['x'], sex: 'F', status: 'confirmed' }, x: { parents: [], sex: 'F', status: 'confirmed' },

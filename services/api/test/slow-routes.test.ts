@@ -62,6 +62,9 @@ const BODIES: Record<string, unknown[]> = {
   'POST /api/setup/identity': each({}, ['confirm']),
   'POST /api/setup/identity/search': each({ name: 'Lee Alder', born: '1990' }, ['name', 'birthSurname', 'born', 'parentName']),
   'POST /api/setup/identity/claim': each({}, ['ref']),
+  'POST /api/setup/relative/search': each({ relation: 'parent', name: 'Lee Alder' }, ['relation', 'name', 'born', 'parentName']),
+  'POST /api/setup/relative/choose': each({}, ['ref']),
+  'POST /api/setup/relative/join': each({ choice: 'swept', name: 'Rowan Linden', parent: { name: 'Ned Voss' } }, ['choice', 'name', 'born', 'birthSurname', 'sex']),
   'POST /api/setup/identity/request': each({ name: 'Lee Alder', relation: 'A cousin' }, ['name', 'birthSurname', 'born', 'parents', 'spouse', 'relation']),
   'POST /api/setup/step': each({ step: 'details', action: 'done' }, ['step', 'action']),
   'POST /api/setup/research': each({}, ['consent']),
@@ -147,7 +150,7 @@ describe('what a member sends to the site', () => {
     const visitor = new Client(t.app);
     for (const [route, bodies] of Object.entries(BODIES)) {
       const [method, path] = route.split(' ') as [string, string];
-      const who = path.startsWith('/api/auth/') ? visitor : path.startsWith('/api/setup/identity') ? stranger : lee;
+      const who = path.startsWith('/api/auth/') ? visitor : /^\/api\/setup\/(identity|relative)/.test(path) ? stranger : lee;
       // as much as fits a body with the rest of it, and as much as the longer and the shorter fields may hold
       const whole = Math.floor((LONG.includes(route) ? MAX_LONG_BODY_BYTES : MAX_BODY_BYTES) * 0.9);
       for (const max of [whole, 5900, 590, 118]) {

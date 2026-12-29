@@ -284,7 +284,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
   const a = accounts ? accounts.get(n.accountId) : undefined, name = '<b>' + esc(a ? a.name || a.email : 'An account that has since been removed') + '</b>';
   const person = n.personId ? '<a href="#p-' + esc(n.personId) + '">' + esc(personName(n.personId, a && a.personId === n.personId ? a.personName : null)) + '</a>' : '';
   if (n.type === 'identity-declined') return name + ' answered “No, that is not me” when asked whether they are ' + (person || 'the person their account was made for') + '. The account was unlinked: it sees no family data until you link it to the right person.';
-  if (n.type === 'identity-self-confirmed') return name + ' says they are ' + (person || 'someone in the tree') + ', and is in as them. Say on the Identity page whether that is right.';
+  if (n.type === 'identity-self-confirmed') return name + ' says they are ' + (person || 'someone in the tree') + (n.added ? ', whom they added to the tree themselves' : '') + ', and is in as them. Say on the Identity page whether that is right.';
   if (n.type === 'identity-request') return name + ' could not find themselves in the tree and asked to be added.';
   if (n.type === 'identity-claim') return name + ' says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
   if (n.type === 'contribution') return name + ' added to their own story' + (person ? ' (' + person + ')' : '') + '. It is in the contributions for you to look at.';

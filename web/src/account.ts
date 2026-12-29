@@ -567,7 +567,7 @@ v.account = (n, tab) => {
     if (!f.familyName) errs.push({ id: 'me-family', msg: 'Enter your family name.' });
     if (u.showErrors(form, errs)) return;
     const btn = u.el('me-go'); u.busy(btn, true, 'Saving…');
-    store.updateMe(f).then((user) => { u.busy(btn, false); if (user) st.user = user; A.drawHeader(); u.okMsg(form, 'Saved.'); }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
+    store.updateMe(f).then((user) => { u.busy(btn, false); if (user) st.user = user; /* (their page in the tree has the name by now) */ store.invalidate(); A.reloadIndex(); A.drawHeader(); u.okMsg(form, 'Saved.'); }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   drawConsent();
   drawOpen();

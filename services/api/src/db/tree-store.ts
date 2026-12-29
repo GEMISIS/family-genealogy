@@ -19,6 +19,7 @@ import { HISTORICAL_EVENT_COLUMNS, PLACE_TO_VISIT_COLUMNS, SERVICE_RECORD_COLUMN
 import type { EventRow, LinkRow, MediaPersonRow, MediaRow, PartnershipRow, PeopleRows, PersonNameRow, PersonRow, SourceFileRow, SourceRow, StoryRow } from './records';
 import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, livedPlaces, mediaFileOf, mediaOf, partnershipIdOf, sourceOf, storyOf, yearIn } from './records';
 import { storedMarkdown } from './story-writer';
+import { UNCONFIRMED_KIND, unconfirmedIn } from '../core/join';
 import { storyMdRefs } from '../core/story-md';
 import { selectIn } from './sync';
 import { servedNarrative } from './narrative';
@@ -144,6 +145,21 @@ function addUnions(people: Person[], partnerships: readonly PartnershipRow[]): v
       }
       return union;
     });
+  }
+}
+
+/** Who added themselves, and the parents they named, with their partnership (core/joined.ts): marked until an administrator has confirmed them, or graded them otherwise. */
+function markUnconfirmed(people: Person[], pages: readonly { id: string; body: unknown }[]): void {
+  if (!pages.length) return;
+  const byId = new Map(people.map((p) => [p.id, p]));
+  for (const { id, body } of pages) {
+    const said = unconfirmedIn(body), p = byId.get(id);
+    if (!said || p?.status !== 'probable') continue;
+    p.unconfirmed = said.how;
+    for (const u of said.partnership ? (p.unions ?? []) : []) {
+      if (partnershipIdOf(id, u.id) !== said.partnership) continue;
+      for (const side of [u, byId.get(u.id)?.unions?.find((x) => x.id === id)]) if (side) side.unconfirmed = true;
+    }
   }
 }
 
@@ -312,6 +328,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     peopleOut.forEach((p, i) => addNameParts(p, people[i]));
     addDerivedBirthSurnames(peopleOut, people, links);
     addUnions(peopleOut, partnerships as PartnershipRow[]);
+    markUnconfirmed(peopleOut, await q.query<{ id: string; body: unknown }>('SELECT id, body FROM fh.document WHERE kind = $1', [UNCONFIRMED_KIND]));
     // every name a person goes by is searched: those recorded beside the record's own "also known as" too
     const namesOf = new Map<string, string[]>();
     for (const n of names) {
