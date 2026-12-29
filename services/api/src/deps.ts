@@ -23,6 +23,8 @@ import { waitingPicturesOf } from './core/story-pictures';
 import { forgetRegistration } from './core/pending-registration';
 import type { ProfileService } from './core/profile';
 import { createProfileService, identitySettled, insertAccount, linkStatusOf } from './core/profile';
+import { undoOwnDetails } from './core/own-details';
+import { confirmJoin, joinOf, undoJoin } from './core/joined';
 import type { ResearchService } from './core/research';
 import { createResearchService } from './core/research';
 import type { SessionService } from './core/session';
@@ -211,7 +213,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   const copies = createSourceCopyService({ db, archive: base.archive, web: base.web, startRun: base.startCopies, now, log });
 
   const docs = createDocStore(db, now);
-  const profiles = createProfileService({ db, now });
+  const profiles = createProfileService({ db, now, ends: { undoOwnDetails, joinOf, confirmJoin, undoJoin } });
   const tree = createTreeService({ db, now, log, revalidateMs: base.treeRevalidateMs, partSizes: base.treePartSizes });
   /**
    * The account row of an identity that has just completed a sign-in and has none: a user an

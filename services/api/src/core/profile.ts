@@ -21,8 +21,8 @@ import type { ConsentLink } from './tree';
 import type { LinkStatus } from './types';
 import { writeAudit } from './audit';
 import type { Join } from './join';
-import { confirmJoin, joinOf, undoJoin } from './joined';
-import { undoOwnDetails } from './own-details';
+import type { confirmJoin as ConfirmJoin, joinOf as JoinOf, undoJoin as UndoJoin } from './joined';
+import type { undoOwnDetails as UndoOwnDetails } from './own-details';
 import { answerRequests, refute, settleOn, takeBack } from './waiting';
 
 export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
@@ -272,7 +272,19 @@ export interface ProfileService {
   setConsentLink(sub: string, before: string | null, after: { personId: string; since: string } | null): Promise<void>;
 }
 
-export function createProfileService(deps: { db: Db; now: () => number }): ProfileService {
+/**
+ * What ends with a link that its member had made themselves, handed in by whoever builds the service (deps.ts): core/own-details.ts
+ * `undoOwnDetails`, and core/joined.ts `joinOf`, `confirmJoin`, `undoJoin`. They are not imported here: those modules read and
+ * write pages, and this one is read by what the database layer loads first, so importing them would be a loop.
+ */
+export interface LinkEnds {
+  undoOwnDetails: typeof UndoOwnDetails;
+  joinOf: typeof JoinOf;
+  confirmJoin: typeof ConfirmJoin;
+  undoJoin: typeof UndoJoin;
+}
+export function createProfileService(deps: { db: Db; now: () => number; ends: LinkEnds }): ProfileService {
+  const { undoOwnDetails, joinOf, confirmJoin, undoJoin } = deps.ends;
   const { db, now } = deps;
   const cache = new Map<string, { at: number; profile: Profile }>();
   const seenAt = new Map<string, number>();
