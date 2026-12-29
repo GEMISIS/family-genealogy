@@ -84,7 +84,7 @@ import type { KV } from '../ports';
 import type { AdminService } from './admin';
 import { writeAudit } from './audit';
 import type { Profile, ProfileService, SetupState } from './profile';
-import { SETUP_STATES, identitySettled, iso, researchOwed } from './profile';
+import { SETUP_STATES, identitySettled, isTaken, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
 import { plantRoot } from './roots';
 import { otherNames } from './snapshot';
@@ -447,10 +447,16 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
   }
 
   const requestId = (): string => `${now().toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
-  /** A request that waits, and the place where its member keeps what they add meanwhile. */
+  /** A request that waits, and the place where its member keeps what they add meanwhile. Of an account that was linked a moment ago nothing is asked: the request is not left behind. */
   async function sendRequest(q: Queryable, r: { id: string; sub: string; details: Record<string, unknown>; personId?: string }): Promise<void> {
     await q.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $5, $5)", [r.id, r.sub, r.details, r.personId ?? null, nowIso()]);
-    await holdPlace(q, r.sub, nowIso());
+    if (!(await holdPlace(q, r.sub, nowIso()))) return refuse(409, 'already_linked', 'The account has just been linked to someone in the tree. Open this page again.');
+  }
+  /** Why linking an account broke a unique rule: the person is somebody else's, or it is not that, and then it is said to be something else. */
+  async function clash(personId: string, sub: string, taken: string): Promise<never> {
+    if (await isTaken(db, personId, sub)) return refuse(409, 'person_taken', taken);
+    deps.log?.('identity_link_conflict');
+    return refuse(409, 'conflict', 'What this account has added could not be put on that person just now, so nothing was changed. That person has no other account. Try again in a moment.');
   }
 
   /**
@@ -558,7 +564,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     await oneRequest(user.sub, () => db.tx((q) => sendRequest(q, { id, sub: user.sub, details, personId })));
     await writeAudit(db, now(), user, { action: 'identity-claimed', kind: 'account', target: user.sub, reason: '', detail: { person: personId } });
     await notify({ type: 'identity-claim', accountId: user.sub, personId, refId: id });
-    deps.log?.('identity_claim_held', { sub: user.sub, personId });
+    deps.log?.('identity_claim_held', { sub: user.sub });
     return done(user);
   }
 
@@ -626,6 +632,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     try {
       await db.tx(async (q) => {
         if (!(await q.execute("UPDATE fh.identity_request SET status = 'approved', note = $2, person_id = $3, decided_at = $4, decided_by = $5, updated_at = $4 WHERE id = $1 AND status = 'pending'", [id, note, personId, at, admin.sub]))) return refuse(409, 'already_decided', 'That request has already been decided.');
+        // (it had one request at a time; should there be another, this answers that too)
+        await answerRequests(q, sub, personId, admin.sub, at);
         const brought = await settleOn(q, sub, personId, now());
         // An administrator linked the account to somebody its member has not been shown: they are asked "Is this you?" once,
         // at their next request. Not of the very person they chose themselves, nor of one made of what they wrote.
@@ -645,7 +653,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs: now() });
       });
       if (made) tree.invalidate();
-      if (isDuplicate(e)) return refuse(409, 'person_taken', 'That person already has an account. One account per person.');
+      if (isDuplicate(e)) return clash(personId, sub, 'That person already has an account. One account per person.');
       throw e;
     }
     deps.forgetUser(sub);
@@ -676,6 +684,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       } else {
         // "No, that is not me": the link goes, and the administrators hear of it
         await profiles.unlink(user.sub, user.sub);
+        tree.invalidate();
         if (identitySettled(profile)) await deps.declined?.(user.sub);
         await writeAudit(db, now(), user, { action: 'identity-declined', kind: 'account', target: user.sub, reason: '' });
         await notify({ type: 'identity-declined', accountId: user.sub, personId });
@@ -766,12 +775,12 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         if (user.isAdmin) tree.invalidate();
       } catch (e) {
         // the same person claimed by two accounts at once: the unique rule lets one through
-        if (isDuplicate(e)) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
+        if (isDuplicate(e)) return clash(personId, user.sub, 'That person is already linked to an account. Ask an administrator.');
         throw e;
       }
       await arrived(user.sub);
       await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId });
-      deps.log?.('identity_self_confirmed', { sub: user.sub, personId });
+      deps.log?.('identity_self_confirmed', { sub: user.sub });
       return done(user);
     },
 
@@ -843,7 +852,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         });
         tree.invalidate();
         await arrived(user.sub);
-        deps.log?.('identity_added_self', { sub: user.sub, personId: person.id });
+        deps.log?.('identity_added_self', { sub: user.sub });
       } finally {
         await kv.delete(busy.pk, busy.sk);
       }

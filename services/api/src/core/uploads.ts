@@ -208,9 +208,9 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
     throw new SuggestionError(429, 'too_many_uploads', `You have attached ${perDay} files today, which is the daily limit. Try again tomorrow.`);
   };
 
-  /** Somebody who waits for an administrator to say who they are sends pictures of themselves, and fewer of them. */
+  /** Somebody who waits for an administrator to say who they are sends photographs of themselves (no scans: no TIFF), and fewer of them. */
   const spendWaiting = async (user: SessionUser, type: string, size: number): Promise<void> => {
-    if (!ATTACHMENT_IMAGE_TYPES.has(type)) bad('Only JPEG and PNG pictures can be added.');
+    if (type !== 'image/jpeg' && type !== 'image/png') bad('Only JPEG and PNG pictures can be added.');
     const { uploadsPerDay, megabytesPerDay } = WAITING_LIMITS;
     if ((await allowToday(kv, user.sub, 'waiting-upload', uploadsPerDay, now())) && (await allowToday(kv, user.sub, 'waiting-upload-5mb', megabytesPerDay / 5, now(), Math.ceil(size / (5 * 1024 * 1024))))) return;
     throw new SuggestionError(429, 'too_many_uploads', 'That is enough pictures for today. You can add more tomorrow, or once an administrator has confirmed who you are.');

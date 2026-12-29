@@ -828,6 +828,7 @@ function mergeHtml(ctx: Ctx): string {
 const MOVED_WORD: Record<string, readonly [string, string]> = {
   parentLinks: ['parent link', 'parent links'], citations: ['citation', 'citations'], partnerships: ['partnership', 'partnerships'], events: ['life entry', 'life entries'], pictures: ['picture', 'pictures'], chapters: ['chapter mention', 'chapter mentions'],
   service: ['service record', 'service records'], placesToVisit: ['place to visit', 'places to visit'], journeys: ['journey', 'journeys'], invites: ['invite', 'invites'], accounts: ['account', 'accounts'], suggestions: ['suggestion', 'suggestions'],
+  contributions: ['contribution by a member', 'contributions by members'],
 };
 function movedWords(moved: Record<string, number>): string[] {
   return Object.keys(moved).filter((k) => moved[k]).map((k) => { const w = MOVED_WORD[k]; return w ? plural(moved[k], w[0], w[1]) : moved[k] + ' ' + esc(k.replace(/([A-Z])/g, ' $1').toLowerCase()); });

@@ -902,6 +902,8 @@ button.cite { background: none; cursor: pointer; }
 /* identity */
 .idn-h { margin-top: 28px; }
 .idn-way { margin-top: 14px; max-width: 760px; }
+.idn-new { margin-top: 16px; }
+.idn-new > p { margin: 0 0 8px; }
 @media (max-width: 560px) { .idn-ways { display: flex; border-radius: 12px; } .idn-ways button { flex: 1 1 100%; text-align: left; padding: 11px 13px; } }
 /* hidden, and the change log */
 .hid-tbl, .log-diff { table-layout: fixed; }

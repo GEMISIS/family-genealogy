@@ -572,7 +572,7 @@ describe('only administrators invite', () => {
     const invite = created.body.invite;
     expect(invite).toMatchObject({ personId: 'lee', personName: 'Lee Alder', label: 'By post', status: 'unused', createdBy: adminSub, usedBy: null, usedAt: null, expiresAt: Math.floor(t.now() / 1000) + 14 * 86400 });
     expect(invite.code).toMatch(/^[A-HJKMNP-Z2-9]{12}$/);
-    expect(t.log.find((l) => l.event === 'invite_created' && l.fields?.personId === 'lee')?.fields).toEqual({ invite: invite.id, personId: 'lee', by: adminSub });
+    expect(t.log.find((l) => l.event === 'invite_created' && l.fields?.invite === invite.id)?.fields).toEqual({ invite: invite.id, by: adminSub });
     expect(JSON.stringify(t.log)).not.toContain(invite.code);
 
     // the list never shows a code again

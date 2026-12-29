@@ -783,7 +783,9 @@ function eventWhen(e: ContributionEvent): string {
   return e.endYear && e.endYear !== e.year ? (from ? from + ' – ' : 'until ') + e.endYear : from;
 }
 function contribCard(c: Contribution, seq: number): HTMLElement {
-  const el = document.createElement('article'), cid = safeId(c.id), name = c.by.name || c.by.email || 'A member', waiting = c.status === 'pending';
+  const el = document.createElement('article'), cid = safeId(c.id), name = c.by.name || c.by.email || 'A member', gone = c.by.gone === true, waiting = c.status === 'pending';
+  /* who goes on seeing what is declined, and what they can do with it: nobody, where the account is gone */
+  const seenBy = gone ? 'Only administrators' : 'Only ' + name + ' and administrators';
   el.className = 'card sg st-' + CONTRIB_CLS[c.status];
   /* one entry or picture, with what can be done to it alone: decided on its own while the contribution waits;
      hidden, shown again or removed at any time */
@@ -806,13 +808,13 @@ function contribCard(c: Contribution, seq: number): HTMLElement {
   }).join('');
   const total = c.events.length + c.pictures.length, counts = plural(c.events.length, 'entry', 'entries') + ', ' + plural(c.pictures.length, 'picture');
   const head = '<header class="card-h"><span class="status ' + CONTRIB_CLS[c.status] + '">' + CONTRIB_WORD[c.status] + '</span><h2>' + esc(name) + ': their own story</h2>' +
-    '<p class="note">About <a href="#p-' + esc(c.personId) + '">' + esc(personName(c.personId, c.personName)) + '</a> · from ' + who(c) + (c.created ? ' · sent ' + esc(u.date(c.created)) : '') + ' · ' + counts + '</p></header>';
+    '<p class="note">About <a href="#p-' + esc(c.personId) + '">' + esc(personName(c.personId, c.personName)) + '</a> · from ' + who(c) + (gone ? ' <span class="note">(their account has been removed)</span>' : '') + (c.created ? ' · sent ' + esc(u.date(c.created)) : '') + ' · ' + counts + '</p></header>';
   const body = (events ? '<h3 class="fam-label">Life entries</h3><ul class="ct-items">' + events + '</ul>' : '') + (pictures ? '<h3 class="fam-label">Pictures</h3><ul class="ct-items">' + pictures + '</ul>' : '') +
     (!events && !pictures ? '<p class="note">Nothing is left in this contribution: its entries were taken back or removed.</p>' : '');
   /* approved: part of the record, for everyone. declined: back with its author and the administrators only. */
   const decided = (decision: 'approve' | 'decline', r: { events: number; pictures: number; remaining: number }, what: string, note: string): string => {
     const n = plural(r.events, 'entry', 'entries') + ' and ' + plural(r.pictures, 'picture');
-    return (decision === 'approve' ? 'Approved: ' + (what || n + ' from ' + name) + (r.events + r.pictures === 1 ? ' is' : ' are') + ' now part of the record.' : 'Declined: ' + (what || 'the contribution from ' + name) + '. Only ' + name + ' and administrators see ' + (r.events + r.pictures === 1 ? 'it' : 'them') + '.') +
+    return (decision === 'approve' ? 'Approved: ' + (what || n + ' from ' + name) + (r.events + r.pictures === 1 ? ' is' : ' are') + ' now part of the record.' : 'Declined: ' + (what || 'the contribution from ' + name) + '. ' + seenBy + ' see ' + (r.events + r.pictures === 1 ? 'it' : 'them') + '.') +
       (r.remaining ? ' ' + plural(r.remaining, 'entry', 'entries') + ' of this contribution ' + (r.remaining === 1 ? 'is' : 'are') + ' still waiting.' : '') + (note ? ' Your note was kept with the decision.' : '');
   };
   /* everything on this card, or the one entry or picture named: what is decided is what is shown here, never
@@ -830,14 +832,14 @@ function contribCard(c: Contribution, seq: number): HTMLElement {
     el.innerHTML = head + body + (c.note ? '<p class="admin-note"><b>Decision note:</b> ' + esc(c.note) + '</p>' : '') + (c.decidedAt ? '<p class="note">Decided ' + esc(u.date(c.decidedAt)) + '</p>' : '');
   } else {
     el.innerHTML = head + body + '<form class="form decide" id="ct-d-' + cid + '" novalidate>' + u.formTop() +
-      field({ id: 'ct-note-' + cid, label: 'Note to ' + name, optional: true, textarea: true, rows: 2, hint: 'They see it with their own story. It goes with the next decision you make here, on everything or on one entry.', attrs: ' maxlength="1000"' }) +
-      '<p class="hint">Approving makes an entry or a picture part of the record, for everyone who is signed in. Declining leaves it visible to ' + esc(name) + ' and to administrators only, and ' + esc(name) + ' can change it and send it again; nothing is deleted.</p>' +
+      field({ id: 'ct-note-' + cid, label: gone ? 'Note' : 'Note to ' + name, optional: true, textarea: true, rows: 2, hint: (gone ? 'Kept with the decision: nobody is told.' : 'They see it with their own story.') + ' It goes with the next decision you make here, on everything or on one entry.', attrs: ' maxlength="1000"' }) +
+      '<p class="hint">Approving makes an entry or a picture part of the record, for everyone who is signed in. ' + (gone ? 'Declining leaves it visible to administrators only, listed under “Declined”; nothing is deleted unless you remove it for good.' : 'Declining leaves it visible to ' + esc(name) + ' and to administrators only, and ' + esc(name) + ' can change it and send it again; nothing is deleted.') + '</p>' +
       '<div class="actions"><button type="submit" class="btn">' + (total === 1 ? 'Approve it' : 'Approve everything (' + total + ')') + '</button><button type="button" class="btn quiet" id="ct-no-' + cid + '">' + (total === 1 ? 'Decline it' : 'Decline everything') + '</button></div></form>';
     const form = part(el, 'form.decide', HTMLFormElement), noBtn = part(el, '#ct-no-' + cid, HTMLButtonElement);
     const atForm = (msg: string): void => { u.showErrors(form, [{ id: '', msg }]); };
     form.addEventListener('submit', (e) => { e.preventDefault(); u.clearErrors(form); decide('approve', part(form, 'button[type=submit]', HTMLButtonElement), atForm); });
     noBtn.addEventListener('click', () => {
-      u.ask({ title: 'Decline this contribution?', body: '<p>The ' + esc(counts) + ' from ' + esc(name) + ' stay out of the record: only ' + esc(name) + ' and administrators see them. Nothing is deleted' + (val('ct-note-' + cid) ? ', and your note goes with the decision' : '; you can add a note first so they know why') + '.</p>', ok: 'Decline the contribution', cancel: 'Go back', danger: true })
+      u.ask({ title: 'Decline this contribution?', body: '<p>The ' + esc(counts) + ' from ' + esc(name) + ' stay out of the record: ' + esc(seenBy.replace(/^O/, 'o')) + ' see them. Nothing is deleted' + (val('ct-note-' + cid) ? ', and your note goes with the decision' : gone ? '' : '; you can add a note first so they know why') + '.</p>', ok: 'Decline the contribution', cancel: 'Go back', danger: true })
         .then((yes) => { if (yes) { u.clearErrors(form); decide('decline', noBtn, atForm); } });
     });
   }
@@ -851,7 +853,7 @@ function contribCard(c: Contribution, seq: number): HTMLElement {
       const oneKind: 'event' | 'media' = d.kind === 'media' ? 'media' : 'event', one = { kind: oneKind, id, label };
       if (d.act === 'approve') decide('approve', b, refused, one);
       else if (d.act === 'decline') {
-        u.ask({ title: 'Decline this ' + thing + '?', body: '<p>“' + esc(label) + '” stays out of the record: only ' + esc(name) + ' and administrators see it, and ' + esc(name) + ' can change it and send it again. The rest of the contribution goes on waiting' + (val('ct-note-' + cid) ? ', and your note goes with this decision' : '') + '.</p>', ok: 'Decline the ' + thing, cancel: 'Go back', danger: true })
+        u.ask({ title: 'Decline this ' + thing + '?', body: '<p>“' + esc(label) + '” stays out of the record: ' + esc(seenBy.replace(/^O/, 'o')) + ' see it' + (gone ? '' : ', and ' + esc(name) + ' can change it and send it again') + '. The rest of the contribution goes on waiting' + (val('ct-note-' + cid) ? ', and your note goes with this decision' : '') + '.</p>', ok: 'Decline the ' + thing, cancel: 'Go back', danger: true })
           .then((yes) => { if (yes) decide('decline', b, refused, one); });
       } else if (d.act === 'unhide') {
         u.ask({ title: 'Show this ' + thing + ' again?', body: '<p>“' + esc(label) + '” goes back to being seen by everyone who could see it before it was hidden.</p>', ok: 'Unhide the ' + thing }).then((yes) => {

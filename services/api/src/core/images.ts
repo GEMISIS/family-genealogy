@@ -25,6 +25,7 @@ import { ImageError } from '../ports';
 import { MEDIA_KEY_RE } from './media-name';
 import { pictureSize, shareCard } from './share-card';
 import { squareIn } from './square';
+import { fileTypeOf } from './web-files';
 
 export { squareIn };
 
@@ -100,6 +101,8 @@ export async function runImageJob(store: BlobStore, job: ImageJob): Promise<Imag
   const original = await store.getBytes(job.sourceKey);
   let done: Processed;
   try {
+    // (by its first bytes, before any decoder has seen it)
+    if (job.photosOnly && !['image/jpeg', 'image/png'].includes(fileTypeOf(original) ?? '')) throw new ImageError('not_an_image');
     done = await processImage(original, job.crop);
   } catch (e) {
     // what could not be read as a picture does not stay

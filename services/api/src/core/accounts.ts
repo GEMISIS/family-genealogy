@@ -202,7 +202,7 @@ export async function invitePerson(deps: AppDeps, admin: By, input: InviteeInput
   if (how.via && !(await allowToday(deps.kv, admin.sub, 'assistant-invites', ASSISTANT_INVITES_PER_DAY, deps.now()))) refuse(429, 'too_many_invites', `At most ${ASSISTANT_INVITES_PER_DAY} invites a day can be made through assistants. More can be made on the site, on the Invites page.`);
   const invite = await creating(() => createInvite(deps.db, { personId: person.id, label: input.label, expiresDays: days }, admin.sub, deps.now()));
   await audit(deps, admin, how, { action: 'invite-created', target: invite.id, reason: '', detail: { days } });
-  log(deps, how, 'invite_created', { invite: invite.id, personId: person.id, by: admin.sub });
+  log(deps, how, 'invite_created', { invite: invite.id, by: admin.sub });
   // It is this administrator's invite and stays good when the assistant's right is taken away again (revoking it
   // is the way to end it), so they hear of each one and see in the list which ones an assistant made.
   if (how.via) await deps.notices.toAccount(admin.sub, { kind: 'assistant-invite' });
@@ -382,6 +382,8 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
   if (!('unlink' in change)) await refuseUnverified(deps, sub, how);
   const changed = () => {
     deps.research.invalidate();
+    // (what they had added there may have left the person's page with them)
+    deps.tree.invalidate();
     deps.forgetUser(sub);
   };
   try {
@@ -394,7 +396,7 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
       changed();
       // (on the site the account row itself keeps who linked it and when; what an assistant does is always in the audit trail)
       if (how.via) await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '', detail: { set: true } });
-      log(deps, how, 'link_set', { target: sub, personId: person.id, by: admin.sub });
+      log(deps, how, 'link_set', { target: sub, by: admin.sub });
       return { personId: person.id, linkStatus: linkStatusOf(saved) };
     }
     if (change.personId !== undefined && change.personId !== (current.personId ?? null)) refuse(409, 'link_changed', 'That account has been linked to someone else since the page was loaded. Reload and check again.');

@@ -40,7 +40,8 @@ import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
 import type { NoticeService } from './notices';
 import type { RemovalContext } from './removed';
-import { blankedFiles, forgetJourney, forgetPicture, removeEvent, removeField, removePerson, scrubLog } from './removed';
+import { scrubLog } from './kept-log';
+import { blankedFiles, forgetJourney, forgetPicture, removeEvent, removeField, removePerson } from './removed';
 import type { TreeService } from './snapshot';
 import { patchContext } from './suggestions';
 import type { TokenService } from './tokens';
@@ -153,6 +154,8 @@ export interface AdminDeps {
   endSessions(sub: string): Promise<void>;
   /** An account is gone: a browser that began a registration at its address has nothing to finish. */
   registrationGone?(email: string): Promise<void>;
+  /** A request or a contribution is there no more: the notice that announced it goes (core/setup.ts `resolved`). */
+  settled?(refId: string): Promise<void>;
   uploads: UploadService;
   /** Removes a file sent with a suggestion for good, as its own route does (core/suggestions.ts). */
   removeAttachment: (admin: SessionUser, uploadId: string, body: unknown) => Promise<{ versions: number }>;
@@ -472,8 +475,10 @@ export function createAdminService(deps: AdminDeps): AdminService {
           super('dry run');
         }
       }
+      let joined: string[] = [];
       const run = () =>
         db.tx(async (q) => {
+          joined = [];
           const { people } = await loadPeopleFull(q, [fromId, into]);
           const from = people.get(fromId);
           const target = people.get(into);
@@ -519,6 +524,20 @@ export function createAdminService(deps: AdminDeps): AdminService {
           }
           // --- everything that simply points at the person
           await run('events', 'UPDATE fh.event SET person_id = $2, position = position + 1000 WHERE person_id = $1');
+          // what members sent about themselves, with how it was decided. What waits joins what waits there of the same account: an administrator decides it once
+          const sent = await q.query<Row>('SELECT id, account_id, status FROM fh.contribution WHERE person_id = $1 ORDER BY created_at, id', [fromId]);
+          for (const c of sent) {
+            const waits = c.status === 'pending' ? (await q.query<Row>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status = 'pending' ORDER BY created_at LIMIT 1", [c.account_id, into]))[0] : undefined;
+            if (!waits) {
+              await q.execute('UPDATE fh.contribution SET person_id = $2, updated_at = $3 WHERE id = $1', [c.id, into, at]);
+              continue;
+            }
+            for (const table of ['event', 'media']) await q.execute(`UPDATE fh.${table} SET contribution_id = $2, updated_at = $3 WHERE contribution_id = $1`, [c.id, waits.id, at]);
+            await q.execute('UPDATE fh.contribution SET updated_at = $2 WHERE id = $1', [waits.id, at]);
+            await q.execute('DELETE FROM fh.contribution WHERE id = $1', [c.id]);
+            joined.push(String(c.id));
+          }
+          if (sent.length) n.contributions = sent.length;
           await q.execute('DELETE FROM fh.citation WHERE person_id = $1 AND source_id IN (SELECT source_id FROM fh.citation WHERE person_id = $2)', [fromId, into]);
           await run('citations', 'UPDATE fh.citation SET person_id = $2, position = position + 1000 WHERE person_id = $1');
           await q.execute('DELETE FROM fh.media_person WHERE person_id = $1 AND media_id IN (SELECT media_id FROM fh.media_person WHERE person_id = $2)', [fromId, into]);
@@ -588,6 +607,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         }
       }
       const moved = await write(run);
+      for (const id of joined) await deps.settled?.(id);
       deps.log?.('admin_people_merged', { into, by: admin.sub });
       return { into, removed: fromId, moved };
     },
@@ -981,10 +1001,13 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // what it added while it waited goes with it, the files first: if the store refuses, the rows still say where they are
         const files = await filesOfPlace(db, id);
         for (const key of files) versions += await removeObject(deps.blobs, key, false);
-        let late: string[] = [];
+        let late: string[] = [], asked: string[] = [];
+        // What it added about its member's own page stays as it is, with the contributions it was sent with (an account that
+        // is gone is named by nobody's row: core/story.ts `queue`): approved, it is part of the record, and what waits is still an administrator's to decide.
         await db.tx(async (q) => {
+          asked = (await q.query<{ id: string }>('SELECT id FROM fh.identity_request WHERE account_id = $1', [id])).map((r) => r.id);
           late = (await filesOfPlace(q, id)).filter((key) => !files.includes(key));
-          await dropPlace(q, id);
+          await dropPlace(q, id, at);
           await q.execute('DELETE FROM fh.identity_request WHERE account_id = $1', [id]);
           await q.execute('DELETE FROM fh.account WHERE id = $1', [id]);
           await forgetAddress(q, id, at);
@@ -992,6 +1015,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
           await deps.auth.deleteUser(id);
         });
         for (const key of late) await removeObject(deps.blobs, key, false);
+        for (const r of asked) await deps.settled?.(r);
         // (a registration that was never finished may still be held by a browser: whoever has the address next is not its business)
         await deps.registrationGone?.(row.email);
         deps.forgetUser(id);
@@ -1047,7 +1071,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
           db.tx(async (q) => {
             await q.execute('DELETE FROM fh.source_file WHERE id = $1', [id]);
             await noteCopyKept(q, String(row.source_id));
-            await scrubLog(q, 'source_file', [id], ctx);
+            await scrubLog(q, 'source_file', [id], at);
             await bumpTreeVersion(q, at);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, detail: { versions } });
           }),

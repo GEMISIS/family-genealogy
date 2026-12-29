@@ -32,7 +32,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import type { DocStore } from '../db/documents';
 import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
-import { authorNameOf, typedName } from './author-name';
+import { GONE_MEMBER, authorNameOf, typedName } from './author-name';
 import { deathsReported, isLiving } from './deaths';
 import type { DecidedBy, NoticeService, ProfileMessage } from './notices';
 import { organizationsById } from './facts';
@@ -1982,7 +1982,7 @@ export interface Who {
 /** Reads accounts as people (cached per call). */
 function whoReader(q: Queryable, snap: Snapshot, admin: boolean) {
   const cache = new Map<string, { personId: string | null; names: string }>();
-  return async (accountId: string | null | undefined, fallback = 'A member'): Promise<Who | null> => {
+  return async (accountId: string | null | undefined, fallback = GONE_MEMBER): Promise<Who | null> => {
     if (!accountId) return null;
     if (!cache.has(accountId)) {
       const a = (await q.query<Row>('SELECT person_id, given_name, family_name FROM fh.account WHERE id = $1', [accountId]))[0];

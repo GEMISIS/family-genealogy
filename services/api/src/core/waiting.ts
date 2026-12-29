@@ -12,10 +12,11 @@
  * (core/story.ts `queue`), not in the change log, and the towns they name are not made places of the record.
  *
  * It ends in one of two ways, each inside the transaction that decides it:
- *  - `settleOn`, when the account is linked, by whatever way: the entries go to that person as they are (contributor,
- *    origin and review kept), as if they had been added there, and the provisional row is gone;
+ *  - `settleOn`, when the account is linked, by whatever way: the entries go to that person (contributor and origin
+ *    kept) and wait there for an administrator, whatever they were before, and the provisional row is gone;
  *  - `dropPlace`, when the account is removed.
- * And back again (`takeBack`): somebody who is linked to a person and says that is not them has their entries again.
+ * And back again (`takeBack`): somebody who is linked to a person and says that is not them has their entries again. No
+ * page shows them any more, the change log no longer says what they said, and a town only they named is no place again.
  *
  * Every write to a provisional person also writes to its row (`holdPlace`), and making the row writes to the account.
  * So of an entry being added and an administrator linking the account at the same moment, one is done first and the
@@ -23,8 +24,9 @@
  */
 import { LIFE_EVENT_COLUMNS, LIFE_EVENT_SPEC, planPlace } from '../db/life-writer';
 import { placeIdOf, placeName } from '../db/records';
-import { Plan } from '../db/sync';
+import { Plan, bumpTreeVersion } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
+import { earlierIds, scrubLog } from './kept-log';
 
 const PREFIX = 'waiting ';
 
@@ -72,19 +74,46 @@ export async function addedBy(q: Queryable, subs: readonly string[]): Promise<Ma
   return out;
 }
 
+/** The pictures of a provisional person: by what they were sent with, for whoever is tagged in one is not what makes it theirs. */
+const PICTURES = 'm.contribution_id IN (SELECT id FROM fh.contribution WHERE person_id = $1)';
+
+/** Every column that names a place of the record (test/waiting-setup.test.ts holds it against the schema). */
+export const PLACE_USES: readonly (readonly [table: string, column: string])[] = [
+  ['battle', 'place_id'], ['enslaved_record', 'place_id'], ['event', 'place_id'], ['journey', 'from_place_id'], ['journey', 'to_place_id'], ['journey_stop', 'place_id'], ['media', 'place_id'], ['occupation', 'place_id'], ['organization', 'place_id'],
+  ['person', 'birth_place_id'], ['person', 'burial_place_id'], ['person', 'death_place_id'], ['place', 'parent_place_id'], ['place_to_visit', 'place_id'], ['repository', 'place_id'], ['story_place', 'place_id'],
+];
+
+/**
+ * Entries that are on no page any more: the change log keeps that they were made, and not what they said; and a place
+ * that was made for them (its row is the account's), and that nothing else names, is gone.
+ * The entries themselves name no place by now.
+ */
+async function untell(q: Queryable, sub: string, events: readonly Row[], pictures: readonly Row[], at: string): Promise<void> {
+  for (const [table, rows] of [['event', events], ['media', pictures]] as const) {
+    const ids = new Set<string>();
+    for (const r of rows) for (const id of await earlierIds(q, table, String(r.id))) ids.add(id);
+    await scrubLog(q, table, [...ids], at);
+  }
+  const places = new Set([...events, ...pictures].map((r) => r.place_id).filter((p): p is string => typeof p === 'string'));
+  const unused = PLACE_USES.map(([table, column]) => `NOT EXISTS (SELECT 1 FROM fh.${table} u WHERE u.${column} = $1)`).join(' AND ');
+  for (const p of places) await q.execute(`DELETE FROM fh.place WHERE id = $1 AND updated_by = $2 AND latitude IS NULL AND ${unused}`, [p, sub]);
+}
+
 const textOf = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /**
  * Inside the transaction that links an account to `into`: what is on its provisional person is put on them, and the
- * provisional person is gone. The entries wait for an administrator there, as any member's do, and are in the change
- * log from now on. Nothing happens for an account that has none. True when there was one.
+ * provisional person is gone. The entries wait for an administrator there, even where a member's are shown at once (nobody
+ * has seen them on this page), and are in the change log from now on. Nothing happens for an account that has none. True when there was one.
  */
 export async function settleOn(q: Queryable, sub: string, into: string, nowMs: number): Promise<boolean> {
   const from = placeOfAccount(sub);
   if (!(await q.query('SELECT 1 FROM fh.person WHERE id = $1', [from])).length) return false;
   const at = new Date(nowMs).toISOString();
   const events = await q.query<Row>(`SELECT ${LIFE_EVENT_COLUMNS.join(', ')} FROM fh.event WHERE person_id = $1 ORDER BY position, id`, [from]);
-  const pictures = await q.query<Row>('SELECT m.*, mp.is_profile_picture FROM fh.media m JOIN fh.media_person mp ON mp.media_id = m.id WHERE mp.person_id = $1 ORDER BY m.position, m.id', [from]);
+  const pictures = await q.query<Row>(`SELECT m.*, mp.is_profile_picture FROM fh.media m LEFT JOIN fh.media_person mp ON mp.media_id = m.id AND mp.person_id = $1 WHERE ${PICTURES} ORDER BY m.position, m.id`, [from]);
+  // (a picture they sent while they were somebody else may show this very person already)
+  const there = new Map((await q.query<Row>(`SELECT mp.media_id, mp.is_profile_picture FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE mp.person_id = $2 AND ${PICTURES}`, [from, into])).map((r) => [r.media_id, r.is_profile_picture === true]));
 
   // one contribution of theirs about a person waits at a time: they join one that does already
   const mine = (await q.query<{ id: string }>('SELECT id FROM fh.contribution WHERE person_id = $1', [from])).map((r) => r.id);
@@ -103,15 +132,18 @@ export async function settleOn(q: Queryable, sub: string, into: string, nowMs: n
     return id;
   };
   for (const e of events) {
-    const row: Row = { ...e, person_id: into, place_id: await town(e.place_text), contribution_id: contribution };
+    const row: Row = { ...e, person_id: into, place_id: await town(e.place_text), contribution_id: contribution, review: 'pending' };
     plan.update(LIFE_EVENT_SPEC, row);
     plan.log({ table: 'event', rowId: String(e.id), action: 'create', before: null, after: row, detail: { type: 'life' } });
   }
   // the newest choice of a portrait is the one
-  if (pictures.some((m) => m.is_profile_picture === true)) plan.statement("UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2 AND review = 'pending')", [into, sub], 1);
+  const chosen = pictures.some((m) => m.is_profile_picture === true);
+  if (chosen) plan.statement("UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2 AND review = 'pending')", [into, sub], 1);
   for (const m of pictures) {
-    plan.statement('UPDATE fh.media SET place_id = $2, contribution_id = $3, updated_at = $4 WHERE id = $1', [m.id, await town(m.place_text), contribution, at], 1);
-    plan.statement('UPDATE fh.media_person SET person_id = $2, updated_at = $3 WHERE media_id = $1 AND person_id = $4', [m.id, into, at, from], 1);
+    plan.statement("UPDATE fh.media SET place_id = $2, contribution_id = $3, review = 'pending', updated_at = $4 WHERE id = $1", [m.id, await town(m.place_text), contribution, at], 1);
+    // one row for each person in a picture: theirs takes the place of the one that is there
+    if (m.is_profile_picture !== null && there.has(m.id)) plan.statement('DELETE FROM fh.media_person WHERE media_id = $1 AND person_id = $2', [m.id, into], 1);
+    plan.statement('UPDATE fh.media_person SET person_id = $2, is_profile_picture = $5, updated_at = $3 WHERE media_id = $1 AND person_id = $4', [m.id, into, at, from, m.is_profile_picture === true || (!chosen && there.get(m.id) === true)], 1);
     plan.log({ table: 'media', rowId: String(m.id), action: 'create', before: null, after: { id: m.id, caption: m.caption ?? null, date: m.taken_date ?? null, place: m.place_text ?? null, people: [into] } });
   }
   plan.statement('DELETE FROM fh.contribution WHERE person_id = $1', [from], 1);
@@ -123,33 +155,46 @@ export async function settleOn(q: Queryable, sub: string, into: string, nowMs: n
 /**
  * Inside the transaction that takes an account off a person its member has never said they are: what they added while
  * they waited, and no administrator has looked at yet, was put on that person when they were linked, and is theirs again.
+ * It waits from here on, also what the page showed at once (`publish-then-review`): the record then moves.
  */
 export async function takeBack(q: Queryable, sub: string, from: string, at: string): Promise<void> {
   const open = (await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status = 'pending'", [sub, from])).map((r) => r.id);
   if (!open.length) return;
   const id = placeOfAccount(sub);
   await makePlace(q, sub, at);
+  const events: Row[] = [], pictures: Row[] = [];
   for (const c of open) {
-    await q.execute('UPDATE fh.event SET person_id = $2, updated_at = $3 WHERE contribution_id = $1', [c, id, at]);
+    events.push(...(await q.query<Row>('SELECT id, place_id, review, hidden_at FROM fh.event WHERE contribution_id = $1', [c])));
+    pictures.push(...(await q.query<Row>('SELECT id, place_id, review, hidden_at FROM fh.media WHERE contribution_id = $1', [c])));
+    await q.execute("UPDATE fh.event SET person_id = $2, place_id = NULL, review = 'pending', updated_at = $3 WHERE contribution_id = $1", [c, id, at]);
+    await q.execute("UPDATE fh.media SET place_id = NULL, review = 'pending', updated_at = $2 WHERE contribution_id = $1", [c, at]);
     await q.execute('UPDATE fh.media_person SET person_id = $2, updated_at = $3 WHERE person_id = $4 AND media_id IN (SELECT id FROM fh.media WHERE contribution_id = $1)', [c, id, at, from]);
     await q.execute('UPDATE fh.contribution SET person_id = $2, updated_at = $3 WHERE id = $1', [c, id, at]);
   }
+  await untell(q, sub, events, pictures, at);
+  if ([...events, ...pictures].some((r) => r.review !== 'pending' && r.hidden_at === null)) await bumpTreeVersion(q, at);
 }
 
 /** Where the files of a waiting account are: its pictures, and what it sent and never used. */
 export async function filesOfPlace(q: Queryable, sub: string): Promise<string[]> {
-  const pictures = await q.query<Row>('SELECT s3_key, avatar_s3_key FROM fh.media WHERE id IN (SELECT media_id FROM fh.media_person WHERE person_id = $1)', [placeOfAccount(sub)]);
+  const pictures = await q.query<Row>(`SELECT m.s3_key, m.avatar_s3_key FROM fh.media m WHERE ${PICTURES}`, [placeOfAccount(sub)]);
   const unused = await q.query<Row>("SELECT s3_key FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND EXISTS (SELECT 1 FROM fh.account a WHERE a.id = $1 AND a.person_id IS NULL)", [sub]);
   return [...pictures.flatMap((m) => [m.s3_key, m.avatar_s3_key]), ...unused.map((u) => u.s3_key)].filter((k): k is string => typeof k === 'string' && k !== '');
 }
 
 /** Inside the transaction that removes an account, before its row goes: its provisional person and everything on it. The files are the caller's to remove. */
-export async function dropPlace(q: Queryable, sub: string): Promise<void> {
+export async function dropPlace(q: Queryable, sub: string, at: string): Promise<void> {
   const id = placeOfAccount(sub);
-  const pictures = (await q.query<{ media_id: string }>('SELECT media_id FROM fh.media_person WHERE person_id = $1', [id])).map((r) => r.media_id);
-  await q.execute('DELETE FROM fh.media_person WHERE person_id = $1', [id]);
-  for (const m of pictures) await q.execute('DELETE FROM fh.media WHERE id = $1', [m]);
+  const events = await q.query<Row>('SELECT id, place_id FROM fh.event WHERE person_id = $1', [id]);
+  const pictures = await q.query<Row>(`SELECT m.id, m.place_id FROM fh.media m WHERE ${PICTURES}`, [id]);
+  for (const m of pictures) {
+    // with whoever else is in it: it may be from when they were a member
+    for (const table of ['media_person', 'media_journey']) await q.execute(`DELETE FROM fh.${table} WHERE media_id = $1`, [m.id]);
+    await q.execute('DELETE FROM fh.media WHERE id = $1', [m.id]);
+  }
+  for (const e of events) await q.execute('DELETE FROM fh.citation WHERE event_id = $1', [e.id]);
   await q.execute('DELETE FROM fh.event WHERE person_id = $1', [id]);
+  await untell(q, sub, events, pictures, at);
   await q.execute('DELETE FROM fh.contribution WHERE person_id = $1', [id]);
   await q.execute('DELETE FROM fh.person WHERE id = $1', [id]);
   await q.execute("DELETE FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND EXISTS (SELECT 1 FROM fh.account a WHERE a.id = $1 AND a.person_id IS NULL)", [sub]);

@@ -397,6 +397,8 @@ export interface ImageJob {
   crop?: Crop;
   /** true: only the portrait is cut again, from the processed picture; nothing is deleted. */
   recrop?: boolean;
+  /** true: only a JPEG or a PNG is decoded, whatever the upload was announced as. */
+  photosOnly?: boolean;
 }
 
 export interface ImageResult {
