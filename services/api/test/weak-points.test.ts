@@ -76,11 +76,12 @@ describe('list_weak_points', () => {
     expect(points.some((p: Point) => p.says.includes('Born in Leeds'))).toBe(false);
     expect(counts['records-disagree']).toBe(2);
     expect(sources['1']).toBe('Parish register of Leeds');
-    // what somebody said against comes first, then what matters most
-    const firm = points.filter((p: Point) => codes(p).some((c) => c !== 'not-named')).map((p: Point) => p.statement);
-    expect(points.slice(0, firm.length).map((p: Point) => p.statement)).toEqual(firm);
-    const rest = points.slice(firm.length).map((p: Point) => p.statement);
-    expect(rest).toEqual([...rest].sort((a, b) => QUESTIONS.indexOf(a) - QUESTIONS.indexOf(b)));
+    // who they are and whose child, the dates, then the rest; of one kind, the weakest first
+    const order = [...QUESTIONS, 'other'], said = points.map((p: Point) => p.statement);
+    expect(said).toEqual([...said].sort((a, b) => order.indexOf(a) - order.indexOf(b)));
+    expect(said.slice(0, 5)).toEqual(['name', 'name', 'parents', 'parents', 'birth']);
+    const children = points.filter((p: Point) => p.statement === 'children').map((p: Point) => codes(p)[0]);
+    expect(children).toEqual(['no-source', 'not-named']);
   });
 
   it('is short: the most important, with how many more there are and the call for them', async () => {
@@ -125,7 +126,7 @@ describe('list_weak_points', () => {
     expect([...kinds].sort()).toEqual(['connection-edit', 'fields', 'journey-edit', 'life-edit', 'name-add', 'service-edit']);
     // what only a rival speaks against stays until somebody settles it; its own source is there by the same change
     const { points } = await w.weak('gus', w.helper);
-    expect(points.map((p: Point) => p.statement)).toEqual(['birth', 'other', 'children']);
+    expect(points.map((p: Point) => p.statement)).toEqual(['birth', 'children', 'other']);
     const birth = await w.tool('update_person', { personId: 'gus', summary: 'His baptism', sources: [found], changes: [points[0].fix] }, w.helper);
     expect(birth.data).toMatchObject({ applied: 1 });
     expect((await w.weak('gus', w.helper)).points[0]).toMatchObject({ statement: 'birth', why: [{ code: 'records-disagree' }] });

@@ -183,10 +183,9 @@ export async function weakPoints(deps: { db: Db; tree: TreeService; profileEdits
     points.push({ statement, says: kept || cap(list[0]?.about ?? ''), why: [rivalWhy(list)], src: [], rivals: list.map(({ says, src }) => ({ says, src })), ...(tried(statement) ? { searched: tried(statement) as NonNullable<WeakPoint['searched']> } : {}) });
   }
 
-  // what nothing is said for, or against, comes before what a source of the page may say; then what matters most
-  const later = (p: WeakPoint): number => Number(p.why.every((w) => w.code === 'not-named'));
+  // what matters most first; of the same kind, the weakest
   const worst = (p: WeakPoint): number => Math.min(...p.why.map((w) => WEAK_CODES.indexOf(w.code)));
-  const sorted = points.map((p, i) => ({ p, i })).sort((a, b) => later(a.p) - later(b.p) || ORDER.indexOf(a.p.statement) - ORDER.indexOf(b.p.statement) || worst(a.p) - worst(b.p) || a.i - b.i).map((x) => x.p);
+  const sorted = points.map((p, i) => ({ p, i })).sort((a, b) => ORDER.indexOf(a.p.statement) - ORDER.indexOf(b.p.statement) || worst(a.p) - worst(b.p) || a.i - b.i).map((x) => x.p);
   const all = trail?.searches ?? [];
   return { canEdit: edit.can.edit, points: sorted, searches: all.length ? { searches: all.length, last: all[0]?.date ?? '' } : null };
 }

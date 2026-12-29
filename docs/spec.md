@@ -2306,7 +2306,7 @@ Tests: `test/searches.test.ts`, `web/src/searches.test.ts`.
 | `weak-source` | rests only on weak sources (`weakSources` in `core/cited.ts`, the list behind `ceilingOf`) |
 | `not-named` | has no source of its own; the page as a whole, or the entries of the two people of a link, cite some (`maybeIn`) |
 
-`not-named` alone comes after all the others; within each, the name, the parents, birth, marriage, death and burial come before the rest. Each
+The name and the parents come first, then birth, marriage, death and burial, the children, and the life; of one kind, the weakest first. Each
 has what it says, why, its sources, the searches made for it, and `fix`: the change of `update_person` that puts a source on it. There is no `fix`
 where a change of it waits, the member may not change the page, or the branch of the person (or of the one at the other end of a link) is closed.
 
