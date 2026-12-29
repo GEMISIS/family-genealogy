@@ -16,7 +16,7 @@ import { FileArchiveStore } from '../src/memory/blobs';
 import type { WebFetcher } from '../src/ports';
 import { WebFetchError } from '../src/ports';
 import type { TestApp } from './fixtures';
-import { ADMIN_EMAIL, Client, fixtureRaw, inviteFor, makeApp, reimport, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { ADMIN_EMAIL, Client, fixtureRaw, inviteFor, makeApp, reimport, signIn, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 const HOUR = 3_600_000;
 const LONG = 'The register of the chapel lists the burials of each year, with the age and the parish of each person named in it. '.repeat(4);
@@ -251,7 +251,7 @@ describe('every way a source with an address comes in', () => {
     const tool = async (c: Client, args: Record<string, unknown>, admin = false) => {
       const token = (await c.post('/api/me/tokens', { label: 'Agent', admin })).body.token as string;
       const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-      const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
+      const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: asAssistant('update_person', args) } }, { csrf: false, origin: null, cookies: false, headers })).body;
       expect(result.isError, JSON.stringify(result).slice(0, 400)).toBeFalsy();
     };
     const born = { op: 'fields', fields: { born: { d: '4 May 1950' } } };

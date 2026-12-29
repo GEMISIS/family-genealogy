@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, sentToWait, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, sentToWait, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const DEED = { ref: 'mill-deed', kind: 'citation', title: 'Deed of the mill', citation: 'Deed book 4, page 12' };
@@ -39,7 +39,7 @@ async function assistant(t: TestApp, c: Client) {
   const token = (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   return async (name: string, args: Record<string, unknown>): Promise<{ data: any; error: string }> => {
     const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-    const { result } = (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
+    const { result } = (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers })).body;
     return { data: result.structuredContent, error: result.isError ? result.content[0].text : '' };
   };
 }
@@ -256,7 +256,7 @@ describe('through an assistant', () => {
     expect((await page(admin, 'gus')).person.narrative).toBe(`${FULL}\n\nNobody wrote.[^100001]`);
 
     for (const [text, why] of [['Sold.[^deed]', 'changes[0] (invalid_change): line 1: the mark [^deed] has no source'], ['![x](upload:abc)', '"upload:abc", which is not in `pictures`'], ['![x](picture:nope)', '"nope" is not a picture']] as const) expect((await send(text)).error, text).toContain(why);
-    expect((await send('One.', { sources: [{ ref: 'x', n: 1 }] })).error).toContain('source 0: a source of the record is marked by its number, [^1]');
+    expect((await send('One.', { sources: [{ ref: 'x', n: 1 }] })).error).toContain('sources[0]: a source of the record has no "ref"');
     expect((await send('One.', { changes: [{ op: 'fields', fields: { narrative: 'One.' }, pictures: [{ ref: 'mill', url: 'https://files.example.org/mill.jpg', caption: 'The mill', page: 'https://example.org/mill', credit: 'Public domain' }] }] })).error).toContain('pictures[0]: the text does not show it');
   });
 
@@ -272,7 +272,7 @@ describe('through an assistant', () => {
     expect((await send(null)).data.waiting).toBe(1);
 
     const plain = (await admin.post('/api/me/tokens', { label: 'Without the right' })).body.token as string;
-    const id = await sentToWait(t, plain, 'abe', { op: 'fields', fields: { narrative: `A hive.\n\n![](upload:${await uploadFile(t, admin)})` }, was: { narrative: null } });
+    const id = await sentToWait(t, plain, 'abe', { op: 'fields', fields: { narrative: `A hive.[^1]\n\n![](upload:${await uploadFile(t, admin)})` }, was: { narrative: null } });
     const kept = await call('decide_review', { decisions: [{ id, decision: 'keep' }] });
     expect(JSON.stringify(kept)).toContain('needs a person');
     expect(await waiting(t)).toHaveLength(1);

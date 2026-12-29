@@ -205,8 +205,11 @@ async function callTool(v: Negotiated, params: Record<string, unknown>, deps: Ap
     return complete(v, result);
   } catch (e) {
     if (!(e instanceof ToolError)) throw e;
-    deps.log('mcp_tool', { tool: tool.name, ok: false });
-    return complete(v, { content: [{ type: 'text', text: e.message }], isError: true });
+    // (a code of ours, never the words: they can say back what was sent)
+    deps.log('mcp_tool', { tool: tool.name, ok: false, code: e.code });
+    const refused: Record<string, unknown> = { content: [{ type: 'text', text: e.message }], isError: true };
+    if (supportsStructuredContent(v)) refused.structuredContent = { refused: { code: e.code, ...(e.argument ? { argument: e.argument } : {}), message: e.message } };
+    return complete(v, refused);
   }
 }
 

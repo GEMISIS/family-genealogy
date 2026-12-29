@@ -3372,6 +3372,12 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
 .cc-src li { overflow-wrap: anywhere; }
 .cc-src small { display: block; color: var(--muted); }
 .cc-src q { display: block; font: italic 14.5px/1.45 var(--body); }
+/* how an assistant read a source, and what was seen at its address (source-check.ts) */
+.sh-says { display: block; color: var(--muted); font-size: 13.5px; }
+.sh-marks { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 3px; }
+.sh-mark { padding: 0 8px; border: 1px solid var(--rule); border-radius: 999px; font: 600 12px/1.7 var(--ui); color: var(--muted); }
+.sh-mark.sh-warn { border: 1px dashed var(--acorn); color: var(--acorn); }
+.sh-note { margin: 0; font: 14.5px/1.5 var(--ui); overflow-wrap: anywhere; }
 .cc-agreed, .cc-expect, .cc-outcome { margin: 0; font: 14.5px/1.5 var(--ui); }
 .cc-agreed { color: var(--oak); }
 .cc-outcome { font-weight: 600; overflow-wrap: anywhere; }

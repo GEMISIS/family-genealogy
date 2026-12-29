@@ -13,6 +13,7 @@ import { createAdminService } from './core/admin';
 import type { ActionService } from './core/actions';
 import { createActionService } from './core/actions';
 import type { SourceCopyService } from './core/web-copies';
+import { createSourceChecks } from './core/source-checks';
 import { createSourceCopyService, watchSources } from './core/web-copies';
 import type { ReviewService } from './core/change-sets';
 import { createReviewService } from './core/change-sets';
@@ -307,7 +308,8 @@ export function createDeps(base: BaseDeps): AppDeps {
   // an approved record's scans are filed under its source exactly as an administrator files one by hand
   // (`admin` is made below; this is only called once a decision is being made)
   // (`notices` is made below too; a turned-down picture tag is only told once a decision is being made)
-  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '', by: what.by }) });
+  const checks = createSourceChecks({ db, kv, web: base.web, now, log });
+  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, checks, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '', by: what.by }) });
   const tags = createTagService({ db, tree, suggestions, research, now, log });
   const facts = createFactAdmin({ db, tree, now, log });
   const actions = createActionService({ kv, docs, tree, suggestions, now, log });
@@ -330,7 +332,7 @@ export function createDeps(base: BaseDeps): AppDeps {
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser, declined: async (sub) => { await endIdTokens(kv, sub, now()); await tokens.revokeAllForUser(sub); } });
-  const profileEdits = createProfileEditService({ db, tree, research, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images });
+  const profileEdits = createProfileEditService({ db, tree, research, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images, checks });
   const review = createReviewService({ db, tree, suggestions, profileEdits, log });
   const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, edits: profileEdits, tags, mode, kv, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
 

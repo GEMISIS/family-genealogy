@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ownPiece } from '../src/core/suggestions';
 import type { TestApp } from './fixtures';
-import { Client, ORIGIN, bearerOf, goodSources, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { Client, ORIGIN, bearerOf, goodSources, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const machine = { csrf: false, origin: null, cookies: false } as const;
@@ -16,7 +16,7 @@ const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 const PAGE = `${ORIGIN}/admin`;
 
 async function call(t: TestApp, token: string, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  const { result } = (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { ...machine, headers: { authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body;
+  const { result } = (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { ...machine, headers: { authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body;
   return result.isError ? { refused: result.content[0].text } : result.structuredContent;
 }
 const personalToken = async (c: Client): Promise<{ id: string; token: string }> => {

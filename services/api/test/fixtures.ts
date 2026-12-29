@@ -630,13 +630,32 @@ export async function lendRights(admin: Client, on = true): Promise<void> {
 export const bearerOf = async (t: TestApp, token: string): Promise<SessionUser> => (await t.app.deps.bearerUser({ method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${token}` }, cookies: {}, body: null }))!;
 /** One change to a page as the holder of this token sends it to wait, with nothing filled in or refused by the tool's own reading. Its id. */
 export async function sentToWait(t: TestApp, token: string, personId: string, op: Record<string, unknown>): Promise<string> {
-  const { change } = await t.app.deps.profileEdits.submit(await bearerOf(t, token), personId, { op, sources: [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }] }, { via: 'mcp' });
+  const { change } = await t.app.deps.profileEdits.submit(await bearerOf(t, token), personId, { op, sources: [{ kind: 'link', url: 'https://example.org/a', title: 'A register', says: 'It says so.', read: 'image' }] }, { via: 'mcp' });
   const [{ status }] = await t.db.query<{ status: string }>('SELECT status FROM fh.suggestion WHERE id = $1', [change.id]);
   if (status !== 'pending') throw new Error(`the change did not wait: ${status}`);
   return change.id;
 }
 
 export const goodSources = [{ title: 'Parish register', url: 'https://example.org/register/12' }];
+/** The same as an assistant has to give it: with what it says of the fact, and how it was read (core/cited.ts). */
+export const agentSources = [{ ...goodSources[0]!, says: 'It says so.', read: 'image' as const }];
+/**
+ * A tool's arguments written short, for the tests that are about something else: a new source without what it says and
+ * how it was read is given both, and each change and record of update_person that names no source of its own gets those
+ * of the call, and a note saying why. (What is refused without them: test/mcp-sourced.test.ts, which sends its calls as they stand.)
+ */
+export function asAssistant(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  type Rec = Record<string, unknown>;
+  const full = (list: unknown): unknown => (Array.isArray(list) ? list.map((s: Rec) => (s?.title && (s.url || s.citation) ? { says: 'It says so.', read: 'image', ...s } : s)) : list);
+  if (!Array.isArray(args.sources)) return args;
+  const sources = full(args.sources) as Rec[];
+  if (name !== 'update_person') return { ...args, sources };
+  const own = sources.map((s) => (s.ref && s.title ? { ref: s.ref } : s));
+  const each = (list: unknown): unknown => (Array.isArray(list) ? list.map((p: Rec) => ({ ...(p.op ? { note: 'The register is nearer to it.' } : {}), ...p, ...(p.sources !== undefined ? { sources: full(p.sources) } : p.op === 'picture-add' ? {} : { sources: own }) })) : list);
+  const shared = sources.filter((s) => s.ref);
+  const { sources: _all, ...rest } = args;
+  return { ...rest, ...(shared.length ? { sources: shared } : {}), ...(args.changes ? { changes: each(args.changes) } : {}), ...(args.records ? { records: each(args.records) } : {}) };
+}
 
 /** Where a test photograph says it was taken (a made-up spot): degrees, minutes, seconds as EXIF rationals. */
 export const TEST_GPS = { GPSLatitudeRef: 'N', GPSLatitude: '53/1 57/1 30/1', GPSLongitudeRef: 'W', GPSLongitude: '1/1 4/1 52/1' };

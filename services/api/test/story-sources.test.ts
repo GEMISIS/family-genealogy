@@ -15,7 +15,7 @@ import { PgliteDb } from '../src/db/pglite';
 import { loadChapter, storyVersion } from '../src/db/story-writer';
 import { TOOL_BY_NAME } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, inviteFor, makeApp, reimport, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureRaw, inviteFor, makeApp, reimport, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 const DEED = { ref: 'mill-deed', title: 'Deed of the mill', citation: 'Deed book 4, page 12' };
 const LETTER = { ref: 'letter', title: 'A letter from Ada Rowan', url: 'https://example.org/letters/7' };
@@ -44,7 +44,7 @@ async function assistant(w: World, c = w.member): Promise<(name: string, args: R
   const token = (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   return async (name, args) => {
     const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-    const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
+    const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers })).body;
     return { data: result.structuredContent, error: result.isError ? result.content[0].text : '' };
   };
 }
@@ -263,9 +263,9 @@ describe('the assistants\' tools', () => {
     expect(read.problem).toBeUndefined();
     expect(read.sources).toEqual([
       { n: 100001, cite: '[^100001]', title: DEED.title, says: DEED.citation, cited: 2 },
-      { n: 100002, cite: '[^100002]', title: LETTER.title, url: LETTER.url, cited: 1 },
+      { n: 100002, cite: '[^100002]', title: LETTER.title, url: LETTER.url, says: 'It says so.', cited: 1 },
       { n: 1, cite: '[^1]', title: 'Parish register of Leeds', url: 'https://example.org/register', says: 'Baptism of Gus Alder', cited: 1 },
-      { n: 100003, cite: '[^100003]', title: ALMANAC.title, url: ALMANAC.url, cited: 0 },
+      { n: 100003, cite: '[^100003]', title: ALMANAC.title, url: ALMANAC.url, says: 'It says so.', cited: 0 },
     ]);
     expect(read.generalSources).toEqual([100003]);
 

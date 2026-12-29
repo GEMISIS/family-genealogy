@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { plantRoot } from '../src/core/roots';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
-import { ADMIN_EMAIL, Client, PASSWORD, inviteFor, makeApp, secondFactor, signInAdmin, signUpRelative } from './fixtures';
+import { ADMIN_EMAIL, Client, PASSWORD, inviteFor, makeApp, secondFactor, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 const TEMP = 'Temporary-Pass-1';
 
@@ -123,7 +123,7 @@ describe('a record with nobody in it', () => {
     const ARGS: Record<string, Record<string, unknown>> = { search_people: { query: 'Rowan' }, search_sources: { query: 'register' } };
     const refused: string[] = [];
     for (const name of ['search_people', 'list_highlights', 'list_branches', 'search_sources', 'list_open_questions', 'birthplaces', 'list_open_branches', 'list_journeys', 'list_my_suggestions', 'list_service', 'list_places_to_see', 'list_actions', 'list_walls', 'list_under_researched', 'get_story', 'list_story_pitches']) {
-      const r = await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: ARGS[name] ?? {} } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } });
+      const r = await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, ARGS[name] ?? {}) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } });
       if (!r.body.result || r.body.result.isError) refused.push(`${name}: ${JSON.stringify(r.body).slice(0, 240)}`);
     }
     expect(refused).toEqual([]);
@@ -168,7 +168,7 @@ describe('the root of a record that has none', () => {
     // and an assistant of theirs can send a finding about their father, and not about hers
     const token = (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
     const call = async (name: string, args: Record<string, unknown>) =>
-      (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
+      (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
     const finding = (personId: string) => ({ personId, summary: 'The register has his birth', sources: [{ url: 'https://example.org/register/12', title: 'Parish register' }], changes: [{ op: 'fields', fields: { born: { d: '3 May 1950' } } }] });
     const sent = await call('update_person', finding(linden));
     expect(sent.isError, sent.content?.[0]?.text).toBeFalsy();

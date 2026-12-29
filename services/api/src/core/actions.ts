@@ -100,7 +100,7 @@ export interface ActionService {
   release(user: SessionUser, id: string): Promise<ActionView>;
   addNote(user: SessionUser, id: string, body: unknown): Promise<ActionNote>;
   /** Files a report: a pending suggestion carrying `actionId`. Every refusal of the suggestion service applies. */
-  report(user: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; files?: () => Promise<unknown[]> }): Promise<{ suggestion: Suggestion; action: ActionView }>;
+  report(user: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; files?: () => Promise<unknown[]>; dryRun?: boolean }): Promise<{ suggestion: Suggestion; action: ActionView }>;
   /** A member proposes a new action: pending until an admin approves it. */
   propose(user: SessionUser, body: unknown): Promise<Proposal>;
   myProposals(user: SessionUser): Promise<Omit<Proposal, 'decidedBy'>[]>;
@@ -399,8 +399,9 @@ export function createActionService(deps: {
       const made = await suggestions.create(
         user,
         { personId, kind: personId ? 'addition' : 'other', summary: `Report: ${action.title}`.slice(0, 300), details, sources: body.sources, attachments: body.attachments },
-        { via: opts?.via ?? 'web', ...(opts?.files ? { files: opts.files } : {}), action: { id, title: action.title, answers, notes: extra } },
+        { via: opts?.via ?? 'web', ...(opts?.files ? { files: opts.files } : {}), ...(opts?.dryRun ? { dryRun: true } : {}), action: { id, title: action.title, answers, notes: extra } },
       );
+      if (opts?.dryRun) return { suggestion: made, action: (await one(user, id, true)).action };
       await setState(id, (s) => {
         s.reports = (s.reports ?? 0) + 1;
         if (s.status === undefined || s.status === 'open') s.status = 'reported';

@@ -13,7 +13,7 @@ import { SCHEMA_DIR, migrate, readMigrations } from '../src/db/migrate';
 import { PgliteDb } from '../src/db/pglite';
 import { currentStorySlug, freeSlug } from '../src/db/story-moves';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureVisit, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureRaw, fixtureVisit, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, asAssistant } from './fixtures';
 
 const OLD = 'the-alders';
 const TEXT = 'The bees came to [Gus](person:gus) first.\n\n::place v1 | Where it ended';
@@ -42,7 +42,7 @@ async function world(given = raw()): Promise<World> {
 
 async function tool(w: World, name: string, args: Record<string, unknown> = {}): Promise<{ data: any; text: string }> {
   const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
-  const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
+  const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers })).body;
   return { data: result.isError ? undefined : result.structuredContent, text: result.content.map((c: { text: string }) => c.text).join('\n') };
 }
 
@@ -164,7 +164,7 @@ describe('what names a story follows it', () => {
   it('a pitch: what it was written as, and the story it stands beside', async () => {
     const w = await world();
     const pitch = (await tool(w, 'pitch_story', { pitch: 'A swarm left the Rowan hives and nobody saw it go.', why: 'Both families wanted the bees back.', related_story: OLD })).data;
-    const draft = (await tool(w, 'propose_story', { title: 'The swarm', markdown: 'They left.', summary: 'The bees left', sources: goodSources, pitchId: pitch.id })).data;
+    const draft = (await tool(w, 'propose_story', { title: 'The swarm', markdown: 'They left.[^1]', summary: 'The bees left', sources: goodSources, pitchId: pitch.id })).data;
     expect((await decide(w, draft.id)).status).toBe(200);
     await save(w, 'the-swarm', { title: 'Gone by noon' });
     await save(w, OLD, { title: 'Second name' });

@@ -9,7 +9,7 @@ import { ImageError } from '../src/ports';
 import { UPLOADS_PER_DAY } from '../src/core/uploads';
 import { inTime } from '../src/core/web-files';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const HIVES = 'https://files.example.org/secret-name/hives.jpg';
@@ -20,7 +20,7 @@ const pdf = Buffer.from('%PDF-1.7\nA deed');
 const picture = (more: Record<string, unknown> = {}) => ({ url: HIVES, caption: 'Gus at the hives', page: PAGE, credit: 'Wikimedia Commons, J. Sedge, CC BY-SA 4.0', ...more });
 const add = (more: Record<string, unknown> = {}) => ({ op: 'picture-add', ...picture(more) });
 const home = { op: 'life-add', item: { type: 'home', place: 'Harwell' } };
-const send = (changes: unknown[], more: Record<string, unknown> = {}) => ({ personId: 'gus', summary: 'What the archive has', sources: goodSources, changes, ...more });
+const send = (changes: unknown[], more: Record<string, unknown> = {}) => ({ personId: 'gus', summary: 'What the archive has', sources: [{ n: 1 }], changes, ...more });
 
 async function world() {
   const t = makeApp({ raw: { ...fixtureRaw(), service: fixtureService() } as any, extras: true });
@@ -39,7 +39,7 @@ type World = Awaited<ReturnType<typeof world>>;
 
 async function tool(w: { t: TestApp }, token: string, name: string, args: Record<string, unknown> = {}): Promise<{ data: any; error: string }> {
   const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
-  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+  const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: asAssistant(name, args) } }, { csrf: false, origin: null, cookies: false, headers });
   const result = r.body.result;
   expect(result, JSON.stringify(r.body).slice(0, 300)).toBeDefined();
   return result.isError ? { data: undefined, error: result.content[0].text } : { data: result.structuredContent, error: '' };
@@ -225,7 +225,7 @@ describe('a scan with a finding', () => {
 });
 
 describe('a new picture in a text', () => {
-  const words = 'The bees came to [Gus](person:gus) first.';
+  const words = 'The bees came to [Gus](person:gus) first.[^1]';
   const shown = `${words}\n\n![The *first* hive](upload:hives)`;
 
   it('of the life story waits with it, an administrator\'s too', async () => {
@@ -275,7 +275,7 @@ describe('a new picture in a text', () => {
     const story = (more: Record<string, unknown>) => tool(w, w.member, 'propose_story', { title: 'First bees', summary: 'How the bees came', sources: goodSources, markdown: shown, pictures: [picture({ ref: 'hives' })], ...more });
     for (const [more, why] of [
       [{ pictures: undefined }, 'the text shows "upload:hives", which is not in `pictures`'], [{ markdown: words }, 'the text does not show it'], [{ pictures: [picture({ ref: 'hives' }), picture({ ref: 'hives' })] }, 'given to another picture'],
-      [{ pictures: [picture({ ref: 'hives', credit: undefined })] }, 'pictures[0]: "credit" is required'], [{ pictures: [picture()] }, '"ref" is required'], [{ markdown: `${words} ![x](upload:hives)` }, 'line 1'], [{ sources: [] }, 'at least one source'], [{ pictures: [picture({ ref: 'hives', people: ['hal'] })] }, 'branch_closed'],
+      [{ pictures: [picture({ ref: 'hives', credit: undefined })] }, 'pictures[0]: "credit" is required'], [{ pictures: [picture()] }, '"ref" is required'], [{ markdown: `${words} ![x](upload:hives)` }, 'line 1'], [{ sources: [] }, 'source_required'], [{ pictures: [picture({ ref: 'hives', people: ['hal'] })] }, 'branch_closed'],
     ] as const) expect((await story(more)).error, why).toContain(why);
     expect(w.t.web.asked).toEqual([]);
     expect((await story({ pictures: [picture({ ref: 'hives', url: 'https://files.example.org/page' })] })).error).toContain('pictures[0]: the address answered with a web page');

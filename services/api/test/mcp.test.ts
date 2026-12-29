@@ -8,10 +8,11 @@ import { BRANCH_CLOSED_MESSAGE } from '../src/core/research';
 import { INSTRUCTIONS } from '../src/mcp/protocol';
 import { TOOLS, TOOL_BY_NAME } from '../src/mcp/tools';
 import type { Reply, TestApp } from './fixtures';
-import { Client, ORIGIN, claim, fixtureRaw, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, ORIGIN, claim, fixtureRaw, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile, asAssistant } from './fixtures';
 
 const MODERN = '2026-07-28';
 const TOOL_NAMES = [
+  'get_guidelines',
   'search_people',
   'get_person',
   'get_person_records',
@@ -105,7 +106,7 @@ function modern(w: World, method: string, params: Record<string, unknown> = {}, 
 
 /** Calls a tool (modern era) and returns its structured result; asserts the envelope on the way. */
 async function tool(w: World, name: string, args: Record<string, unknown> = {}, token?: string): Promise<{ data: any; isError: boolean; text: string }> {
-  const r = await modern(w, 'tools/call', { name, arguments: args }, { token });
+  const r = await modern(w, 'tools/call', { name, arguments: asAssistant(name, args) }, { token });
   expect(r.status, JSON.stringify(r.body).slice(0, 200)).toBe(200);
   const result = r.body.result;
   expect(result.resultType).toBe('complete');
@@ -313,7 +314,7 @@ describe('protocol: the initialize handshake (2025-11-25 and earlier)', () => {
         instructions: INSTRUCTIONS,
       },
     });
-    for (const phrase of ['private family-history record', 'cite the source numbers', 'Never present a lead', 'needs at least one source', 'until an administrator of the site approves it', 'get_research_scope', 'published obituaries, public records and what the family supplies', 'street addresses, phone numbers']) {
+    for (const phrase of ['private family-history record', 'cite the source numbers', 'Never present a lead', 'is refused without one', 'until an administrator of the site approves it', 'get_research_scope', 'published obituaries, public records and what the family supplies', 'street addresses, phone numbers']) {
       expect(INSTRUCTIONS, phrase).toContain(phrase);
     }
     // generic on purpose: no site title, no names
@@ -413,7 +414,7 @@ describe('protocol: stateless requests (2026-07-28)', () => {
     for (const name of ['update_person', 'add_person']) {
       const description = TOOLS.find((t) => t.name === name)!.description;
       for (const phrase of [
-        '`sources` are always required',
+        'Every piece has its own `sources`',
         'a person outside the direct lines and the opened branches is refused (branch_closed), administrators included',
         'NOTHING CHANGES AT ONCE for a family member\'s assistant',
         'every removal (emptying a value is one) still waits for a person on the site',
@@ -712,7 +713,7 @@ describe('tools', () => {
   it('propose_story: a draft waits for an administrator, who publishes it', async () => {
     const w = await world(fixtureRaw(), true);
     const description = TOOLS.find((t) => t.name === 'propose_story')!.description;
-    for (const phrase of ['THIS DOES NOT PUBLISH ANYTHING', '`## ` a heading', '`> ` a quote', '![caption](picture:<picture id>)', '::person <person id>', '::place <place-to-visit id>', '::journey <journey id>', '[words](person:<person id>)', '[^12]', 'Sources are required for factual claims', 'never street addresses']) {
+    for (const phrase of ['THIS DOES NOT PUBLISH ANYTHING', '`## ` a heading', '`> ` a quote', '![caption](picture:<picture id>)', '::person <person id>', '::place <place-to-visit id>', '::journey <journey id>', '[words](person:<person id>)', '[^12]', 'Sources are required', 'never street addresses']) {
       expect(description, phrase).toContain(phrase);
     }
     const markdown = [
@@ -1020,7 +1021,7 @@ describe('tools for the pages beyond the tree', () => {
     const w = await world(fixtureRaw(), true);
     const noSource = await tool(w, 'report_action', { id: 'act-retry-page', answers: ['John and Mary'], sources: [{ title: 'Just a title' }] });
     expect(noSource.isError).toBe(true);
-    expect(noSource.text).toContain('invalid_suggestion');
+    expect(noSource.text).toContain('invalid_source');
     expect(noSource.text).toContain('Nothing was submitted');
     const closed = await tool(w, 'report_action', { id: 'act-ask-hal', answers: ['She has the album'], sources: goodSources });
     expect(closed.isError).toBe(true);
@@ -1076,7 +1077,7 @@ describe('tools for the pages beyond the tree', () => {
     const src = [{ title: 'Register index, searched today', url: 'https://example.org/index' }];
     const noSource = await tool(w, 'report_recheck', { id: 'abe', item: 1, result: 'Still nothing in the index.', sources: [{ title: 'Just a title' }] });
     expect(noSource.isError).toBe(true);
-    expect(noSource.text).toContain('invalid_suggestion');
+    expect(noSource.text).toContain('invalid_source');
     const closed = await tool(w, 'report_recheck', { id: 'hal', item: 1, result: 'Still nothing in the index.', sources: src });
     expect(closed.isError).toBe(true);
     expect(closed.text).toContain(BRANCH_CLOSED_MESSAGE);

@@ -54,8 +54,11 @@ import { auditReason, planCopyNote, writeAudit } from './audit';
 import { authorNameOf } from './author-name';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
+import type { Cited, SourceHow, Warning } from './cited';
+import { MARK_NEEDED, READ_AS_STORED, SOURCE_NEEDED, beforeTheirTime, beforeWords, ceilingOf, heldTo, shownHow, toldTitle, uncitedIn, warningsOf } from './cited';
+import type { SourceChecks } from './source-checks';
 import type { DecidedBy } from './notices';
-import { SOURCE_KEY_RE, onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
+import { SOURCE_KEY_RE, documentDiff, onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
 import type { PlaceHint, ValidatedJourney } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { patchContext, validatePatch } from './overlays';
@@ -72,9 +75,9 @@ import { bringsSources, newSourcesOf } from './story-sources';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
-import type { ProfileChange, ProfileChangeItem } from './profile-changes';
+import type { ProfileChange, ProfileChangeItem, SourceRef } from './profile-changes';
 import { shownChanges } from './hidden-changes';
-import { ProfileError, TAKES_OUT, describeProfileChanges, newPersonIn, planProfileChange, refuseTaking } from './profile-changes';
+import { FAMILY_STATEMENT_KIND, ProfileError, TAKES_OUT, describeProfileChanges, newPersonIn, planProfileChange, refuseTaking, sourceRefs } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -123,7 +126,9 @@ export const JOIN_SET_MS = 60 * 60_000;
 const MAX_PROPOSED_BYTES = 8 * 1024;
 const MAX_PROPOSED_DEPTH = 5;
 
-export interface SuggestionSource {
+export interface SuggestionSource extends SourceHow {
+  /** A source the record has, by its number (an assistant's only; the title and address beside it are the record's). */
+  n?: number;
   /** Of a story's: what `[^ref]` in its text names it by (core/story-sources.ts). */
   ref?: string;
   title: string;
@@ -205,6 +210,8 @@ export interface Suggestion extends SuggestionInput {
   decidedVia?: 'web' | 'mcp';
   /** Kind `story`, until it is published: the sources that came with the draft, so that `[^ref]` in its text can be shown (one the text does not mark is for the story as a whole). */
   newSources?: NewSource[];
+  /** In the answer to an assistant that has just sent it, and nowhere else: what it should know of its sources (core/cited.ts). */
+  warnings?: Warning[];
   /** Kind `profile`: the change as the people who decide it read it (summary, before and after, sources, who answers, who agreed). */
   profile?: ProfileChangeItem;
 }
@@ -371,7 +378,7 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
     const cleaned = cleanJson(body.proposed, 0) as Record<string, unknown>;
     if (Buffer.byteLength(JSON.stringify(cleaned), 'utf8') > MAX_PROPOSED_BYTES) return invalid('The proposed fields are too large.');
     // what `create` and `decide` write in a chapter draft's `proposed` comes back with one that is sent again: it is not the sender's to write
-    if (kind === 'story') for (const k of ['story', 'base', 'newStory', 'pitchId', 'pictures']) delete cleaned[k];
+    if (kind === 'story') for (const k of ['story', 'base', 'newStory', 'pitchId', 'pictures', 'cited']) delete cleaned[k];
     const other = Object.keys(cleaned).find((k) => NO_VALUES.includes(kind) || !PERSON_VALUES.has(k.split('.')[0] as string));
     if (other !== undefined) return invalid(NO_VALUES.includes(kind) ? `A ${kind === 'fact' ? 'record' : 'journey'} is sent in \`${kind}\`, not in \`proposed\`.` : `proposed cannot carry "${other.slice(0, 40)}": it holds values for a person (name, born, died, parent, relation and so on).`);
     if (Object.keys(cleaned).length || Object.keys(body.proposed).length) proposed = cleaned;
@@ -497,6 +504,13 @@ function checkedDraft(raw: unknown, snap: Snapshot, pictures: readonly DraftPict
     if (e instanceof StoryDraftError) throw new SuggestionError(400, 'invalid_story', e.message);
     throw e;
   }
+}
+
+/** Of what an assistant adds to a story: how the passages begin that mark no source. Refused when none of them marks any (core/cited.ts `uncitedIn`). */
+function marked(blocks: Parameters<typeof uncitedIn>[0]): string[] | undefined {
+  const { added, bare } = uncitedIn(blocks);
+  if (added && bare.length === added) throw new SuggestionError(400, 'mark_required', MARK_NEEDED);
+  return bare.length ? bare.slice(0, 10) : undefined;
 }
 
 /** A proposed journey, checked against the record as it is now. Proposals carry at most 80 travellers. */
@@ -709,8 +723,13 @@ export interface SuggestionService {
    * `joins`: it was not sent with the set but is to join it. Then the set must have been sent within the hour
    * (`JOIN_SET_MS`) and still have something waiting (409 set_closed), so that nothing is slipped into one that was
    * decided and no set comes to wait anew; and the piece counts as one sent on its own does.
+   *
+   * `via: 'mcp'`: its sources are an assistant's (core/cited.ts): 400 source_required, invalid_source or
+   * told_before_their_time where they are not, whoever's assistant it is. `dryRun`: everything is checked and
+   * what would be stored is given back with an empty id; nothing is written, and no file is fetched ('in-set': it is to go
+   * in a set that is not there yet, and does not count as one sent on its own).
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; joins?: boolean; pictures?: DraftPicture[]; files?: () => Promise<unknown[]> }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; joins?: boolean; pictures?: DraftPicture[]; files?: () => Promise<unknown[]>; dryRun?: boolean | 'in-set' }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -766,6 +785,8 @@ export interface SuggestionServiceDeps {
   uploads?: UploadService;
   now: () => number;
   log?: (event: string, fields?: Record<string, unknown>) => void;
+  /** Looks at the addresses an assistant cites. */
+  checks?: SourceChecks;
   /**
    * Files an approved attachment under a source, as an administrator does by hand
    * (core/admin.ts `addSourceFile`: the clean copy goes to the archive as the next page of scans).
@@ -935,9 +956,42 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
   }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
+  /**
+   * The sources of what an assistant sends (core/cited.ts) → as a suggestion keeps them, or a refusal: whatever it
+   * states says where it comes from. A story that only rewords what it marks already may come without (`create` looks).
+   */
+  async function assistantSources(user: SessionUser, body: Record<string, unknown>): Promise<{ refs: SourceRef[]; sources: SuggestionSource[] }> {
+    let refs: SourceRef[];
+    try {
+      refs = sourceRefs(body.sources, MAX_SOURCES, true);
+    } catch (e) {
+      if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message);
+      throw e;
+    }
+    if (!refs.length && (body.kind !== 'story' || typeof body.base !== 'string')) throw new SuggestionError(400, 'source_required', SOURCE_NEEDED.replace('of this very change ', ''));
+    const snap = await tree.get();
+    const told = new Date(now()).toISOString().slice(0, 10);
+    const sources = refs.map((r, i): SuggestionSource => {
+      if (r.kind === 'self') return { title: toldTitle(authorNameOf(user, snap), { ...r, told }), citation: r.note as string, ...shownHow({ ...r, told }) };
+      if (r.kind === 'existing') {
+        const s = snap.sourceByN.get(r.n);
+        if (!s) throw new SuggestionError(400, 'invalid_source', `sources[${i}]: source ${r.n} is not in the record. search_sources finds the numbers.`);
+        return { n: r.n, title: s.title, ...(s.url ? { url: s.url } : { citation: s.says || `Source ${r.n} of the record` }), ...(r.note ? { quote: r.note } : {}), ...shownHow(r) };
+      }
+      return { ...(r.ref ? { ref: r.ref } : {}), title: r.title, ...(r.kind === 'link' ? { url: r.url } : {}), ...(r.citation ? { citation: r.citation } : {}), ...(r.quote ? { quote: r.quote } : {}), ...shownHow(r) };
+    });
+    return { refs, sources };
+  }
+
   return {
-    async create(user, body, opts) {
+    async create(user, sentBody, opts) {
+      // what an assistant says of its sources beside what everybody does is read here, and put back on them once the rest is read
+      const cites = opts?.via === 'mcp' && !opts.tag && !opts.profile && isPlainObject(sentBody) && sentBody.kind !== 'story-pitch' ? await assistantSources(user, sentBody) : null;
+      const body = cites ? { ...(sentBody as Record<string, unknown>), sources: cites.sources.length ? cites.sources : (sentBody as Record<string, unknown>).sources } : sentBody;
       const input = validateSuggestionInput(body, { tag: opts?.tag !== undefined, profile: opts?.profile !== undefined });
+      if (cites) input.sources = input.sources.map((s, i) => ({ ...s, ...(cites.sources[i]?.n ? { n: cites.sources[i].n } : {}), ...shownHow(cites.sources[i] ?? {}) }));
+      const cited: Cited = {};
+      const about = new Set<string>(input.personId === null ? [] : [input.personId]);
       let personName: string | null = null;
       if (input.personId !== null) {
         const snap = await tree.get();
@@ -962,6 +1016,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const draft = checkedDraft(body.story, await tree.get(), opts?.pictures ?? [], input.sources);
         input.proposed = { story: draft };
         if (opts?.pictures?.length) input.proposed.pictures = opts.pictures;
+        for (const p of draft.people ?? []) about.add(p);
         // `base`: the version of the chapter a new version of it was written against
         if (body.base !== undefined && body.base !== null) {
           const current = draft.slug ? await loadChapter(db, draft.slug) : null;
@@ -971,13 +1026,16 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           const diff = storyDiff(current, { ...current, ...draft });
           if (storyUnchanged(diff) && !(await bringsSources(db, input.sources, current))) invalid('Nothing is changed: the chapter says this already.');
           // a member editing on the site may leave them out (an administrator reads it); an assistant only when it adds nothing
-          if (opts?.via === 'mcp' && !input.sources.length && !onlyRewords(diff)) invalid('Add at least one source (a title with a link or a citation): this adds to the chapter, or changes what a paragraph rests on.');
+          if (cites && !input.sources.length && !onlyRewords(diff)) throw new SuggestionError(400, 'source_required', 'This adds to the story, or changes what a paragraph rests on: give the source in `sources`, and mark it in the text.');
+          if (cites && !onlyRewords(diff)) cited.uncited = marked(diff.blocks);
           input.proposed.base = current.version;
         } else if (draft.slug && body.newStory !== true) {
           // which text it was written against has to be known: another version may be there by the time it is approved
           if (await loadChapter(db, draft.slug)) throw new SuggestionError(409, 'changed_since', 'There is a story at that address, and it may have changed since you read it. Read it again, make the change to what it says now, and send the version you read as `base`.');
           input.proposed.newStory = true;
         }
+        if (cites && (body.base === undefined || body.base === null)) cited.uncited = marked(documentDiff('', draft.markdown).blocks);
+        if (cited.uncited?.length) input.proposed.cited = { uncited: cited.uncited };
         if (body.newStory === true) input.proposed.newStory = true;
         if (body.pitchId !== undefined && body.pitchId !== null) input.proposed.pitchId = await openPitch(db, user, body.pitchId);
       }
@@ -1003,7 +1061,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const there = record.id ? ((await replacedJourney(db, record.id)) ?? refuseRecord(404, 'unknown_record', 'There is no journey with that id. Leave `id` out to add a new one.')) : null;
         await allOpen(user, snap, there?.people ?? [], true);
         if (there && !there.people.some((p) => record.people.some((x) => x.id === p))) refuseRecord(400, 'invalid_journey', 'That is a journey of other people. Leave `id` out to add a new one.');
-        input.proposed = { journey: record, places: Object.fromEntries(hints) };
+        for (const p of record.people) about.add(p.id);
+        if (cites) {
+          cited.ceiling = (await ceilingOf(db, [...cites.refs, ...record.src.map((n): SourceRef => ({ kind: 'existing', n }))])) ?? undefined;
+          record.grade = heldTo(record.grade, cited.ceiling) as typeof record.grade;
+        }
+        input.proposed = { journey: record, places: Object.fromEntries(hints), ...(cited.ceiling ? { cited: { ceiling: cited.ceiling } } : {}) };
       }
       // a proposed structured record travels in `fact`; everyone it names must be open for research
       if (isPlainObject(body) && body.fact !== undefined && body.fact !== null) {
@@ -1021,7 +1084,17 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         await allOpen(user, snap, [...now.people, ...(there?.people ?? [])], true);
         if (there?.of && there.of !== now.of) refuseRecord(400, 'invalid_fact', NOT_THEIRS);
         // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
-        input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
+        const kept = cleanJson(body.fact, 0) as Record<string, unknown>;
+        for (const p of fact.people) about.add(p);
+        if (cites) {
+          cited.ceiling = (await ceilingOf(db, [...cites.refs, ...(Array.isArray(kept.src) ? kept.src : []).flatMap((n): SourceRef[] => (typeof n === 'number' ? [{ kind: 'existing', n }] : []))])) ?? undefined;
+          if (kept.grade !== undefined) kept.grade = heldTo(kept.grade, cited.ceiling);
+        }
+        input.proposed = { fact: kept, ...(cited.ceiling ? { cited: { ceiling: cited.ceiling } } : {}) };
+      }
+      if (cites?.refs.some((r) => r.kind === 'self' && !r.tradition)) {
+        const before = beforeTheirTime(await tree.get(), user.personId, about);
+        if (before) throw new SuggestionError(400, 'told_before_their_time', beforeWords(before));
       }
       const batchId = opts?.batchId ?? null;
       if (batchId !== null) {
@@ -1035,9 +1108,13 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       }
       // (a set has limits of its own: how many an account may have waiting, and send in a day; a journey in one joined it later, and counts)
       const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND hidden_at IS NULL AND (batch_id IS NULL OR kind = 'journey')", [user.sub]))[0]?.n ?? 0);
-      if (pending >= MAX_PENDING_PER_USER && !atOnce && (batchId === null || opts?.joins)) {
+      if (pending >= MAX_PENDING_PER_USER && !atOnce && opts?.dryRun !== 'in-set' && (batchId === null || opts?.joins)) {
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
+      // (its addresses are asked for once all the rest of it can be taken)
+      if (cites) await deps.checks?.look(user, await tree.get(), input.sources.filter((x) => !x.n));
+      const warnings = cites ? warningsOf(await tree.get(), input.sources, cited) : [];
+      if (opts?.dryRun) return { ...input, id: '', personName, status: 'pending', created: new Date(now()).toISOString(), via: opts.via ?? 'web', by: { sub: user.sub, name: '', email: '' }, ...(warnings.length ? { warnings } : {}) };
       // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion
       const raw = opts?.files ? await opts.files() : isPlainObject(body) ? body.attachments : undefined;
       const wanted = Array.isArray(raw) ? raw.length : raw === undefined || raw === null ? 0 : 1;
@@ -1096,6 +1173,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         }
       });
       deps.log?.('suggestion_created', { id: suggestion.id, kind: suggestion.kind, via: suggestion.via, attachments: attachments.length, action: !!opts?.action });
+      if (warnings.length) suggestion.warnings = warnings;
       return suggestion;
     },
 
@@ -1382,15 +1460,15 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               let next = Math.max(SITE_SOURCE_BASE, Number((await q.query<{ n: number | string | null }>('SELECT max(number) AS n FROM fh.source'))[0]?.n ?? 0)) + 1;
               for (const sent of Array.isArray(item.sources) ? item.sources : []) {
                 if (!sent || !sent.title || (!sent.url && !sent.citation)) continue;
-                const same = sent.url ? (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1 AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.url]))[0] : (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE title = $1 AND says = $2 AND ($3::text IS NULL OR quote = $3) AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.title, sent.citation, sent.quote ?? null]))[0];
+                const same = sent.n ? (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE number = $1 AND hidden_at IS NULL', [sent.n]))[0] : sent.url ? (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1 AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.url]))[0] : (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE title = $1 AND says = $2 AND ($3::text IS NULL OR quote = $3) AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.title, sent.citation, sent.quote ?? null]))[0];
                 if (same) {
                   if (!cited.includes(Number(same.number))) cited.push(Number(same.number));
                   continue;
                 }
-                const source: Source = { n: next++, title: sent.title, url: sent.url ?? '', kind: 'other', checked: 'suggested', from: 'suggestion' };
-                if (sent.citation) source.says = sent.citation;
+                const source: Source = { n: next++, title: sent.title, url: sent.url ?? '', kind: sent.told ? FAMILY_STATEMENT_KIND : 'other', checked: sent.told ? 'statement' : 'suggested', from: 'suggestion' };
+                if (sent.citation || sent.says) source.says = sent.citation ?? sent.says;
                 if (sent.quote) source.quote = sent.quote;
-                plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n });
+                plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n, ...(sent.read ? { read_as: READ_AS_STORED[sent.read] } : {}), ...(sent.told ? { access: 'private' } : {}) });
                 plan.log({ table: 'source', rowId: sourceIdOf(source.n), action: 'create', before: null, after: source, suggestionId: id });
                 await planCopyNote(q, plan, source, { accountId: item.author_id, at: decidedAt, byAdmin: true, suggestionId: id });
                 cited.push(source.n);
