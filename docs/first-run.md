@@ -255,6 +255,11 @@ Keep the phone. If you are the only administrator and lose it, the way back is b
    "Is this you?". Once the site's mail goes out from your own domain ([Email](#email)) it is easier still: type their email address and
    the site sends the invitation. They choose a password, type in one emailed code, say how they want to sign in from then on, and are in as themselves, with nothing for you to
    approve. You get an email when they have joined.
+5. **Or invite several with one link** (**Admin** → **Invites**, a group invite). Such a link can be passed on to anyone, so whoever joins with it
+   sees nothing of the family until you have said who they are, under **Admin** → **Identity**: approve the person they say they are, or say
+   it is not them; add somebody who is not in the tree as a new person, or link them to an entry. Nobody waits idle: they fill in their
+   name, their picture and their life meanwhile. All of it is kept (you see how much there is, and nobody sees what), and it goes to the person you link them to, where you
+   look at it under **Contributions** before the family sees it.
 
 Home's tree draws everyone you enter. If you load research files one day ([deploy.md](deploy.md#if-you-keep-research-files)),
 it draws only people the research has confirmed from then on.

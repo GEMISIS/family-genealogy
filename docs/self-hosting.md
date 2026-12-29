@@ -164,6 +164,9 @@ Without mail:
   theirs, and nothing is ever sent there; it is only the name they sign in with.
 - Whoever holds a working invite can find out whether an address has an account here, by trying to register it (each address that has none uses the invite, or
   a place of a group link, up). With mail they could not: the code would go to the mailbox. So give links to those they are for.
+- Whoever joins with a group link sees nothing of the record before an administrator has said who they are, with or without mail. What they can do
+  meanwhile is fill in their own details: at most 30 homes and events and 8 pictures, 75 MB of uploads a day. It is in the data folder like
+  everything else, and goes when you remove the account.
 - Everybody uses an authenticator app.
 - A forgotten password is yours to help with: [below](#when-somebody-cannot-get-in).
 - Nobody is told by email of a changed password, a new connection or a new second step.

@@ -232,7 +232,8 @@ export interface Contribution {
   note: string;
   created: string | null;
   decidedAt: string | null;
-  by: { sub: string; name: string; email: string };
+  /** `gone`: the account it came from has been removed (its name is "A member", and there is no address). */
+  by: { sub: string; name: string; email: string; gone?: true };
   personId: string;
   personName: string | null;
   events: ContributionEvent[];

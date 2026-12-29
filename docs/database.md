@@ -422,7 +422,7 @@ administrator to decide. `person_id` is the person an approval linked; for a cla
 an account that joined with a group invite and picked itself) it is the person they chose, from the
 moment they chose it. While one waits, what the account adds is on a provisional person (`person.id` =
 `waiting <account id>`, hidden: core/waiting.ts). **`contribution`** — what a member added about themselves, as one item of
-the administrators' queue.
+the administrators' queue. `account_id` is no foreign key (migration 021): a contribution outlives a removed account.
 
 **`share_link`** (migration 015) — a link a member sent to a relative: `id` (`sh-…`, not a secret), `token_hash`
 (unique; the SHA-256 of the token, which is stored nowhere), `kind` (person, story, place), `target_id` (a
